@@ -238,14 +238,45 @@ enum ContentScript {
       'html.dcapp-duocol .dcapp-btnrow,html.dcapp-duocol .view-btn-box,html.dcapp-duocol .gallview-btn-box{box-sizing:border-box!important;border-left:max(env(safe-area-inset-left),var(--dcapp-bar-l,0px)) solid transparent!important;border-right:max(env(safe-area-inset-right),var(--dcapp-bar-r,0px)) solid transparent!important}',
       'html.dcapp-duoflip .dcapp-btnrow,html.dcapp-duoflip .view-btn-box,html.dcapp-duoflip .gallview-btn-box{border-left:var(--dcapp-bar-l,0px) solid transparent!important}',
       'html.dcapp-duoflip-r .dcapp-btnrow,html.dcapp-duoflip-r .view-btn-box,html.dcapp-duoflip-r .gallview-btn-box{border-right:max(env(safe-area-inset-left),var(--dcapp-bar-r,0px)) solid transparent!important}',
-      // 댓글 정렬 바(등록순/최신순/답글순) 및 각 댓글 우측 ... 더보기 버튼이 오른쪽 플로팅 컨트롤바에 가려지지 않도록 --dcapp-bar-r 여백 확보
+      // 오른쪽에 떠 있는 세로 컨트롤바: 댓글 정렬 바와 각 댓글의 ⋯ · ⓧ 버튼만 막대 밖으로 옮김 (댓글 글자 폭은 줄이지 않음)
       '#comment_box .all-comment-tit{box-sizing:border-box!important;padding-right:calc(12px + var(--dcapp-bar-r,0px))!important}',
       'html.dcapp-duocol #comment_box .all-comment-tit{padding-right:calc(12px + max(env(safe-area-inset-right),var(--dcapp-bar-r,0px)))!important}',
       'html.dcapp-duoflip-r #comment_box .all-comment-tit{padding-right:calc(12px + max(env(safe-area-inset-left),var(--dcapp-bar-r,0px)))!important}',
-      '#comment_box .all-comment-lst .comment,#comment_box .all-comment-lst .comment-add,#comment_box .all-comment-lst .comment-full{box-sizing:border-box!important;padding-right:calc(12px + var(--dcapp-bar-r,0px))!important}',
-      'html.dcapp-duocol #comment_box .all-comment-lst .comment,html.dcapp-duocol #comment_box .all-comment-lst .comment-add,html.dcapp-duocol #comment_box .all-comment-lst .comment-full{padding-right:calc(12px + max(env(safe-area-inset-right),var(--dcapp-bar-r,0px)))!important}',
-      'html.dcapp-duoflip-r #comment_box .all-comment-lst .comment,html.dcapp-duoflip-r #comment_box .all-comment-lst .comment-add,html.dcapp-duoflip-r #comment_box .all-comment-lst .comment-full{padding-right:calc(12px + max(env(safe-area-inset-left),var(--dcapp-bar-r,0px)))!important}',
-      '#comment_box .all-comment-lst li .rt,#comment_box .all-comment-lst li .btn-more,#comment_box .all-comment-lst li .comment-more{right:calc(10px + var(--dcapp-bar-r,0px))!important}',
+      '#comment_box .all-comment-lst li .comment-more,#comment_box .all-comment-lst li .comment-del{right:calc(8px + var(--dcapp-bar-r,0px))!important}',
+      // 듀오: 댓글 칸이 이미 옆 세로 줄 폭만큼 테두리로 안쪽에 있으므로, 막대가 줄보다 더 가리는 만큼만 옮김
+      'html.dcapp-duocol #comment_box .all-comment-lst li .comment-more,html.dcapp-duocol #comment_box .all-comment-lst li .comment-del{right:calc(8px + max(0px,var(--dcapp-bar-r,0px) - env(safe-area-inset-right)))!important}',
+      'html.dcapp-duoflip-r #comment_box .all-comment-lst li .comment-more,html.dcapp-duoflip-r #comment_box .all-comment-lst li .comment-del{right:calc(8px + max(0px,var(--dcapp-bar-r,0px) - env(safe-area-inset-left)))!important}',
+      // 댓글 아래 페이지 이동(이전 · 2/5 · 다음 · 페이지 선택): 디시의 네모 칸 대신 둥근 알약 버튼. 오른쪽에 뜬 컨트롤바·듀오 옆 줄은 비우고 남는 폭 가운데에 둠
+      '#comment_box .paging.alg-ct{display:flex!important;flex-wrap:wrap!important;align-items:center!important;justify-content:center!important;gap:8px!important;box-sizing:border-box!important;padding:12px calc(12px + var(--dcapp-bar-r,0px)) 12px calc(12px + var(--dcapp-bar-l,0px))!important;border-top:1px solid #eceef5!important}',
+      'html.dcapp-duocol #comment_box .paging.alg-ct{padding-left:calc(12px + max(env(safe-area-inset-left),var(--dcapp-bar-l,0px)))!important;padding-right:calc(12px + max(env(safe-area-inset-right),var(--dcapp-bar-r,0px)))!important}',
+      'html.dcapp-duoflip #comment_box .paging.alg-ct{padding-left:calc(12px + var(--dcapp-bar-l,0px))!important}',
+      'html.dcapp-duoflip-r #comment_box .paging.alg-ct{padding-right:calc(12px + max(env(safe-area-inset-left),var(--dcapp-bar-r,0px)))!important}',
+      '#comment_box .paging.alg-ct .ctr{display:inline-flex!important;align-items:center!important;gap:6px!important;margin:0!important;padding:0!important}',
+      '#comment_box .paging.alg-ct .prev,#comment_box .paging.alg-ct .next{position:relative!important;display:inline-block!important;width:44px!important;height:36px!important;margin:0!important;border:0!important;border-radius:18px!important;background:rgba(120,120,128,.12)!important}',
+      '#comment_box .paging.alg-ct .prev::after,#comment_box .paging.alg-ct .next::after{content:""!important;position:absolute!important;top:50%!important;left:50%!important;box-sizing:border-box!important;width:9px!important;height:9px!important;background:none!important;border:solid #3b4890!important}',
+      '#comment_box .paging.alg-ct .prev::after{border-width:0 0 2px 2px!important;transform:translate(-35%,-50%) rotate(45deg)!important}',
+      '#comment_box .paging.alg-ct .next::after{border-width:2px 2px 0 0!important;transform:translate(-65%,-50%) rotate(45deg)!important}',
+      '#comment_box .paging.alg-ct a[href="javascript:;"]{opacity:.4!important}',
+      '#comment_box .paging.alg-ct .pgnum{display:inline-flex!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;min-width:60px!important;height:36px!important;margin:0!important;padding:0 14px!important;border-radius:18px!important;background:rgba(59,72,144,.1)!important;color:#6e6e76!important;font-size:14px!important;font-weight:600!important;line-height:1!important;font-variant-numeric:tabular-nums}',
+      '#comment_box .paging.alg-ct .pgnum strong{margin-right:1px;color:#3b4890!important;font-weight:700!important}',
+      '#comment_box .paging.alg-ct .rt{position:static!important;transform:none!important;margin:0!important}',
+      '#comment_box .paging.alg-ct .sel-box{position:relative!important;display:inline-block!important;height:36px!important;margin:0!important;border:0!important;border-radius:18px!important;background:rgba(120,120,128,.12)!important;overflow:hidden!important}',
+      '#comment_box .paging.alg-ct .sel-box label{display:none!important}',
+      '#comment_box .paging.alg-ct .sel{-webkit-appearance:none!important;appearance:none!important;display:block!important;height:36px!important;margin:0!important;padding:0 30px 0 15px!important;border:0!important;border-radius:18px!important;background:transparent!important;color:#222!important;font-family:inherit!important;font-size:13px!important;font-weight:600!important;letter-spacing:0!important;direction:ltr!important;outline:0!important}',
+      '#comment_box .paging.alg-ct .sel-box::after{content:""!important;position:absolute!important;top:50%!important;right:13px!important;box-sizing:border-box!important;width:7px!important;height:7px!important;background:none!important;border:solid #8a8a90!important;border-width:0 2px 2px 0!important;transform:translateY(-75%) rotate(45deg)!important;pointer-events:none}',
+      'html.darkmode #comment_box .paging.alg-ct{border-top-color:#3a3a3d!important;background:transparent!important}',
+      'html.darkmode #comment_box .paging.alg-ct .prev,html.darkmode #comment_box .paging.alg-ct .next,html.darkmode #comment_box .paging.alg-ct .sel-box{background:rgba(120,120,128,.28)!important}',
+      'html.darkmode #comment_box .paging.alg-ct .prev::after,html.darkmode #comment_box .paging.alg-ct .next::after{border-color:#9db0ff!important}',
+      'html.darkmode #comment_box .paging.alg-ct .pgnum{background:rgba(157,176,255,.16)!important;color:#a5a5ab!important}',
+      'html.darkmode #comment_box .paging.alg-ct .pgnum strong{color:#9db0ff!important}',
+      'html.darkmode #comment_box .paging.alg-ct .sel{background:transparent!important;color:#eee!important}',
+      // 페이지 이동 위의 아랫머리(댓글 수 · 본문 · 댓글 위로)도 오른쪽 컨트롤바 밖으로
+      '#comment_box .update-re{box-sizing:border-box!important;padding-right:calc(12px + var(--dcapp-bar-r,0px))!important}',
+      '#comment_box .update-re .rt{right:calc(12px + var(--dcapp-bar-r,0px))!important}',
+      'html.dcapp-duocol #comment_box .update-re{padding-right:calc(12px + max(env(safe-area-inset-right),var(--dcapp-bar-r,0px)))!important}',
+      'html.dcapp-duocol #comment_box .update-re .rt{right:calc(12px + max(env(safe-area-inset-right),var(--dcapp-bar-r,0px)))!important}',
+      'html.dcapp-duoflip-r #comment_box .update-re{padding-right:calc(12px + max(env(safe-area-inset-left),var(--dcapp-bar-r,0px)))!important}',
+      'html.dcapp-duoflip-r #comment_box .update-re .rt{right:calc(12px + max(env(safe-area-inset-left),var(--dcapp-bar-r,0px)))!important}',
       'html.dcapp-duoflip::before{width:env(safe-area-inset-left)!important}',
       // 화면 전체 폭으로 뜨는 창(디시콘 정보 등)은 세로 줄 밑으로 깔려 오른쪽 끝 버튼(사용·X)이 터치 차단막에 막힘 → 창 안쪽을 줄 밖으로 비움
       'html.dcapp-duocol .layer-center-popup.full{box-sizing:border-box!important;padding-left:env(safe-area-inset-left)!important;padding-right:env(safe-area-inset-right)!important}',
@@ -941,6 +972,10 @@ enum ContentScript {
     var dcDeferBg = (cfg.tint && tintColor('rgb(235,238,248)', cfg.tint)) || '#f2f3f8';
     if (cfg.tint) {
       rules.push(
+        '#comment_box .paging.alg-ct .pgnum strong{color:' + dcAccent + '!important}',
+        '#comment_box .paging.alg-ct .prev::after,#comment_box .paging.alg-ct .next::after{border-color:' + dcAccent + '!important}',
+        'html.darkmode #comment_box .paging.alg-ct .pgnum strong{color:' + dcAccentDark + '!important}',
+        'html.darkmode #comment_box .paging.alg-ct .prev::after,html.darkmode #comment_box .paging.alg-ct .next::after{border-color:' + dcAccentDark + '!important}',
         '#dcapp-pager a.on,.btn-comment-write,.btn-vote-go,.gallog-wrapping #guest_write .btn-comment-write{background:' + dcAccent + '!important}',
         'html.darkmode #dcapp-pager a.on,html.darkmode .btn-comment-write,html.darkmode .btn-vote-go,html.darkmode .gallog-wrapping #guest_write .btn-comment-write{background:' + dcAccentDark + '!important}',
         '.gallog-wrapping .menu-box li.on a,.vote-view-result .vote-join .ct,.vote-view-result .vote-go-txt{color:' + dcAccent + '!important}',
@@ -6580,7 +6615,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v384-viewer-icons','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v386-cmt-pager','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());
