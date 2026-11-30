@@ -23,14 +23,12 @@
 /* Begin PBXCopyFilesBuildPhase section */
 		D2A10008308AF76B00F2B1DA /* Embed App Extensions */ = {
 			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
 			dstPath = "";
-			dstSubfolderSpec = 13;
+			dstSubfolder = PlugIns;
 			files = (
 				D2A10002308AF76B00F2B1DA /* DCAppSafariExtension.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
-			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
 
@@ -119,10 +117,10 @@
 				C2C2D1B6308AF76B00F2B1DA /* Resources */,
 				D2A10008308AF76B00F2B1DA /* Embed App Extensions */,
 			);
+			buildRules = (
+			);
 			dependencies = (
 				D2A1000B308AF76B00F2B1DA /* PBXTargetDependency */,
-			);
-			buildRules = (
 			);
 			fileSystemSynchronizedGroups = (
 				C2C2D1BA308AF76B00F2B1DA /* DCApp */,
@@ -141,8 +139,6 @@
 				D2A10007308AF76B00F2B1DA /* Resources */,
 			);
 			buildRules = (
-			);
-			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
 				D2A10004308AF76B00F2B1DA /* DCAppSafariExtension */,
@@ -356,7 +352,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 0;
 				DEVELOPMENT_TEAM = MF2FAS39Q3;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -367,7 +363,7 @@
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "앱 잠금 해제에 사용";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "캡쳐 이미지 저장에 사용";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "글에 넣을 사진과 사진을 저장할 앨범을 고르는 데 사용";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -378,7 +374,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.11.2;
+				MARKETING_VERSION = 0.11.3;
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -401,7 +397,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 0;
 				DEVELOPMENT_TEAM = MF2FAS39Q3;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -412,7 +408,7 @@
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "앱 잠금 해제에 사용";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "캡쳐 이미지 저장에 사용";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "글에 넣을 사진과 사진을 저장할 앨범을 고르는 데 사용";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -423,7 +419,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.11.2;
+				MARKETING_VERSION = 0.11.3;
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -437,11 +433,11 @@
 			};
 			name = Release;
 		};
-		D2A1000D308AF76B00F2B1DA /* Debug */ = {
+		D2A1000D308AF76B00F2B1DA /* Debug configuration for PBXNativeTarget "DCAppSafariExtension" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 0;
 				DEVELOPMENT_TEAM = MF2FAS39Q3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = DCAppSafariExtension/Info.plist;
@@ -451,7 +447,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.11.2;
+				MARKETING_VERSION = 0.11.3;
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp.SafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -461,11 +457,11 @@
 			};
 			name = Debug;
 		};
-		D2A1000E308AF76B00F2B1DA /* Release */ = {
+		D2A1000E308AF76B00F2B1DA /* Release configuration for PBXNativeTarget "DCAppSafariExtension" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 0;
 				DEVELOPMENT_TEAM = MF2FAS39Q3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = DCAppSafariExtension/Info.plist;
@@ -475,7 +471,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.11.2;
+				MARKETING_VERSION = 0.11.3;
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp.SafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -507,10 +503,9 @@
 		D2A1000C308AF76B00F2B1DA /* Build configuration list for PBXNativeTarget "DCAppSafariExtension" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				D2A1000D308AF76B00F2B1DA /* Debug */,
-				D2A1000E308AF76B00F2B1DA /* Release */,
+				D2A1000D308AF76B00F2B1DA /* Debug configuration for PBXNativeTarget "DCAppSafariExtension" */,
+				D2A1000E308AF76B00F2B1DA /* Release configuration for PBXNativeTarget "DCAppSafariExtension" */,
 			);
-			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */

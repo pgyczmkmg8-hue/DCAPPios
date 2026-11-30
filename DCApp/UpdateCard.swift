@@ -58,7 +58,7 @@ struct UpdateCard: View {
 
     private var notesText: String {
         let notes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "지금 버전: \(UpdateChecker.currentVersion)" + (notes.isEmpty ? "" : "\n\n" + String(notes.prefix(300)))
+        return "지금 버전: \(UpdateChecker.currentLabel)" + (notes.isEmpty ? "" : "\n\n" + String(notes.prefix(300)))
     }
 
     var body: some View {

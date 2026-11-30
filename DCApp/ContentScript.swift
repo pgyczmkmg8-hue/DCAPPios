@@ -238,7 +238,12 @@ enum ContentScript {
       'html.dcapp-duocol .dcapp-btnrow,html.dcapp-duocol .view-btn-box,html.dcapp-duocol .gallview-btn-box{box-sizing:border-box!important;border-left:max(env(safe-area-inset-left),var(--dcapp-bar-l,0px)) solid transparent!important;border-right:max(env(safe-area-inset-right),var(--dcapp-bar-r,0px)) solid transparent!important}',
       'html.dcapp-duoflip .dcapp-btnrow,html.dcapp-duoflip .view-btn-box,html.dcapp-duoflip .gallview-btn-box{border-left:var(--dcapp-bar-l,0px) solid transparent!important}',
       'html.dcapp-duoflip-r .dcapp-btnrow,html.dcapp-duoflip-r .view-btn-box,html.dcapp-duoflip-r .gallview-btn-box{border-right:max(env(safe-area-inset-left),var(--dcapp-bar-r,0px)) solid transparent!important}',
-      // 오른쪽에 떠 있는 세로 컨트롤바: 댓글 정렬 바와 각 댓글의 ⋯ · ⓧ 버튼만 막대 밖으로 옮김 (댓글 글자 폭은 줄이지 않음)
+      // 오른쪽에 떠 있는 세로 컨트롤바: 댓글 정렬 바와 각 댓글의 ⋯ · ⓧ 버튼은 막대 밖으로 옮기고, 댓글 글자는 막대 폭까지만 비움
+      // (디시의 오른쪽 여백 12px에 더하지 않고 둘 중 큰 값 → 막대가 없으면 원래 그대로)
+      '#comment_box .all-comment-lst li.comment:not(.ad),#comment_box .all-comment-lst li.comment-add{box-sizing:border-box!important;padding-right:max(12px,var(--dcapp-bar-r,0px))!important}',
+      // 듀오: 댓글 칸이 이미 옆 세로 줄 폭만큼 테두리로 안쪽에 있으므로, 막대가 줄보다 더 가리는 만큼만
+      'html.dcapp-duocol #comment_box .all-comment-lst li.comment:not(.ad),html.dcapp-duocol #comment_box .all-comment-lst li.comment-add{padding-right:max(12px,var(--dcapp-bar-r,0px) - env(safe-area-inset-right))!important}',
+      'html.dcapp-duoflip-r #comment_box .all-comment-lst li.comment:not(.ad),html.dcapp-duoflip-r #comment_box .all-comment-lst li.comment-add{padding-right:max(12px,var(--dcapp-bar-r,0px) - env(safe-area-inset-left))!important}',
       '#comment_box .all-comment-tit{box-sizing:border-box!important;padding-right:calc(12px + var(--dcapp-bar-r,0px))!important}',
       'html.dcapp-duocol #comment_box .all-comment-tit{padding-right:calc(12px + max(env(safe-area-inset-right),var(--dcapp-bar-r,0px)))!important}',
       'html.dcapp-duoflip-r #comment_box .all-comment-tit{padding-right:calc(12px + max(env(safe-area-inset-left),var(--dcapp-bar-r,0px)))!important}',
@@ -2109,6 +2114,7 @@ enum ContentScript {
   function homeCardsMode(m) {
     if (m !== 'hot' && m !== 'rank') return;
     homeMode = m;
+    homeBusySince = 0;      // 다른 순위를 새로 받으므로 링의 시간도 새로 셈
     homeCardsSig = '';
     homeChainDone[m] = false;
     homeRequestLists(m);
@@ -2263,6 +2269,27 @@ enum ContentScript {
       try { sessionStorage.removeItem('dcapp_home_reloaded'); } catch (e) {}
     }
   }
+  // ---------- 홈 순위를 받는 중인지 앱에 알림 (제목 옆의 불러오는 링) ----------
+  var homeBusySent = false, homeBusySince = 0, homeBusyTimer = null, HOME_BUSY_MAX = 20000;
+  function reportHomeBusy() {
+    var busy = false;
+    // 순위 카드를 아직 못 그렸거나 '불러오는 중…' 칸이 남아 있으면 받는 중
+    if (isHomePage() && cfg.homeRank !== false) busy = !document.querySelector('.dcapp-hc') || !!document.querySelector('.dcapp-hc-empty');
+    if (!busy) homeBusySince = 0;
+    else if (!homeBusySince) {
+      homeBusySince = Date.now();
+      clearTimeout(homeBusyTimer);
+      homeBusyTimer = setTimeout(reportHomeBusy, HOME_BUSY_MAX + 100);
+    } else if (Date.now() - homeBusySince >= HOME_BUSY_MAX) busy = false;     // 끝내 안 오는 칸이 있어도 링을 계속 돌리지 않음
+    if (busy === homeBusySent) return;
+    homeBusySent = busy;
+    post('homebusy', { on: busy });
+  }
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    homeBusySent = false; homeBusySince = 0;      // 뒤로 가기로 되살아난 페이지: 다시 알림
+    try { reportHomeBusy(); } catch (x) {}
+  });
   function homeRankOnly() {
     if (!isHomePage() || cfg.homeRank === false) { clearHomeRank(); return; }
     var tab = rankTab();
@@ -3840,6 +3867,7 @@ enum ContentScript {
     try { hideBelowPaging(); } catch (e) {}
     try { hideListTypeTabs(); } catch (e) {}
     try { buildHeadBar(); } catch (e) {}
+    Promise.resolve().then(flushHead);      // 이번 화면 정리가 모두 끝난 직후에 실행
     try { hideGallNickTip(); } catch (e) {}
     try { avoidFloatBar(); } catch (e) {}
     try { fillAnon(); } catch (e) {}
@@ -3914,6 +3942,7 @@ enum ContentScript {
     try { deferPostImages(); } catch (e) {}
     if (enabled && cfg.hideBest) hideBestNotice();
     try { homeRankOnly(); } catch (e) {}
+    try { reportHomeBusy(); } catch (e) {}
     if (cfg.hideHeader !== false) hideSiteHeader();
     else document.querySelectorAll('.dcapp-header-hidden').forEach(function (el) { el.classList.remove('dcapp-hide', 'dcapp-header-hidden'); });
   }
@@ -5955,14 +5984,49 @@ enum ContentScript {
     try { return new URL(url, location.href).searchParams.get('headid') || ''; } catch (e) { return ''; }
   }
   /// 게시물 필터 깔때기 아이콘 (말머리 줄 맨 왼쪽)
+  // ---------- 말머리 줄 깔때기 자리 알림 ----------
+  // 불러오는 동안 깔때기 둘레를 도는 링은 앱이 이 자리 위에 그림 (페이지가 새 페이지로 바뀌는 동안에도 계속 돌게)
+  // x: 깔때기 가운데의 가로 자리, top: 말머리 줄의 원래 윗변(문서 좌표), dy: 줄 윗변에서 깔때기 가운데까지
+  var funnelSent = null;
+  function reportFunnel() {
+    var data = { on: false };
+    var btn = document.getElementById('dcapp-filterbtn'), bar = document.getElementById('dcapp-headbar'), mark = document.getElementById('dcapp-headmark');
+    if (btn && bar) {
+      var r = btn.getBoundingClientRect(), br = bar.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        var top = (mark ? mark : bar).getBoundingClientRect().top + window.scrollY;
+        data = { on: true, x: Math.round(r.left + window.scrollX + r.width / 2), top: Math.round(top),
+                 dy: Math.round(r.top - br.top + r.height / 2), dark: document.documentElement.classList.contains('darkmode') };
+      }
+    }
+    var sig = JSON.stringify(data);
+    if (sig === funnelSent) return;
+    funnelSent = sig;
+    post('headfunnel', data);
+  }
+  window.addEventListener('load', function () { try { reportFunnel(); } catch (e) {} }, { once: true });
+  window.addEventListener('resize', function () { try { reportFunnel(); } catch (e) {} });
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    funnelSent = null;                 // 뒤로 가기로 되살아난 페이지: 자리를 다시 알림
+    try { reportFunnel(); } catch (x) {}
+  });
+
   var FILTER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7.5 9.5h9M9.5 12.8h5M11.2 16h1.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
   var lastHeadSig = null;
   /// 말머리 이름들을 앱에 알림 (필터 시트의 말머리 고르기). 같은 목록이면 다시 보내지 않음
+  var headPending = null;
   function reportHeadNames(names) {
     var sig = names.join('|');
     if (sig === lastHeadSig) return;
     lastHeadSig = sig;
-    post('headnames', { names: names });
+    headPending = names;      // 화면 정리가 끝난 뒤 깔때기 자리와 함께 알림 (flushHead)
+  }
+  /// 깔때기 자리를 먼저, 말머리 이름을 다음에 (상단바 표시가 한순간 스피너로 바뀌지 않게).
+  /// 사이트 머리글을 숨기기 전의 자리를 알리면 링이 엉뚱한 곳에 잠깐 그려지므로, 화면 정리가 다 끝난 뒤에 부름
+  function flushHead() {
+    try { reportFunnel(); } catch (e) {}
+    if (headPending) { post('headnames', { names: headPending }); headPending = null; }
   }
   /// 말머리 줄(#dcapp-headbar): 맨 왼쪽 깔때기(게시물 필터) + 말머리 탭. 말머리 탭이 없는 갤러리에서도 깔때기는 보임
   function buildHeadBar() {
@@ -5981,6 +6045,8 @@ enum ContentScript {
       // 말머리가 없는 갤러리: 말머리 줄을 두지 않음 → 게시물 필터는 앱 상단바 우측에 있음
       var old = document.getElementById('dcapp-headbar');
       if (old) old.parentNode.removeChild(old);
+      var oldMark = document.getElementById('dcapp-headmark');
+      if (oldMark) oldMark.parentNode.removeChild(oldMark);
       reportHeadNames([]);
       return;
     }
@@ -6032,6 +6098,11 @@ enum ContentScript {
     bar.appendChild(fixed);
     bar.appendChild(scroll);
     row.box.parentNode.insertBefore(bar, row.box);
+    // 말머리 줄은 화면 위에 붙는 줄이라, 원래 자리를 알 수 있게 바로 앞에 높이 0인 표시를 둠
+    var mark = document.getElementById('dcapp-headmark') || document.createElement('div');
+    mark.id = 'dcapp-headmark';
+    mark.style.cssText = 'height:0;margin:0;padding:0';
+    bar.parentNode.insertBefore(mark, bar);
     var sel = bar.querySelector('button.on');
     if (sel && scroll.contains(sel)) { var dx = sel.getBoundingClientRect().left - scroll.getBoundingClientRect().left; if (dx > scroll.clientWidth - 60) scroll.scrollLeft += dx - 16; }
     reportHeadNames(names);
@@ -6615,7 +6686,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v386-cmt-pager','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v390-cmt-bar-pad','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());

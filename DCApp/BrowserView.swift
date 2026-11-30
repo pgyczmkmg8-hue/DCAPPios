@@ -834,9 +834,7 @@ struct BrowserView: View {
                 if showsMenuButton {
                     if showsListFilterInBar {
                         Button { showListFilter = true } label: {
-                            Image(systemName: listFilter.filter.activeIn(model.galleryFilterKey) ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                                .frame(width: slot, height: slot)
-                                .contentShape(Rectangle())
+                            ListFilterIcon(active: listFilter.filter.activeIn(model.galleryFilterKey), loading: model.isLoading, slot: slot)
                         }
                         .accessibilityLabel("게시물 필터")
                     }
@@ -884,9 +882,7 @@ struct BrowserView: View {
             topTitle.frame(maxWidth: .infinity, alignment: .center)
             if showsListFilterInBar {
                 Button { showListFilter = true } label: {
-                    Image(systemName: listFilter.filter.activeIn(model.galleryFilterKey) ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        .frame(width: Self.topSlotWidth, height: Self.topSlotWidth)
-                        .contentShape(Rectangle())
+                    ListFilterIcon(active: listFilter.filter.activeIn(model.galleryFilterKey), loading: model.isLoading, slot: Self.topSlotWidth)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("게시물 필터")
@@ -896,7 +892,8 @@ struct BrowserView: View {
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
-        .frame(width: splitListWidth ?? 0, height: max(router.splitTopHeight, 44))   // 오른쪽 글 화면 상단바와 같은 높이
+        // 높이는 듀오 전체 화면의 띠와 같은 44pt로 고정. 예전엔 오른쪽 글 화면의 시스템 상단바 높이(상태바 포함)를 따라가서 두꺼웠음
+        .frame(width: splitListWidth ?? 0, height: Self.duoTopBarHeight)
         .background(DCTheme.navy)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -945,11 +942,7 @@ struct BrowserView: View {
     /// 웹뷰 + 상단바 + 하단 바 + 키보드 감지
     private var layer1: some View {
         WebView(model: model)
-            .overlay {
-                if model.isRateLimited {
-                    RateLimitOverlayView(tries: model.rateLimitTries) { model.reload() }
-                }
-            }
+            .overlay { PageProblemOverlay(model: model) }
             .modifier(SplitPane(width: splitListWidth))
             // 로딩 게이지(topOverlay)는 상단바 안쪽에 붙여서, 상단바 제일 아래(웹뷰 맨 위)에 나오게 함
             .overlay(alignment: .top) { topOverlay }
@@ -1067,9 +1060,14 @@ struct BrowserView: View {
             .toolbar {
                 topBar   // 로딩 스피너는 제목 옆(titleView overlay) 한 곳에만 그림 — 오른쪽 리퀴드 글래스 원의 중복 스피너는 제거
             }
-            .toolbar(compactTopBar ? .hidden : .automatic, for: .navigationBar)      // 휴대폰·듀오: 시스템 상단바는 숨기고 위쪽 띠에 직접 그림 (스크롤해도 고정)
+            // 휴대폰·듀오: 시스템 상단바는 숨기고 위쪽 띠에 직접 그림 (스크롤해도 고정)
+            // 분할 화면의 목록(splitListWidth)도 같은 이유로 숨김: 위쪽 띠(splitTopBar)가 제목·필터를 맡고, 시스템 상단바는 스크롤할 때 얇아지며 제목·뒤로가기를 가림
+            .toolbar(compactTopBar || splitListWidth != nil ? .hidden : .automatic, for: .navigationBar)
             .keepsTopStatusBar()   // 듀오: 시계·버튼을 오른쪽 세로 줄로 보내지 않고 위쪽 가로로
             .toolbarBackground(DCTheme.navy, for: .navigationBar)
+            // 시스템 상단바(분할 화면 창·아이패드 포함)는 항상 남색 불투명 띠로 고정: 스크롤할 때 얇아지거나 반투명해져서
+            // 뒤로가기 화살표가 본문·댓글 위에 겹쳐 보이는 일을 막음 (휴대폰·듀오 띠 모드는 시스템 상단바가 숨겨져 영향 없음)
+            .modifier(PinnedNavBar(pinned: !compactTopBar))
             .toolbarColorScheme(.dark, for: .navigationBar)
             // 하단 바: 페이지를 잘라내지 않고 그 위에 띄움 (리퀴드 글래스 너머로 페이지가 비침)
             .overlay(alignment: .bottom) {
@@ -1710,10 +1708,17 @@ struct BrowserView: View {
                 compactMode.toggle()
             }
             .overlay(alignment: .trailing) {
-                if model.isLoading {
-                    ProgressView().controlSize(.small).tint(.white).offset(x: 22)   // 페이지 불러오는 동안 제목 오른쪽 옆에 작게
+                if showsTitleRing {
+                    LoadingRing().frame(width: 18, height: 18).offset(x: 24)
                 }
             }
+    }
+
+    /// 제목 옆 링(필터 버튼의 링과 같은 모양)을 띄울지. 홈은 불러오는 중이거나 순위를 받는 중일 때, 글 등 다른 화면은 불러오는 중일 때.
+    /// 필터 버튼(상단바 또는 웹의 말머리 줄)이 있으면 그 테두리의 링이 대신함
+    private var showsTitleRing: Bool {
+        if WebViewModel.isDCHomeURL(model.url) { return model.isLoading || model.homeDataLoading }
+        return model.isLoading && !listFilterVisible && !model.pageHasFunnel && model.url != nil
     }
 
     @ToolbarContentBuilder
@@ -1798,9 +1803,7 @@ struct BrowserView: View {
                             // 글 목록(말머리 줄이 없을 때): 게시물 필터 깔때기
                             if showsListFilterInBar {
                                 Button { showListFilter = true } label: {
-                                    Image(systemName: listFilter.filter.activeIn(model.galleryFilterKey) ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                                        .frame(width: Self.topSlotWidth, height: Self.topSlotWidth)
-                                        .contentShape(Rectangle())
+                                    ListFilterIcon(active: listFilter.filter.activeIn(model.galleryFilterKey), loading: model.isLoading, slot: Self.topSlotWidth)
                                 }
                                 .accessibilityLabel("게시물 필터")
                             }
@@ -1944,6 +1947,8 @@ struct BrowserView: View {
     private var menuInTopBarShown: Bool { menuInTopBar && !fillsTrailing }
     /// 게시물 필터 깔때기를 상단바 우측에 둘지: 글 목록이고 말머리 줄이 없을 때 (말머리가 있으면 말머리 줄 맨 왼쪽)
     private var showsListFilterInBar: Bool { isListPage && model.headNames.isEmpty }
+    /// 지금 상단바(낮은 띠·분할 화면 띠·시스템 상단바)에 필터 버튼이 실제로 그려지는지
+    private var listFilterVisible: Bool { showsListFilterInBar && (showsMenuButton || (!compactTopBar && splitListWidth != nil)) }
     private var topTrailingCount: Int { (showsListFilterInBar ? 1 : 0) + (menuInTopBarShown ? 1 : 0) }
     /// 하드웨어 키보드(트랙패드)용 뒤로가기 버튼 — 아이패드만. 아이폰(듀오 포함)은 키보드를 연결해도 쓸어서 뒤로가기만
     private var showsKeyboardBack: Bool {
@@ -3473,6 +3478,38 @@ struct BrowserCovers: View {
     }
 }
 
+/// 상단바의 게시물 필터(깔때기) 아이콘. 페이지를 불러오는 동안에는 동그란 테두리 바깥을 따라 링이 돎
+private struct ListFilterIcon: View {
+    let active: Bool
+    let loading: Bool
+    let slot: CGFloat
+
+    var body: some View {
+        Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+            .overlay {
+                if loading { LoadingRing().padding(-3.5) }      // 아이콘보다 조금 크게
+            }
+            .frame(width: slot, height: slot)
+            .contentShape(Rectangle())
+    }
+}
+
+/// 빙빙 도는 링 (0.8초에 한 바퀴). 시각으로 각도를 정해서, 상단바가 다시 그려져도 끊기거나 튀지 않음
+private struct LoadingRing: View {
+    var body: some View {
+        TimelineView(.animation) { context in
+            let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
+            Circle()
+                .trim(from: 0, to: 0.28)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(turn * 360))
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .allowsHitTesting(false)
+        .accessibilityLabel("불러오는 중")
+    }
+}
+
 /// 시스템 Menu 대신 커스텀 SwiftUI 팝오버를 띄워 선택한 글꼴이 그대로 적용되도록 하는 버튼
 private struct MorePopoverButton<Label: View, MenuContent: View>: View {
     @State private var open = false
@@ -3487,6 +3524,167 @@ private struct MorePopoverButton<Label: View, MenuContent: View>: View {
                     .tint(Color.primary)
                     .popoverAdaptationCompat()
             }
+    }
+}
+
+/// 시스템 상단바를 남색 불투명 띠로 고정 (스크롤해도 얇아지지 않게). 기능이 없는 iOS에서는 그대로 둠
+/// (toolbarBackgroundVisibility: iOS 18+, scrollEdgeEffectStyle: iOS 26+ — 앱 최소 버전 16)
+private struct PinnedNavBar: ViewModifier {
+    let pinned: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if pinned {
+            if #available(iOS 26.0, *) {
+                content
+                    .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+                    .scrollEdgeEffectStyle(.hard, for: .top)
+            } else if #available(iOS 18.0, *) {
+                content.toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            } else {
+                content
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// 웹 화면 위의 안내: 페이지를 열지 못함·늦음·차단 / 429 요청 제한
+private struct PageProblemOverlay: View {
+    @ObservedObject var model: WebViewModel
+
+    var body: some View {
+        if let failure = model.loadFailure {
+            if failure.coversPage {
+                LoadFailureOverlayView(failure: failure,
+                                       onRetry: { model.retryFailedLoad() },
+                                       onVPN: { model.runVPNShortcut() },
+                                       onClose: { model.dismissLoadFailure() })
+            } else {
+                LoadNoticeBanner(failure: failure,
+                                 onRetry: { model.retryFailedLoad() },
+                                 onVPN: { model.runVPNShortcut() },
+                                 onClose: { model.dismissLoadFailure() })
+            }
+        } else if model.isRateLimited {
+            RateLimitOverlayView(tries: model.rateLimitTries) { model.reload() }
+        }
+    }
+}
+
+/// 페이지를 열지 못했을 때: 다시 시도 / VPN 켜기(iOS 단축어) / 닫기(보던 화면이 남아 있을 때)
+private struct LoadFailureOverlayView: View {
+    let failure: PageLoadFailure
+    let onRetry: () -> Void
+    let onVPN: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: .systemBackground)      // 웹 화면만 덮음 (안전 영역까지 넓히면 분할 화면의 남색 상단바가 가려짐)
+            VStack(spacing: 16) {
+                ZStack {
+                    Circle()
+                        .fill(DCTheme.accent.opacity(0.12))
+                        .frame(width: 68, height: 68)
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 30, weight: .medium))
+                        .foregroundStyle(DCTheme.accent)
+                }
+                VStack(spacing: 6) {
+                    Text(failure.title)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text(failure.message)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                ProblemButtons(onRetry: onRetry, onVPN: onVPN)
+                    .padding(.top, 4)
+                if failure.canClose {
+                    Button("닫기", action: onClose)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                }
+            }
+            .padding(.horizontal, 28)
+        }
+    }
+}
+
+/// 화면을 덮지 않는 안내: 응답이 늦음 / 차단·서버 오류 응답. 보이는 화면이 없으면 가운데, 있으면 위쪽
+private struct LoadNoticeBanner: View {
+    let failure: PageLoadFailure
+    let onRetry: () -> Void
+    let onVPN: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: failure.kind == .slow ? "hourglass" : "exclamationmark.triangle")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(DCTheme.accent)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(failure.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(failure.message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("안내 닫기")
+            }
+            ProblemButtons(onRetry: onRetry, onVPN: onVPN)
+        }
+        .padding(14)
+        .frame(maxWidth: 420)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 3)
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: failure.kind == .slow && !failure.hasPageBelow ? .center : .top)
+    }
+}
+
+/// 안내의 두 버튼: 다시 시도 / VPN 켜기
+private struct ProblemButtons: View {
+    let onRetry: () -> Void
+    let onVPN: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            button("다시 시도", systemImage: "arrow.clockwise", action: onRetry)
+            button("VPN 켜기", systemImage: "lock.shield", action: onVPN)
+        }
+    }
+
+    private func button(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DCTheme.accent)
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(DCTheme.accent.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 

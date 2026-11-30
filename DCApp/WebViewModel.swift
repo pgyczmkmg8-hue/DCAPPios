@@ -96,6 +96,28 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var url: URL?
     /// 글 목록 말머리 이름들 (말머리 줄에서 읽음) — 필터 시트의 말머리 고르기에 씀
     @Published var headNames: [String] = []
+    /// 지금 페이지의 말머리 줄에 필터 깔때기가 있는지 (있으면 불러오는 표시를 그 링이 맡음)
+    @Published var pageHasFunnel = false
+    /// 홈 화면의 순위 칸을 아직 받는 중 (페이지가 알려 줌) → 제목 옆의 불러오는 링
+    @Published var homeDataLoading = false
+    /// 새 페이지를 열지 못함 (연결 실패 등) → '다시 시도 / VPN 켜기' 안내
+    @Published var loadFailure: PageLoadFailure?
+    /// 지금 이동이 보내기(POST)인지 — 실패해도 다시 열면 안 됨
+    private var pendingNavIsPost = false
+    /// 'VPN 켜기'로 단축어를 실행해 두고, 앱으로 돌아오기를 기다리는 중
+    private var vpnReturnPending = false
+    /// 돌아와서 다시 열었는데도 실패하면 더 해 볼 횟수 (VPN이 늦게 붙는 경우)
+    private var vpnRetriesLeft = 0
+    private var vpnRetryTask: Task<Void, Never>?
+    /// 지금 여는 중인 이동과, 아직 응답(커밋)이 오지 않은 그 주소
+    private var openingNavigation: WKNavigation?
+    private var openingURL: URL?
+    private var slowLoadTask: Task<Void, Never>?
+    private var blankCheckTask: Task<Void, Never>?
+    /// 차단·서버 오류 응답 — 화면을 다 받은 뒤 디시가 보낸 안내가 아니면 알림
+    private var pendingStatusProblem: PageLoadFailure?
+    /// 이만큼 지나도 응답이 없으면 '연결이 지연되고 있어요' 안내
+    private static let slowLoadSeconds = 8
     /// headNames가 어느 갤러리 것인지 (같은 갤러리 안의 새로고침·이동에서는 말머리를 지우지 않으려고 씀)
     private var headNamesGallery: String?
     /// 갤러리별로 기억해 둔 말머리 (다시 들어갈 때 깔때기 버튼이 잠깐 떴다 사라지지 않게 바로 씀)
@@ -267,7 +289,7 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.addGestureRecognizer(swipe)
 
         let refresh = UIRefreshControl()
-        refresh.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
+        refresh.addTarget(self, action: #selector(refreshControlPulled), for: .valueChanged)
         webView.scrollView.refreshControl = refresh
         // 기본 새로고침은 한참 끌어야 걸림 → 손가락을 대고 일정 거리(pullTrigger)만 끌어도 바로 새로고침
         pullObserver = webView.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
@@ -278,8 +300,7 @@ final class WebViewModel: NSObject, ObservableObject {
                 guard sv.isDragging, over >= Self.pullTrigger, !self.pullFired,
                       let rc = sv.refreshControl, !rc.isRefreshing else { return }
                 self.pullFired = true
-                rc.beginRefreshing()
-                self.handlePullToRefresh()
+                self.handlePullToRefresh()      // 톱니바퀴를 돌리지 않음 (손을 떼면 여백 없이 바로 올라옴)
             }
         }
 
@@ -300,6 +321,12 @@ final class WebViewModel: NSObject, ObservableObject {
             .receive(on: DispatchQueue.main).assign(to: &$isLoading)
         webView.publisher(for: \.estimatedProgress)
             .receive(on: DispatchQueue.main).assign(to: &$progress)
+        // 불러오기 시작·끝에 말머리 줄 깔때기의 링을 켜고 끔
+        webView.publisher(for: \.isLoading)
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.updateFunnelRing() } }      // 위에서 main 큐로 받음
+            .store(in: &cancellables)
 
         // 다른 화면(분할 화면의 오른쪽)에서 글을 읽으면 이 목록의 읽은 글 표시 갱신
         NotificationCenter.default.publisher(for: Self.postReadNotification)
@@ -327,6 +354,12 @@ final class WebViewModel: NSObject, ObservableObject {
             .store(in: &cancellables)
         NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)
             .sink { [weak self] _ in Task { @MainActor in self?.keyboardUp = false } }
+            .store(in: &cancellables)
+
+        // 'VPN 켜기'로 단축어를 실행하고 돌아오면 못 열었던 페이지를 다시 엶
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in Task { @MainActor in self?.returnedFromVPNShortcut() } }
             .store(in: &cancellables)
 
         // 로그인 계정이 바뀌면 (내 글·댓글 형광펜 대상이 바뀜) 페이지 설정 다시 반영
@@ -401,6 +434,7 @@ final class WebViewModel: NSObject, ObservableObject {
             if barHiddenByDirection { setBarHidden(false, at: off) }
             return
         }
+        if funnelRing.superview != nil, let spot = funnelSpot { placeFunnelRing(spot) }      // 말머리 줄이 위에 붙으면 링도 따라감
         let userDriven = sv.isTracking || sv.isDragging || sv.isDecelerating
         // 손가락 깃발이 꺼진 샘플이라도 직전 0.3초 안에 손가락 샘플이 있었으면 스크롤이 이어지는 중으로 보고 셈 (샘플마다 깃발이 깜빡여도 누적이 끊기지 않게)
         let recentUser = now.timeIntervalSince(lastUserSampleAt) < 0.3
@@ -420,6 +454,53 @@ final class WebViewModel: NSObject, ObservableObject {
             // 아직 손가락을 대고 있으면 계속 숨김 (손을 떼고 멈추면 다음 움직임 없이도 다시 확인)
             if self.webView.scrollView.isTracking { self.scrollMoved(); return }
             self.isScrolling = false
+        }
+    }
+
+    // MARK: - 말머리 줄 깔때기의 불러오는 링
+
+    /// 페이지가 알려 준 깔때기 자리 (문서 좌표: 가로 가운데, 말머리 줄의 원래 윗변, 줄 윗변에서 깔때기 가운데까지)
+    private struct FunnelSpot { var x: CGFloat; var top: CGFloat; var dy: CGFloat; var dark: Bool }
+    private var funnelSpot: FunnelSpot? {
+        didSet {
+            if pageHasFunnel != (funnelSpot != nil) { pageHasFunnel = funnelSpot != nil }
+            updateFunnelRing()
+        }
+    }
+    private let funnelRing = FunnelRingView()
+    private var funnelRingShownAt = Date.distantPast
+    private var funnelRingHideTask: Task<Void, Never>?
+
+    private func updateFunnelRing() {
+        guard let spot = funnelSpot else { hideFunnelRing(now: true); return }
+        guard webView.isLoading else { hideFunnelRing(now: false); return }
+        funnelRingHideTask?.cancel()
+        if funnelRing.superview == nil { funnelRingShownAt = Date() }
+        placeFunnelRing(spot)
+    }
+
+    private func placeFunnelRing(_ spot: FunnelSpot) {
+        let sv = webView.scrollView
+        let zoom = sv.zoomScale
+        // 말머리 줄은 화면 위에 붙는 줄: 원래 자리보다 아래로 스크롤했으면 보이는 화면 맨 위에 있음
+        let visibleTop = sv.contentOffset.y + sv.adjustedContentInset.top
+        funnelRing.center = CGPoint(x: spot.x * zoom, y: max(spot.top * zoom, visibleTop) + spot.dy * zoom)
+        funnelRing.color = spot.dark ? DCTheme.current.accentDark : DCTheme.current.accentLight
+        if funnelRing.superview !== sv { sv.addSubview(funnelRing) }
+        sv.bringSubviewToFront(funnelRing)
+        funnelRing.spin()
+    }
+
+    /// now가 아니면, 빠른 불러오기에도 눈에 보이도록 최소 시간은 채우고 치움
+    private func hideFunnelRing(now: Bool) {
+        funnelRingHideTask?.cancel()
+        guard funnelRing.superview != nil else { return }
+        let left = now ? 0 : FunnelRingView.minimumVisible - Date().timeIntervalSince(funnelRingShownAt)
+        guard left > 0 else { funnelRing.removeFromSuperview(); return }
+        funnelRingHideTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(left))
+            guard !Task.isCancelled, let self, !self.webView.isLoading else { return }
+            self.funnelRing.removeFromSuperview()
         }
     }
 
@@ -813,6 +894,7 @@ final class WebViewModel: NSObject, ObservableObject {
     }
     /// 뒤로가기: 지나온 페이지를 거꾸로 짚어서 '돌아갈 만한' 가장 최근 페이지로 바로 감
     func goBack() {
+        if backToPageBelow() { return }
         if let target = backTarget() { _ = webView.go(to: target) } else { _ = webView.goBack() }
     }
 
@@ -837,8 +919,18 @@ final class WebViewModel: NSObject, ObservableObject {
     func goForward() { webView.goForward() }
     func reload() { webView.reload() }
 
+    /// 더 많이 끌어 iOS 새로고침 표시(톱니바퀴)가 걸린 경우: 톱니바퀴와 그 여백은 바로 거둠
+    /// (불러오는 중인 것은 필터 버튼의 링과 제목 옆 표시가 알려 줌). 이미 위에서 새로고침했으면 한 번 더 하지 않음
+    @objc private func refreshControlPulled() {
+        if !pullFired {
+            pullFired = true
+            handlePullToRefresh()
+        }
+        Task { @MainActor [weak self] in self?.endRefreshing() }      // 알림을 보낸 쪽이 마무리된 직후에
+    }
+
     /// 당겨서 새로고침: 글 목록이 2페이지 이상이면 새로고침 대신 1페이지로 (말머리·개념글 등 다른 조건은 유지)
-    @objc private func handlePullToRefresh() {
+    private func handlePullToRefresh() {
         if isGalleryListPage, listPageNumber > 1, let url = webView.url,
            var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             let rest = (c.queryItems ?? []).filter { $0.name != "page" }
@@ -1017,10 +1109,11 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 지금 '뒤로' 할 수 있는 게 있는지
     var canSwipeBack: Bool {
-        recommendPrevPageURL != nil || allHeadURLOnBack != nil || opensGalleriesOnBack || postGalleryOnBack != nil || backTarget() != nil
+        loadFailure?.backReturnsBelow == true || recommendPrevPageURL != nil || allHeadURLOnBack != nil || opensGalleriesOnBack || postGalleryOnBack != nil || backTarget() != nil
     }
 
     func swipeBack() {
+        if backToPageBelow() { return }
         if let handler = backToListHandler, webView.url.flatMap({ PostKey.from($0) }) != nil, handler() { return }
         if isDetailPane {
             if webView.canGoBack { webView.goBack() }
@@ -2705,6 +2798,15 @@ extension WebViewModel: WKScriptMessageHandler {
                 guard FilterStore.shared.imageHashBlocked(h) else { return }
                 await call("if (window.__dcapp) window.__dcapp.markBlockedImageKey(k); return true;", ["k": key])
             }
+        case "headfunnel":   // 말머리 줄 깔때기의 자리 (없으면 on = false) → 불러오는 링을 그 위에 그림
+            if body["on"] as? Bool == true, let x = body["x"] as? NSNumber, let top = body["top"] as? NSNumber, let dy = body["dy"] as? NSNumber {
+                funnelSpot = FunnelSpot(x: x.doubleValue, top: top.doubleValue, dy: dy.doubleValue, dark: body["dark"] as? Bool ?? false)
+            } else {
+                funnelSpot = nil
+            }
+        case "homebusy":   // 홈 순위를 받는 중인지
+            let on = body["on"] as? Bool ?? false
+            if homeDataLoading != on { homeDataLoading = on }
         case "listfilter":   // 말머리 줄 맨 왼쪽 깔때기 버튼 → 게시물 필터 시트
             listFilterTick += 1
         case "headnames":   // 글 목록 말머리 이름들 → 필터 시트의 말머리 고르기
@@ -2924,6 +3026,90 @@ extension WebViewModel: WKScriptMessageHandler {
     }
 }
 
+// MARK: - 페이지를 열지 못함 / VPN 단축어
+
+/// 페이지를 열지 못하거나 늦을 때의 안내 내용
+struct PageLoadFailure: Equatable {
+    enum Kind: Equatable {
+        case failed           // 새 페이지를 열지 못함
+        case blank            // 응답은 왔는데 내용이 없음
+        case slow             // 응답이 늦음 (계속 불러오는 중)
+        case status(Int)      // 차단·서버 오류 응답 (화면은 그대로 보임)
+    }
+    var kind: Kind
+    /// 다시 열 주소
+    var url: URL
+    var message: String
+    /// 안내 아래에 보던 화면이 남아 있음 (새 화면은 아직 안 그려짐)
+    var hasPageBelow: Bool
+
+    /// 화면 전체를 덮는 안내인지 (아니면 말풍선 모양)
+    var coversPage: Bool { kind == .failed || kind == .blank }
+    var canClose: Bool { kind == .failed ? hasPageBelow : true }
+    var backReturnsBelow: Bool { hasPageBelow && (kind == .failed || kind == .slow) }
+
+    var title: String {
+        switch kind {
+        case .failed: return "페이지를 불러오지 못했어요"
+        case .blank: return "빈 페이지가 왔어요"
+        case .slow: return "연결이 지연되고 있어요"
+        case .status(let code): return [403, 407, 451, 511].contains(code) ? "접속이 막힌 것 같아요" : "서버 오류가 왔어요"
+        }
+    }
+
+    /// 차단·서버 오류로 볼 응답이면 안내 문구 (없는 글 404, 요청 제한 429 등은 nil)
+    static func message(forStatus code: Int) -> String? {
+        switch code {
+        case 403, 451: return "접속이 거절됐어요 (HTTP \(code)). VPN이 필요한 망이면 켜 보세요."
+        case 407, 511: return "이 망에서 로그인(인증)을 요구해요 (HTTP \(code))."
+        case 500...599: return "서버 응답 오류예요 (HTTP \(code)). 계속되면 VPN을 켜 보세요."
+        default: return nil
+        }
+    }
+
+    /// 연결 문제면 안내 문구, 그 밖(취소·열 수 없는 주소 형식 등)이면 nil
+    static func message(for error: NSError) -> String? {
+        guard error.domain == NSURLErrorDomain || error.domain == (kCFErrorDomainCFNetwork as String) else { return nil }
+        switch error.code {
+        case NSURLErrorCancelled, NSURLErrorBadURL, NSURLErrorUnsupportedURL:
+            return nil
+        case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff:
+            return "인터넷에 연결되어 있지 않아요."
+        case NSURLErrorTimedOut:
+            return "응답이 없어 시간이 초과됐어요."
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+            return "서버 주소를 찾지 못했어요."
+        case NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost:
+            return "서버에 연결하지 못했거나 연결이 끊겼어요."
+        case NSURLErrorServerCertificateNotYetValid ... NSURLErrorSecureConnectionFailed,
+             NSURLErrorClientCertificateRequired ... NSURLErrorClientCertificateRejected:
+            return "보안 연결에 실패했어요."
+        default:
+            return "연결에 문제가 생겼어요. (오류 \(error.code))"      // 시스템 문구는 영어로 나올 수 있음
+        }
+    }
+}
+
+/// 'VPN 켜기'가 실행하는 iOS 단축어 (이름은 설정 → 세부 설정에서 바꿈)
+enum VPNShortcut {
+    static let key = "vpnShortcutName"
+    static let defaultName = "VPN 켜기"
+
+    static var name: String {
+        let n = (Profile.defaults.string(forKey: key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.isEmpty ? defaultName : n
+    }
+
+    static var url: URL? { url(for: name) }
+
+    /// 이름의 한글·공백·&·+ 같은 글자는 모두 % 표기로
+    static func url(for name: String) -> URL? {
+        let plain = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        guard let encoded = name.addingPercentEncoding(withAllowedCharacters: plain) else { return nil }
+        return URL(string: "shortcuts://run-shortcut?name=" + encoded)
+    }
+}
+
 // MARK: - 페이지 이동 처리
 
 extension WebViewModel: WKNavigationDelegate {
@@ -2940,6 +3126,7 @@ extension WebViewModel: WKNavigationDelegate {
         }
         if navigationAction.targetFrame?.isMainFrame ?? true {
             pendingNavURL = navigationAction.request.url
+            pendingNavIsPost = navigationAction.request.httpMethod?.uppercased() == "POST"
         }
         guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else {
             return .allow
@@ -2961,6 +3148,7 @@ extension WebViewModel: WKNavigationDelegate {
         }
         // 디시 밖 링크(본 화면 이동만 — 광고·유튜브 같은 칸 안 이동은 그대로) → 물어보고 기본 브라우저로
         if ["http", "https"].contains(scheme), navigationAction.targetFrame?.isMainFrame ?? true, !Self.isDCURL(url) {
+            noteBlockedRedirect(to: url)
             askOpenExternal(url)
             return .cancel
         }
@@ -2984,6 +3172,16 @@ extension WebViewModel: WKNavigationDelegate {
     nonisolated static func isDCHomeURL(_ url: URL?) -> Bool {
         guard let u = url, u.scheme == "https", u.host?.lowercased() == "m.dcinside.com" else { return false }
         return u.path.isEmpty || u.path == "/" || u.path == "/index.php"
+    }
+
+    /// 디시의 웹 페이지 주소 (http·https)
+    nonisolated static func isDCWebPage(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host != nil && isDCURL(url)
+    }
+
+    /// 홈·글 목록·글 주소 (정상이라면 디시 밖으로 돌려지지 않는 화면)
+    nonisolated static func isDCContentPage(_ url: URL) -> Bool {
+        isDCHomeURL(url) || (isDCWebPage(url) && ["/board/", "/mini/", "/person/"].contains { url.path.hasPrefix($0) })
     }
 
     nonisolated static func isDCURL(_ url: URL) -> Bool {
@@ -3013,6 +3211,12 @@ extension WebViewModel: WKNavigationDelegate {
             AdBlock.apply(to: webView.configuration.userContentController)
         }
         commentTextPrompt = nil      // 다른 페이지로 가면 '텍스트 선택' 버튼은 사라짐
+        if loadFailure != nil { loadFailure = nil }
+        pendingStatusProblem = nil
+        blankCheckTask?.cancel()
+        openingNavigation = navigation
+        openingURL = webView.url
+        watchSlowLoad()
         // 말머리: 같은 갤러리로 이동하거나 새로고침하는 동안에는 기존 말머리를 그대로 둠 → 깔때기 버튼이 깜빡이지 않게
         // 다른 갤러리나 갤러리 밖 페이지로 갈 때만 비움 (새 페이지의 말머리는 그 페이지가 다시 알려 줌)
         let headTarget = Self.headGalleryKey(pendingNavURL ?? webView.url)
@@ -3038,8 +3242,28 @@ extension WebViewModel: WKNavigationDelegate {
         }
     }
 
+    /// 새 페이지가 글 목록이면 깔때기 자리를 그대로 두어 링이 끊기지 않게 함 (새 페이지가 곧 자리를 다시 알려 줌).
+    /// 글·홈 등으로 바뀌면 치움 (그 화면의 불러오는 표시는 제목 옆 스피너)
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if !isGalleryListPage { funnelSpot = nil }
+        if homeDataLoading { homeDataLoading = false }      // 새 페이지가 홈이면 다시 알려 줌
+        if navigation === openingNavigation { openingURL = nil }      // 응답이 옴
+        if loadFailure != nil { loadFailure = nil }
+        if pendingStatusProblem == nil { stopVPNRetry() }   // 페이지가 열렸으면 더 다시 열 필요 없음 (오류 응답이면 화면을 확인한 뒤에)
+    }
+
+    /// 차단·서버 오류 응답인지 확인 (화면은 그대로 보여 주고 안내만 띄움)
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        if navigationResponse.isForMainFrame { noteStatus(navigationResponse.response) }
+        return navigationResponse.canShowMIMEType ? .allow : .cancel      // 이 함수를 두지 않았을 때의 WebKit 기본 동작과 같게
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         endRefreshing()
+        slowLoadTask?.cancel()
+        if loadFailure?.kind == .slow { loadFailure = nil }
+        checkStatusProblem()
+        warnIfBlankPage()
         syncTopInset()                     // 새 페이지에도 상단바 높이를 넘겨 고정 창이 바 밑으로 잘리지 않게
         if barInsetL > 0 || barInsetR > 0 { applyBarInset() }     // 새 페이지에도 컨트롤바 비움 폭 다시 넣음
         retryIfTooManyRequests()
@@ -3220,11 +3444,197 @@ extension WebViewModel: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         endRefreshing()
         dropUnreadNativeWrite(error)
+        endSlowWatch(navigation)
+        checkStatusProblem()
+        warnIfBlankPage(after: error as NSError)      // 내용을 받기 전에 끊겨 빈 화면이 된 경우
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         endRefreshing()
         dropUnreadNativeWrite(error)
+        endSlowWatch(navigation)
+        noteLoadFailure(error as NSError)
+    }
+
+    /// 지금 이동이 실패·취소로 끝남 → 지연 감시와 지연 안내를 거둠
+    private func endSlowWatch(_ navigation: WKNavigation!) {
+        guard navigation === openingNavigation else { return }
+        slowLoadTask?.cancel()
+        openingURL = nil
+        if loadFailure?.kind == .slow { loadFailure = nil }
+    }
+
+    /// 응답이 늦으면(막힌 망에서는 60초 동안 아무 일도 없음) 기다리는 중에도 'VPN 켜기'를 쓸 수 있게 안내.
+    /// 불러오기는 멈추지 않음 — 늦게라도 열리면 안내는 사라짐
+    private func watchSlowLoad() {
+        slowLoadTask?.cancel()
+        guard !pendingNavIsPost, let url = openingURL, Self.isDCWebPage(url) else { return }
+        slowLoadTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.slowLoadSeconds))
+            guard !Task.isCancelled, let self, self.webView.isLoading, self.loadFailure == nil else { return }
+            let answered = self.openingURL == nil
+            if answered {      // 응답은 왔는데 화면이 빈 채로 멈춘 경우만
+                guard await self.isPageBlank(), !Task.isCancelled, self.webView.isLoading, self.loadFailure == nil else { return }
+            }
+            let now = self.webView.url.flatMap { Self.isDCWebPage($0) ? $0 : nil }
+            self.showLoadProblem(PageLoadFailure(kind: .slow, url: now ?? url,
+                                                 message: "\(Self.slowLoadSeconds)초가 지나도록 응답이 없어요. VPN이 필요한 망이면 켜 보세요.",
+                                                 hasPageBelow: !answered && self.webView.backForwardList.currentItem != nil))
+        }
+    }
+
+    private func noteStatus(_ response: URLResponse) {
+        pendingStatusProblem = nil
+        guard !pendingNavIsPost, let http = response as? HTTPURLResponse, let url = http.url, Self.isDCWebPage(url),
+              let message = PageLoadFailure.message(forStatus: http.statusCode) else { return }
+        pendingStatusProblem = PageLoadFailure(kind: .status(http.statusCode), url: url, message: message, hasPageBelow: false)
+    }
+
+    /// 디시는 삭제·숨김 글도 403으로 보냄 → 디시가 직접 보낸 안내 화면이면 막힌 것이 아니므로 그대로 두고, 그 밖의 오류 응답만 알림
+    private func checkStatusProblem() {
+        guard let problem = pendingStatusProblem else { return }
+        pendingStatusProblem = nil
+        let page = webView.url
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let fromDC = (try? await self.webView.evaluateJavaScript(Self.dcAssetsJS)) as? Bool ?? false
+            guard self.webView.url == page, !self.webView.isLoading, self.loadFailure == nil else { return }
+            if fromDC { self.stopVPNRetry() } else { self.showLoadProblem(problem) }
+        }
+    }
+
+    /// 화면이 디시의 정적 파일(nstatic)을 쓰는지 — 통신망의 차단 안내에는 없음
+    private static let dcAssetsJS = #"!!document.querySelector('link[href*="//nstatic.dcinside."],script[src*="//nstatic.dcinside."],img[src*="//nstatic.dcinside."]')"#
+
+    /// 디시 글·목록을 열었는데 응답이 오기 전에 다른 사이트로 돌려짐 → 와이파이 로그인·차단 안내 페이지일 가능성
+    private func noteBlockedRedirect(to url: URL) {
+        guard !pendingNavIsPost, let from = openingURL, Self.isDCContentPage(from) else { return }
+        slowLoadTask?.cancel()
+        showLoadProblem(PageLoadFailure(kind: .failed, url: from,
+                                        message: "이 망에서 다른 사이트(\(url.host ?? ""))로 돌렸어요. VPN이 필요한 망이면 켜 보세요.",
+                                        hasPageBelow: webView.backForwardList.currentItem != nil))
+    }
+
+    /// 응답은 왔는데 내용이 하나도 없는 화면(막는 망이 빈 응답을 보내는 경우) → 안내.
+    /// 스크립트로 곧바로 넘어가는 중간 페이지는 잠깐 기다려서 제외
+    private func warnIfBlankPage(after error: NSError? = nil) {
+        blankCheckTask?.cancel()
+        guard !pendingNavIsPost, error?.code != NSURLErrorCancelled, let url = webView.url, Self.isDCWebPage(url) else { return }
+        blankCheckTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled, let self, self.loadFailure == nil, !self.webView.isLoading, self.webView.url == url,
+                  await self.isPageBlank(),
+                  !Task.isCancelled, self.loadFailure == nil, !self.webView.isLoading, self.webView.url == url else { return }
+            let reason = error.flatMap { PageLoadFailure.message(for: $0) } ?? "내용이 없는 페이지가 왔어요."
+            self.showLoadProblem(PageLoadFailure(kind: .blank, url: url, message: reason + " VPN이 필요한 망이면 켜 보세요.", hasPageBelow: false))
+        }
+    }
+
+    private func isPageBlank() async -> Bool {
+        (try? await webView.evaluateJavaScript(Self.blankPageJS)) as? Bool ?? false
+    }
+
+    /// 앱이 넣은 요소(dcapp-…)와 스크립트를 빼고 글자·그림·입력칸·링크가 하나도 없으면 true
+    private static let blankPageJS = #"""
+    (function () {
+      var b = document.body; if (!b) return true;
+      var skip = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|LINK|META)$/;
+      var media = 'img,video,audio,iframe,canvas,svg,form,input,button,select,textarea,object,embed,a[href]';
+      for (var n = b.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 3) { if (n.nodeValue.trim()) return false; continue; }
+        if (n.nodeType !== 1 || skip.test(n.tagName.toUpperCase())) continue;
+        if (/^dcapp/.test(n.id || '') || /(^|\s)dcapp/.test(n.getAttribute('class') || '')) continue;
+        if (n.matches(media) || n.querySelector(media) || (n.textContent || '').trim()) return false;
+      }
+      return true;
+    })()
+    """#
+
+    /// 새 페이지를 아예 못 열었으면(연결 실패·시간 초과 등) 안내를 띄움.
+    /// 취소(다른 곳으로 이동)·앱 밖 주소는 실패로 치지 않고, 보내기(POST)는 다시 열면 안 되므로 그대로 둠
+    private func noteLoadFailure(_ error: NSError) {
+        guard !pendingNavIsPost,
+              let message = PageLoadFailure.message(for: error),
+              let url = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? pendingNavURL,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), Self.isDCURL(url) else { return }
+        showLoadProblem(PageLoadFailure(kind: .failed, url: url, message: message, hasPageBelow: webView.backForwardList.currentItem != nil))
+    }
+
+    private func showLoadProblem(_ problem: PageLoadFailure) {
+        loadFailure = problem
+        // 단축어에서 돌아와 다시 열었는데도 안 되면 한 번 더 (늦다는 안내는 아직 불러오는 중이라 그대로 기다림)
+        if problem.kind != .slow, vpnRetriesLeft > 0 {
+            vpnRetriesLeft -= 1
+            scheduleVPNRetry(after: 3)
+        }
+    }
+
+    /// 뒤로: 안내 아래에 보던 화면이 남아 있으면 그 화면에 머묾 (늦는 불러오기는 멈춤)
+    private func backToPageBelow() -> Bool {
+        guard let f = loadFailure, f.backReturnsBelow else { return false }
+        if f.kind == .slow { webView.stopLoading() }
+        dismissLoadFailure()
+        return true
+    }
+
+    /// 안내의 '다시 시도'
+    func retryFailedLoad() {
+        stopVPNRetry()
+        reopenFailedPage()
+    }
+
+    /// 안내의 '닫기': 아래 화면을 그대로 봄 (늦는 안내를 닫으면 계속 기다림)
+    func dismissLoadFailure() {
+        stopVPNRetry()
+        loadFailure = nil
+    }
+
+    /// 안내의 'VPN 켜기': 설정한 이름의 iOS 단축어를 실행
+    func runVPNShortcut() {
+        guard let url = VPNShortcut.url else { return }
+        stopVPNRetry()
+        vpnReturnPending = true
+        Task { @MainActor [weak self] in
+            if await UIApplication.shared.open(url) { return }
+            self?.vpnReturnPending = false
+            self?.showToast("단축어 앱을 열지 못했어요")
+        }
+    }
+
+    private func returnedFromVPNShortcut() {
+        guard vpnReturnPending else { return }
+        vpnReturnPending = false
+        guard loadFailure != nil else { return }
+        vpnRetriesLeft = 1
+        scheduleVPNRetry(after: 1)      // VPN이 붙을 틈
+    }
+
+    private func scheduleVPNRetry(after seconds: Double) {
+        vpnRetryTask?.cancel()
+        vpnRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.reopenFailedPage()
+        }
+    }
+
+    private func stopVPNRetry() {
+        vpnRetryTask?.cancel()
+        vpnRetryTask = nil
+        vpnRetriesLeft = 0
+        vpnReturnPending = false
+    }
+
+    private func reopenFailedPage() {
+        guard let f = loadFailure else { return }
+        loadFailure = nil
+        if f.kind == .slow { webView.stopLoading() }
+        // 그 주소가 이미 화면에 있으면 새로고침 (#위치가 붙은 주소를 다시 load하면 새로 받지 않음)
+        if Self.samePage(webView.backForwardList.currentItem?.url, f.url) { webView.reload() } else { load(f.url) }
+    }
+
+    private static func samePage(_ a: URL?, _ b: URL) -> Bool {
+        a?.absoluteString.split(separator: "#").first == b.absoluteString.split(separator: "#").first
     }
 
     /// 먼저 띄운 앱 글쓰기 화면인데 페이지가 안 열렸으면(연결 실패 등) 닫아서 디시 화면의 오류를 보이게 (다른 이동으로 바뀐 '취소'는 무시)

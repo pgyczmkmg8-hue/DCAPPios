@@ -492,6 +492,7 @@ struct DetailSettingsView: View {
     @AppStorage(BackgroundAudio.key, store: Profile.defaults) private var mixAudio = false
     @AppStorage(ControlBarItem.autoHideKey, store: Profile.defaults) private var autoHideBar = true
     @AppStorage("barGlassTint", store: Profile.defaults) private var barGlassTint = 0.0
+    @AppStorage(VPNShortcut.key, store: Profile.defaults) private var vpnShortcutName = VPNShortcut.defaultName
 
     private var sensitivityLabel: String {
         switch Int(swipeSensitivity) {
@@ -548,6 +549,20 @@ struct DetailSettingsView: View {
                         if on { Profile.defaults.set(Date().timeIntervalSince1970, forKey: "showImgNumberOnAt") }
                         NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
                     }
+            }
+
+            // 페이지를 못 열거나 늦을 때 'VPN 켜기'가 실행하는 iOS 단축어
+            Section {
+                HStack(spacing: 12) {
+                    Text("VPN 단축어 이름")
+                    TextField(VPNShortcut.defaultName, text: $vpnShortcutName)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .submitLabel(.done)
+                }
+            } footer: {
+                Text("페이지를 불러오지 못하거나 늦을 때 나오는 'VPN 켜기'가 이 이름의 iOS 단축어를 실행해요. 단축어 앱에 같은 이름의 단축어(VPN을 켜는 동작)를 만들어 두세요. 앱으로 돌아오면 페이지를 다시 열어요. 비워 두면 '\(VPNShortcut.defaultName)'를 써요.")
             }
 
             // 본문 이미지 숨기기 (셀룰러 데이터 절약): 사진을 자동으로 받지 않고, 자리의 버튼을 누를 때 받음 (차단과 다름)

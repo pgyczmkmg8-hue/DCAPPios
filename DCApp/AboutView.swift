@@ -196,7 +196,7 @@ struct AboutView: View {
                 VStack(spacing: 6) {
                     Text(appName)
                         .font(fonts.styleFont(.title2, weight: .bold))
-                    Text("버전 \(Self.version) (빌드 \(Self.build))" + ((Int(Self.build) ?? 0) >= 1000 ? " · 테스트 버전" : ""))
+                    Text("버전 \(Self.version) (빌드 \(Self.build))" + (UpdateChecker.isTestBuild ? " · 테스트 버전" : ""))
                         .font(fonts.styleFont(.subheadline))
                         .foregroundStyle(.secondary)
                 }
@@ -256,7 +256,8 @@ struct UpdateView: View {
                 }
                 .disabled(checking)
             } footer: {
-                Text("앱을 열 때 새 버전(예: 0.9.0 → 0.9.1)이 있으면 알려 줘요.\n지금 버전: \(AboutView.versionString)")
+                Text("앱을 열 때 새 버전(예: 0.9.0 → 0.9.1)이 있으면 알려 줘요.\n지금 버전: \(AboutView.versionString)"
+                     + (UpdateChecker.isTestBuild ? " · 테스트 버전\n테스트 버전을 쓰는 중에는 빌드만 올라간 정식 버전도 알려 줘요." : ""))
             }
             Section {
                 Picker("바로 설치에 쓸 앱", selection: $installer) {
@@ -294,7 +295,7 @@ struct UpdateView: View {
             Button("닫기", role: .cancel) {}
         } message: { r in
             let notes = r.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-            Text("지금 버전: \(AboutView.version)" + (notes.isEmpty ? "" : "\n\n" + String(notes.prefix(300))))
+            Text("지금 버전: \(UpdateChecker.currentLabel)" + (notes.isEmpty ? "" : "\n\n" + String(notes.prefix(300))))
         }
         .navigationTitle("업데이트")
         .navigationBarTitleDisplayMode(.inline)
@@ -314,7 +315,9 @@ struct UpdateView: View {
             foundRelease = latest
             checkResult = "새 버전 \(latest.version)이 있어요."
         } else {
-            checkResult = "최신 버전이에요. (GitHub 최신: \(latest.version))"
+            checkResult = UpdateChecker.isTestBuild
+                ? "테스트 버전을 쓰고 있어요. 더 새로운 정식 버전은 아직 없어요. (정식 최신: \(latest.version))"
+                : "최신 버전이에요. (GitHub 최신: \(latest.version))"
         }
     }
 

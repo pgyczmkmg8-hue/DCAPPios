@@ -135,11 +135,12 @@ final class AppRouter: ObservableObject {
             }
             .store(in: &syncBag)
         // 홈이 분할 왼쪽에 있고 오른쪽 글 화면이 비어 있으면 홈을 전체 폭으로 (오른쪽 빈 칸 숨김). 글을 열면 다시 분할
-        Publishers.CombineLatest(mainBrowser.$url, detailBrowser.$url)
+        Publishers.CombineLatest3(mainBrowser.$url, detailBrowser.$url, detailBrowser.$loadFailure)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] main, detail in
+            .sink { [weak self] main, detail, detailFailure in
                 guard let self else { return }
-                let emptyDetail = detail == nil || detail?.scheme == "about"
+                // 오른쪽에서 글을 열다 실패했으면 빈 화면이 아님 (안내가 보여야 함)
+                let emptyDetail = (detail == nil || detail?.scheme == "about") && detailFailure == nil
                 let full = WebViewModel.isDCHomeURL(main) && emptyDetail
                 self.homeFullWidth = full
                 self.mainBrowser.isSplitListPane = self.splitActive && !self.isGallogFullScreen && !full
@@ -716,7 +717,7 @@ private struct DetailPlaceholder: View {
     @ObservedObject var model: WebViewModel
 
     var body: some View {
-        if model.url == nil || model.url?.scheme == "about" {
+        if model.loadFailure == nil, model.url == nil || model.url?.scheme == "about" {
             VStack(spacing: 10) {
                 Image(systemName: "rectangle.split.2x1").font(.system(size: 40)).foregroundStyle(.tertiary)
                 Text("왼쪽 목록에서 글을 누르면 여기서 열려요")

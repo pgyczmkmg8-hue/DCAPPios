@@ -25,7 +25,7 @@ enum BackupManager {
     /// 앱 설정 스위치들 (UserDefaults)
     static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "compactTopBar", "showIdCode"]
     /// 문자열 설정들 (UserDefaults)
-    static let stringPrefKeys = ["appTheme"]
+    static let stringPrefKeys = ["appTheme", "vpnShortcutName"]
 
     static func makeBackup(favorites: FavoritesStore, includeArchives: Bool, includeImages: Bool) throws -> URL {
         let posts = SavedPostStore.shared

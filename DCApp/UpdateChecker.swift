@@ -44,12 +44,27 @@ enum UpdateChecker {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
-    /// 버전 + 빌드를 한 줄로: 0.9.0 (7) → "0.9.0.7"
-    /// 릴리스 태그를 0.9.0.7처럼 빌드까지 붙여 올려도, 같은 빌드면 '새 버전'으로 보지 않게
-    static var currentFullVersion: String {
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
-        return "\(currentVersion).\(build)"
+    static var currentBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
     }
+
+    /// 테스트 빌드: 빌드 번호가 1000 이상 (3002 = 정식 빌드 3을 바탕으로 만든 시험판)
+    static var isTestBuild: Bool { (Int(currentBuild) ?? 0) >= 1000 }
+
+    /// 비교에 쓰는 빌드 번호: 테스트 빌드면 1000으로 나눈 몫 (3002 → 3, 4001 → 4), 아니면 그대로
+    nonisolated static func baseBuild(_ build: String) -> String {
+        guard let n = Int(build), n >= 1000 else { return build }
+        return String(n / 1000)
+    }
+
+    /// 화면에 적는 지금 버전. 테스트 빌드면 빌드 번호와 함께 알 수 있게
+    static var currentLabel: String {
+        isTestBuild ? "\(currentVersion) (\(currentBuild)) · 테스트 버전" : currentVersion
+    }
+
+    /// 버전 + 빌드를 한 줄로: 0.9.0 (7) → "0.9.0.7" (테스트 빌드는 기준 빌드로: 0.11.2 (3002) → "0.11.2.3")
+    /// 릴리스 태그를 0.9.0.7처럼 빌드까지 붙여 올려도, 같은 빌드면 '새 버전'으로 보지 않게
+    static var currentFullVersion: String { "\(currentVersion).\(baseBuild(currentBuild))" }
 
     /// 릴리스 버전이 지금 앱보다 새 것인지 (빌드 번호까지 비교)
     /// 0.9.0.7 vs 0.9.0 (7) → 아님 / 0.9.1 vs 0.9.0 (7) → 새 것 / 0.9.0 vs 0.9.0 (7) → 아님
@@ -58,7 +73,7 @@ enum UpdateChecker {
     }
 
     /// 앱을 열 때 확인 ('하루 한 번'이면 오늘 이미 확인했으면 건너뜀).
-    /// 버전이 올라간 새 릴리스가 있고 '건너뛰기'한 버전이 아니면 돌려줌
+    /// 버전이 올라간 새 릴리스(테스트 빌드를 쓰는 중이면 빌드만 올라간 정식 릴리스도)가 있고 '건너뛰기'한 버전이 아니면 돌려줌
     static func checkIfDue() async -> AppRelease? {
         guard autoCheckEnabled else { return nil }
         let defaults = Profile.defaults
@@ -67,9 +82,13 @@ enum UpdateChecker {
         guard let latest = await fetchLatest() else { return nil }   // 실패하면 다음에 열 때 다시
         defaults.set(Date(), forKey: lastCheckKey)
         // 필수 업데이트: 지금 빌드가 기준 빌드 이하면 버전이 같아도, 건너뛰기를 했어도 무조건 알림
-        if let need = latest.requiredUpTo, !isNewer(currentFullVersion, than: need) { return latest }
-        guard isVersionNewer(latest.version, than: currentVersion),   // 빌드만 바뀐 건(0.9.0.14 → 0.9.0.15) 조용히
-              defaults.string(forKey: skippedKey) != latest.version else { return nil }
+        // (테스트 빌드는 기준 빌드가 같은 정식 빌드보다 새것이므로, 더 새 릴리스가 있을 때만)
+        if let need = latest.requiredUpTo, !isNewer(currentFullVersion, than: need),
+           !isTestBuild || isNewerThanCurrent(latest.version) { return latest }
+        // 정식 빌드는 빌드만 바뀐 건(0.9.0.14 → 0.9.0.15) 조용히. 테스트 빌드는 다음 정식 빌드(3002 → 4)가 나오면 알림
+        let newer = isTestBuild ? isNewerThanCurrent(latest.version)
+                                : isVersionNewer(latest.version, than: currentVersion)
+        guard newer, defaults.string(forKey: skippedKey) != latest.version else { return nil }
         return latest
     }
 

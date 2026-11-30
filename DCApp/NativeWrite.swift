@@ -556,11 +556,18 @@ struct NativeWriteView: View {
     @State private var submitChoice: SubmitChoice?
     /// 화면 크기(접기·펴기) 바뀔 때 올려서 상단바 배치를 다시 읽게 함
     @State private var sizeTick = 0
+    /// 위에 상태바가 있는 듀오: 시스템 상단바에 쓸 수 있는 폭 (그 밖의 화면은 nil)
+    @State private var systemBarWidth: CGFloat? = NativeWriteView.currentSystemBarWidth()
+    /// 듀오 가로·회전: 유동 닉네임·비밀번호를 버튼 줄에 함께 넣음 (값 = 버튼 줄이기, nil = 아래 줄에 따로)
+    @State private var inlineFields: Bool? = NativeWriteView.currentInlineFields()
     @Environment(\.verticalSizeClass) private var vSizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
-            if vSizeClass == .compact {
+            if let usable = systemBarWidth {
+                systemBarScreen(usable)
+            } else if vSizeClass == .compact {
                 // 가로로 눕힌 폰: 키보드가 화면 대부분을 가려서 위쪽(닉네임·말머리)이 잘리므로 상단바 아래 전체를 한 번에 스크롤
                 ScrollView {
                     VStack(spacing: 0) {
@@ -569,26 +576,17 @@ struct NativeWriteView: View {
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
-            } else if Self.duoStatusBand == nil {
+            } else {
                 // 일반 폰·아이패드: 상단바를 웹 화면 상단바와 같은 방식으로 안전 영역(상태바) 아래에 얹음
                 // → 상단바 두께 = 상태바 높이 + 줄 높이 (웹 화면 상단바와 같음), 위쪽 안전 영역을 상단바 안에서 또 띄우지 않음
                 content
                     .safeAreaInset(edge: .top, spacing: 0) { header }
-            } else {
-                // 듀오 상태 줄: 버튼을 상태 줄(시계 옆)에 올려야 해서 기존 배치를 그대로 둠
-                VStack(spacing: 0) {
-                    header
-                    content
-                }
             }
         }
         // 일반 아이폰은 가로여도 안전 영역 없이 화면 끝까지 (듀오 옆 세로 줄은 피함)
         .ignoresSafeArea(.container, edges: outerIgnoredEdges)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
-            sizeTick &+= 1
-            // 안전 영역 값은 조금 늦게 바뀌므로 한 번 더
-            Task { @MainActor in try? await Task.sleep(for: .milliseconds(400)); sizeTick &+= 1 }
-        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in refreshHeaderLayout() }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in refreshHeaderLayout() }
         .background(Color(uiColor: Self.pageBackground).ignoresSafeArea())
         .safeAreaInset(edge: .bottom, spacing: 0) { toolbar }
         .overlay { if session.submitting { submittingCover } }
@@ -667,61 +665,48 @@ struct NativeWriteView: View {
 
     // MARK: 상단 (테마색): ← … 임시 등록 / 유동 닉네임·비밀번호
 
-    /// 듀오처럼 시계·카메라가 상단바에 겹쳐 그려지는 화면이면 (상태 줄 높이, 그 왼쪽에서 쓸 수 있는 폭)
-    private static var duoStatusBand: (height: CGFloat, width: CGFloat)? {
-        return nil
-        let windows = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .filter { $0.windowLevel == .normal && !$0.isHidden }
-        let width = windows.map(\.bounds.width).max() ?? 0
-        let trailing = windows.map(\.safeAreaInsets.right).max() ?? 0
-        let top = windows.map(\.safeAreaInsets.top).max() ?? 0
-        guard trailing >= 56 || width > 440, top > 20 else { return nil }
-        // 시계·카메라가 차지하는 폭: 접은 화면은 오른쪽 끝에서 약 173pt, 펼친 화면은 약 119pt (사진으로 잼)
-        return (top, width - (trailing > 0 ? trailing : (width > 600 ? 125 : 180)))
+    /// 듀오를 가로(화면 모양 기준)나 돌린 상태(옆 세로 줄 없이 위에 상태바)로 쓸 때만 버튼 줄에 닉네임·비밀번호를 넣음.
+    /// 값은 임시저장·불러오기를 ⋯ 로 묶어야 하는지 (nil = 넣지 않음). 일반 아이폰·아이패드·접은 세로 화면은 nil
+    private static func currentInlineFields() -> Bool? {
+        guard BrowserView.isDuoSizedScreen,
+              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .flatMap(\.windows).first(where: \.isKeyWindow) else { return nil }
+        let rotated = !BrowserView.hasSideColumnOnly && window.safeAreaInsets.top > 20
+        guard window.bounds.width > window.bounds.height || rotated else { return nil }
+        let width = window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right - 28      // 28 = 상단바 좌우 여백
+        return width >= 506 ? false : (width >= 375 ? true : nil)      // 칸 하나가 90pt 이상 되게
     }
 
-    private func headerButtons(compact: Bool) -> some View {
+    /// 화면 크기·방향이 바뀌면 상단바 배치를 다시 읽음. 안전 영역 값은 조금 늦게 바뀌므로 두 번 더
+    private func refreshHeaderLayout() {
+        sizeTick &+= 1
+        inlineFields = Self.currentInlineFields()
+        systemBarWidth = Self.currentSystemBarWidth()
+        Task { @MainActor in
+            for wait in [400, 1100] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                sizeTick &+= 1
+                inlineFields = Self.currentInlineFields()
+                systemBarWidth = Self.currentSystemBarWidth()
+            }
+        }
+    }
+
+    /// 지금 버튼 줄에 닉네임·비밀번호 칸을 넣는지
+    private var fieldsInRow: Bool { session.isAnon && inlineFields != nil }
+
+    private func headerButtons(compact: Bool, fields: Bool = false) -> some View {
         HStack(spacing: compact ? 7 : 12) {
-            Button { model.closeNativeWrite() } label: {
-                Image(systemName: "chevron.backward").font(.system(size: compact ? 20 : 25, weight: .medium))
-                    .frame(width: compact ? 24 : 40, height: compact ? 36 : Self.headerRowHeight, alignment: .leading)
-            }
+            closeButton(compact: compact)
             accountMenu
+            if fields {
+                anonFields
+                    .frame(maxWidth: 420)      // 펼친 화면에서 칸이 너무 길어지지 않게
+                    .layoutPriority(1)
+            }
             Spacer(minLength: compact ? 0 : 4)   // 버튼은 오른쪽(시계·카메라 바로 왼쪽)에 붙임
-            if compact {
-                // 듀오 상태 줄: 다이나믹 아일랜드가 켜져 시계가 밀려도 등록이 가려지지 않게 임시저장·불러오기는 ⋯ 하나로
-                Menu {
-                    Button { model.saveNativeDraft() } label: { Label("임시저장", systemImage: "square.and.arrow.down") }
-                    Button { showDraftPicker = true } label: { Label("불러오기 (\(draftStore.drafts.count))", systemImage: "tray.full") }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 20, weight: .semibold))
-                        .frame(width: 34, height: 36)
-                        .contentShape(Rectangle())
-                }
-            } else {
-                // [임시] = 지금 쓰던 글 임시저장, '저장 N' = 저장된 글 불러오기 (N은 저장된 개수)
-                Button { model.saveNativeDraft() } label: {
-                    Text("임시").font(fonts.styleFont(.callout)).lineLimit(1).fixedSize()
-                        .padding(.horizontal, 12).padding(.vertical, 5)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.55), lineWidth: 1.2))
-                        .contentShape(RoundedRectangle(cornerRadius: 6))
-                }
-                Button { showDraftPicker = true } label: {
-                    Text("저장 \(draftStore.drafts.count)").font(fonts.styleFont(.callout)).lineLimit(1).fixedSize()
-                        .contentShape(Rectangle())
-                }
-            }
-            // 로딩 중 상단바(BrowserView)의 등록 버튼과 같은 모양: 둥근 네모 테두리만
-            Button { dismissKeyboard(); model.submitNative() } label: {
-                Text("등록").font(fonts.styleFont(.callout, weight: .bold)).lineLimit(1).fixedSize()
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.85), lineWidth: 1.2))
-                    .contentShape(RoundedRectangle(cornerRadius: 6))
-            }
-            .disabled(session.submitting)
+            draftButtons(compact: compact)
+            submitButton
         }
         .foregroundStyle(.white)
         .buttonStyle(.plain)
@@ -732,9 +717,132 @@ struct NativeWriteView: View {
         }
     }
 
+    private func closeButton(compact: Bool) -> some View {
+        Button { model.closeNativeWrite() } label: {
+            Image(systemName: "chevron.backward").font(.system(size: compact ? 20 : 25, weight: .medium))
+                .frame(width: compact ? 24 : 40, height: compact ? 36 : Self.headerRowHeight, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+    }
+
+    @ViewBuilder
+    private func draftButtons(compact: Bool) -> some View {
+        if compact {
+            // 자리가 좁으면 임시저장·불러오기는 ⋯ 하나로
+            Menu {
+                Button { model.saveNativeDraft() } label: { Label("임시저장", systemImage: "square.and.arrow.down") }
+                Button { showDraftPicker = true } label: { Label("불러오기 (\(draftStore.drafts.count))", systemImage: "tray.full") }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 20, weight: .semibold))
+                    .frame(width: 34, height: 36)
+                    .contentShape(Rectangle())
+            }
+        } else {
+            // [임시] = 지금 쓰던 글 임시저장, '저장 N' = 저장된 글 불러오기 (N은 저장된 개수)
+            Button { model.saveNativeDraft() } label: {
+                Text("임시").font(fonts.styleFont(.callout)).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.55), lineWidth: 1.2))
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
+            }
+            Button { showDraftPicker = true } label: {
+                Text("저장 \(draftStore.drafts.count)").font(fonts.styleFont(.callout)).lineLimit(1).fixedSize()
+                    .contentShape(Rectangle())
+            }
+        }
+    }
+
+    /// 로딩 중 상단바(BrowserView)의 등록 버튼과 같은 모양: 둥근 네모 테두리만
+    private var submitButton: some View {
+        Button { dismissKeyboard(); model.submitNative() } label: {
+            Text("등록").font(fonts.styleFont(.callout, weight: .bold)).lineLimit(1).fixedSize()
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.85), lineWidth: 1.2))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .disabled(session.submitting)
+    }
+
+    // MARK: 듀오: 시스템 상단바에 버튼 두기
+
+    /// 옆 세로 줄 없이 위에 상태바가 있는 듀오: 직접 만든 상단바는 상태바 아래에 한 줄 더 생기고, 상태바 줄에 그리면 터치가 안 됨.
+    /// → 웹 화면의 필터 버튼처럼 시스템 상단바에 넣어 시계·카메라와 같은 줄을 시스템이 배치하게 함.
+    /// 값은 시계·카메라 자리를 빼고 버튼에 쓸 수 있는 폭 (해당 화면이 아니면 nil)
+    private static func currentSystemBarWidth() -> CGFloat? {
+        guard BrowserView.isDuoSizedScreen, !BrowserView.hasSideColumnOnly,
+              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .flatMap(\.windows).first(where: \.isKeyWindow), window.safeAreaInsets.top > 20 else { return nil }
+        return window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right - 200     // 200 = 시계·카메라 자리
+    }
+
+    private func systemBarScreen(_ usable: CGFloat) -> some View {
+        let inline = session.isAnon && usable >= 400          // 닉네임·비밀번호도 상단바에
+        let compact = usable < (inline ? 560 : 300)
+        let fieldWidth = min(max((usable - (compact ? 200 : 300)) / 2, 80), 150)
+        return NavigationStack {
+            Group {
+                if vSizeClass == .compact {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            if session.isAnon && !inline { fieldsRow }
+                            contentBody
+                        }
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                } else {
+                    content
+                        .safeAreaInset(edge: .top, spacing: 0) { if session.isAnon && !inline { fieldsRow } }
+                }
+            }
+            .background(Color(uiColor: Self.pageBackground))
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // 한 칸에 묶어서 넣어야 자리가 모자라도 '…'로 접히지 않음, 테두리(글래스)는 뺌
+                ToolbarItem(placement: .topBarLeading) {
+                    HStack(spacing: 8) {
+                        closeButton(compact: true)
+                        accountMenu
+                        if inline {
+                            HStack(spacing: 6) {
+                                nickField.frame(width: fieldWidth)
+                                passwordField.frame(width: fieldWidth)
+                            }
+                            .environment(\.colorScheme, colorScheme)      // 어두운 상단바 안에서도 칸 색은 화면 모드대로
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white)
+                    .fixedSize()
+                }
+                .noGlassBackground()
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: compact ? 7 : 12) {
+                        draftButtons(compact: compact)
+                        submitButton
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white)
+                    .fixedSize()
+                }
+                .noGlassBackground()
+            }
+            .toolbarBackground(DCTheme.navy, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+        }
+    }
+
+    private var fieldsRow: some View {
+        anonFields
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .background(DCTheme.navy)
+    }
+
     /// 바깥 안전 영역 중 무시할 면: 일반 아이폰은 좌우만 무시 (위쪽 안전 영역은 시스템이 자동 확보하고, .background가 상태바 뒤까지 남색을 채움)
     private var outerIgnoredEdges: Edge.Set {
-        (UIDevice.current.userInterfaceIdiom == .phone && !BrowserView.hasSideColumnOnly) ? [.leading, .trailing] : []
+        (UIDevice.current.userInterfaceIdiom == .phone && !BrowserView.hasSideColumnOnly && systemBarWidth == nil) ? [.leading, .trailing] : []
     }
 
     /// 상단바 안에서 위를 띄우는 높이: NativeWriteView는 이미 안전영역(상태바 아래)에 배치되므로 추가 여백 0 (BrowserView.compactTopBarView와 1:1 동일)
@@ -754,46 +862,45 @@ struct NativeWriteView: View {
 
     private var header: some View {
         _ = sizeTick   // 접기·펴기로 화면 크기가 바뀌면 다시 계산
-        let duo = Self.duoStatusBand
         return VStack(spacing: 10) {
-            if let d = duo {
-                // 시스템 시계·카메라 왼쪽 빈 자리(상태 줄)에 버튼을 올려 파란 영역을 줄임
-                headerButtons(compact: true)
-                    // 접은 화면: 다이나믹 아일랜드가 둘 켜지면 시계가 앞쪽(약 210pt)까지 밀리므로 버튼 줄은 그 안(약 196pt)에 둠
-                    .frame(width: max(min(d.width - 24, d.width > 600 ? .infinity : 196), 0), height: d.height, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: 0)
-                    .offset(y: -(d.height / 2) + 6)   // 시계·카메라 글자 높이에 맞춤
-                    .zIndex(1)
-            } else {
-                headerButtons(compact: false)
-                    .frame(height: Self.headerRowHeight)
-            }
-
-            if session.isAnon {
-                HStack(spacing: 10) {
-                    TextField("닉네임", text: $session.nick)
-                        .focused($focus, equals: .nick)
-                        .disabled(session.nickLocked)
-                        .opacity(session.nickLocked ? 0.6 : 1)
-                        .headerBox()
-                    SecureField("비밀번호", text: $session.pw)
-                        .focused($focus, equals: .pw)
-                        .headerBox()
-                }
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .tint(DCTheme.navy)
-            }
+            headerButtons(compact: fieldsInRow && inlineFields == true, fields: fieldsInRow)
+                .frame(height: Self.headerRowHeight)
+            if session.isAnon && !fieldsInRow { anonFields }
         }
         .padding(.horizontal, 14)
         // 상태바 높이만큼 위를 띄움 (웹 화면 상단바 = 상태바 + 줄 높이와 같은 두께)
         .padding(.top, headerTopInset)
-        // 일반 상단바: 위아래 여백 없이 줄 높이만큼 (닉네임·비밀번호 칸이 있을 때만 아래에 조금 띄움)
-        .padding(.bottom, duo == nil ? (session.isAnon ? 8 : 0) : (session.isAnon ? 10 : 2))
+        // 위아래 여백 없이 줄 높이만큼 (닉네임·비밀번호 칸이 있을 때만 아래에 조금 띄움)
+        .padding(.bottom, session.isAnon ? (fieldsInRow ? 4 : 8) : 0)
         // 상단바가 예기치 않게 세로로 늘어나지 않도록 내용 높이에 엄격히 고정
         .fixedSize(horizontal: false, vertical: true)
         .background(DCTheme.navy.ignoresSafeArea(edges: [.top, .trailing]))
+    }
+
+    /// 유동 닉네임·비밀번호 칸
+    private var anonFields: some View {
+        HStack(spacing: 10) {
+            nickField
+            passwordField
+        }
+    }
+
+    private var nickField: some View {
+        TextField("닉네임", text: $session.nick)
+            .focused($focus, equals: .nick)
+            .disabled(session.nickLocked)
+            .opacity(session.nickLocked ? 0.6 : 1)
+            .headerBox()
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+    }
+
+    private var passwordField: some View {
+        SecureField("비밀번호", text: $session.pw)
+            .focused($focus, equals: .pw)
+            .headerBox()
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
     }
 
     /// 로그인 / 계정 (상단바 왼쪽 — 원래 글쓰기 화면과 같은 메뉴)
@@ -818,7 +925,7 @@ struct NativeWriteView: View {
             Button { model.loginHere(nil) } label: { Label("로그인 페이지 열기", systemImage: "person.badge.key") }
         } label: {
             Image(systemName: current == nil ? "person.crop.circle.badge.plus" : "person.crop.circle.fill")
-                .font(.system(size: Self.duoStatusBand == nil ? 24 : 21))
+                .font(.system(size: fieldsInRow && inlineFields == true ? 21 : 24))
                 .frame(width: 36, height: 36)
         }
     }
