@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.11.3",
+          "buildVersion": "0",
+          "date": "2026-12-01",
+          "localizedDescription": "로딩 링 통일, 해외 망 VPN 안내(8초 지연·차단 응답 감지), 댓글 여백·듀오 글쓰기 상단바, 분할 화면 상단바 고정, 다중 창 끔",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.11.3.0/DCApp.0.11.3.0.ipa",
+          "size": 31921355,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.11.2",
           "buildVersion": "4",
           "date": "2026-11-29",
