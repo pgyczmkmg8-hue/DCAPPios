@@ -225,6 +225,11 @@ struct FilterSettings: Codable {
     var advancedRules: [AdvancedBlockRule] = []
     var images: [BlockedImage] = []
     var imageBlockStyle: ImageBlockStyle = .blur
+    /// 유사 이미지 차단 (실험적 기능, 기본 꺼짐): 차단한 사진과 얼굴·구도가 비슷한 사진도 가림
+    var similarImages = false
+    var similarLevel: SimilarImageLevel = .normal
+    /// 사용자가 차단을 풀어 유사 이미지 비교에서 빼는 사진 키
+    var similarAllowed: [String] = []
     /// 특수문자 끼워넣기 무시: 차단 단어·닉네임 비교 때 특수문자를 빼고 비교 (기본 꺼짐)
     var ignoreSymbols = false
     /// 공백 끼워넣기 무시: 차단 단어·닉네임 비교 때 공백을 빼고 비교 (기본 꺼짐, ignoreSymbols와 독립)
@@ -256,6 +261,9 @@ struct FilterSettings: Codable {
         advancedRules = FilterSettings.migrateAdvanced(try c.decodeIfPresent([AdvancedBlockRule].self, forKey: .advancedRules) ?? [])
         images = try c.decodeIfPresent([BlockedImage].self, forKey: .images) ?? []
         imageBlockStyle = try c.decodeIfPresent(ImageBlockStyle.self, forKey: .imageBlockStyle) ?? .blur
+        similarImages = try c.decodeIfPresent(Bool.self, forKey: .similarImages) ?? false
+        similarLevel = (try? c.decodeIfPresent(SimilarImageLevel.self, forKey: .similarLevel)) ?? .normal
+        similarAllowed = try c.decodeIfPresent([String].self, forKey: .similarAllowed) ?? []
         ignoreSymbols = try c.decodeIfPresent(Bool.self, forKey: .ignoreSymbols) ?? false
         ignoreSpaces = try c.decodeIfPresent(Bool.self, forKey: .ignoreSpaces) ?? false
     }
@@ -271,12 +279,23 @@ final class FilterStore: ObservableObject {
     @Published var settings: FilterSettings {
         didSet {
             save()
+            similarMatches = [:]      // 설정이 바뀌면 페이지가 다시 확인하므로 예전 판정은 버림
+            if !settings.similarImages { failedSignatures = [] }
+            pruneSignatures()
             NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
         }
     }
 
     /// 페이지·사진 보기에서 알아낸 사진 키 → 해시 (저장하지 않음). 차단 목록에 키가 없어도 같은 사진(재업로드)이면 차단으로 봄
     @Published private(set) var keyHashes: [String: String] = [:]
+
+    /// 유사 이미지로 판정한 페이지 사진 키 → 닮은 차단 사진 키 (저장하지 않음)
+    @Published private(set) var similarMatches: [String: String] = [:]
+    /// 차단한 사진 키 → 특징점 (파일에 저장, 백업에는 넣지 않음 — 사진 주소로 다시 만듦)
+    @Published private(set) var blockedSignatures: [String: ImageSignature] = [:]
+    private var failedSignatures: Set<String> = []        // 이번 실행에서 특징점을 만들지 못한 차단 사진
+    private var signatureBackfill: Task<Void, Never>?
+    private static let signatureFile = Profile.supportDir.appendingPathComponent("similar-images.plist")
 
     private let key = "filterSettings"
 
@@ -286,6 +305,10 @@ final class FilterStore: ObservableObject {
             settings = saved
         } else {
             settings = FilterSettings()
+        }
+        if let data = try? Data(contentsOf: Self.signatureFile),
+           let saved = try? PropertyListDecoder().decode([String: ImageSignature].self, from: data) {
+            blockedSignatures = saved
         }
     }
 
@@ -374,6 +397,11 @@ final class FilterStore: ObservableObject {
     /// 키가 차단 목록에 있거나, 키의 사진 해시가 차단한 사진과 같으면 차단된 사진
     func isImageBlocked(key: String) -> Bool {
         guard !key.isEmpty else { return false }
+        return isImageBlockedExactly(key: key) || similarMatches[key] != nil
+    }
+
+    /// 같은 사진(키 또는 생김새 해시)으로 차단된 것 (유사 이미지 판정은 빼고)
+    private func isImageBlockedExactly(key: String) -> Bool {
         if settings.images.contains(where: { $0.key == key }) { return true }
         guard let h = keyHashes[key] else { return false }
         return imageHashBlocked(h)
@@ -385,9 +413,88 @@ final class FilterStore: ObservableObject {
         keyHashes[key] = hash
     }
 
-    func addImage(key: String, src: String, hash: String?) {
+    /// data: 이미 받아 둔 사진 (있으면 특징점을 만들 때 다시 받지 않음)
+    func addImage(key: String, src: String, hash: String?, data: Data? = nil) {
         guard !key.isEmpty, !settings.images.contains(where: { $0.key == key }) else { return }
+        if settings.similarAllowed.contains(key) { settings.similarAllowed.removeAll { $0 == key } }
         settings.images.append(BlockedImage(key: key, hash: hash, src: src))
+        // 유사 이미지 비교에 쓸 특징점(전체 + 가장 큰 얼굴)을 함께 저장 (나중에 사진이 지워져도 비교할 수 있게 지금 만듦)
+        Task {
+            if await makeSignature(key: key, src: src, data: data), settings.similarImages {
+                NotificationCenter.default.post(name: DC.filtersChanged, object: nil)      // 열린 페이지가 새 특징점으로 다시 확인
+            }
+        }
+    }
+
+    // MARK: 유사 이미지 차단 (실험적 기능)
+
+    /// 지금 유사 이미지를 확인해야 하는지
+    var similarActive: Bool { settings.enabled && settings.similarImages && !settings.images.isEmpty }
+
+    /// 특징점이 준비된 차단 사진 수
+    var signatureReadyCount: Int {
+        settings.images.filter { blockedSignatures[$0.key]?.revision == ImageSimilarity.currentRevision && blockedSignatures[$0.key]?.hash != nil }.count
+    }
+
+    /// 특징점이 없는 차단 사진(예전에 차단했거나 백업에서 복원한 것)을 채움. 여러 곳에서 불러도 한 번만 함
+    func prepareSignatures() async {
+        if let running = signatureBackfill { await running.value; return }
+        let missing = settings.images.filter {
+            (blockedSignatures[$0.key]?.revision != ImageSimilarity.currentRevision || blockedSignatures[$0.key]?.hash == nil)
+                && !failedSignatures.contains($0.key)
+        }
+        guard !missing.isEmpty else { return }
+        let task = Task {
+            for img in missing where settings.images.contains(where: { $0.key == img.key }) {
+                await makeSignature(key: img.key, src: img.src)
+            }
+            signatureBackfill = nil
+        }
+        signatureBackfill = task
+        await task.value
+    }
+
+    @discardableResult
+    private func makeSignature(key: String, src: String, data: Data? = nil) async -> Bool {
+        let made = await ImageSimilarityEngine.shared.signature(urlString: src, data: data)
+        guard settings.images.contains(where: { $0.key == key }) else { return false }      // 그 사이에 차단을 풂
+        guard let made else { failedSignatures.insert(key); return false }
+        failedSignatures.remove(key)
+        blockedSignatures[key] = made
+        saveSignatures()
+        return true
+    }
+
+    private func pruneSignatures() {
+        let keys = Set(settings.images.map(\.key))
+        guard blockedSignatures.keys.contains(where: { !keys.contains($0) }) else { return }
+        blockedSignatures = blockedSignatures.filter { keys.contains($0.key) }
+        saveSignatures()
+    }
+
+    private func saveSignatures() {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        guard let data = try? encoder.encode(blockedSignatures) else { return }
+        try? FileManager.default.createDirectory(at: Self.signatureFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: Self.signatureFile, options: .atomic)
+    }
+
+    /// 페이지의 사진이 차단한 사진과 비슷한지 (비슷하면 기억해 두고 true)
+    func checkSimilarImage(key: String, src: String) async -> Bool {
+        guard similarActive, !settings.similarAllowed.contains(key) else { return false }
+        await prepareSignatures()
+        guard similarActive, !blockedSignatures.isEmpty,
+              let signature = await ImageSimilarityEngine.shared.signature(urlString: src),
+              similarActive, !settings.similarAllowed.contains(key) else { return false }      // 기다리는 동안 설정이 바뀌었을 수 있음
+        let level = settings.similarLevel
+        for img in settings.images {
+            if let blocked = blockedSignatures[img.key], ImageSimilarity.matches(blocked, signature, level: level) {
+                similarMatches[key] = img.key
+                return true
+            }
+        }
+        return false
     }
 
     /// 차단한 사진의 해시를 나중에 채움 (이미 있으면 그대로 둠)
@@ -400,6 +507,12 @@ final class FilterStore: ObservableObject {
     /// 차단 해제: 키가 같은 항목뿐 아니라, 키의 해시가 차단한 사진과 같은 항목(재업로드 사진)도 함께 뺌
     func removeImage(key: String) {
         let h = keyHashes[key]
+        let similarOnly = similarMatches[key] != nil && !isImageBlockedExactly(key: key)
+        // 차단을 푼 사진은 다른 차단 사진과 닮았다는 이유로 다시 가리지 않음
+        if settings.similarImages, !settings.similarAllowed.contains(key) {
+            settings.similarAllowed = Array((settings.similarAllowed + [key]).suffix(1000))
+        }
+        if similarOnly { return }      // 닮아서 가린 사진: 원래 차단한 사진은 그대로 둠
         settings.images.removeAll { b in
             if b.key == key { return true }
             guard let h, let bh = b.hash else { return false }
@@ -509,6 +622,7 @@ final class FilterStore: ObservableObject {
             "images": s.images.map(\.key),                  // 차단한 본문 사진 키
             "imgHashes": s.images.compactMap { $0.hash },   // 해시 (있으면 페이지가 사진 생김새를 확인해 같은 사진을 찾음)
             "imgStyle": s.imageBlockStyle.rawValue,         // 가리는 방식: blur / gray
+            "imgSimilar": s.similarImages && !s.images.isEmpty,   // 유사 이미지 차단: 본문·댓글 사진을 앱에 확인 요청
             "tint": (DCTheme.current.pageTint as Any?) ?? NSNull(),   // 웹페이지 속 디시 파란색 → 테마 색   // 내 글·댓글 닉네임 형광펜용
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: dict),

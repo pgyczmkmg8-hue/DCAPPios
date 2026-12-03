@@ -281,7 +281,7 @@ struct ImageViewer: View {
         }
         let url = item.urls[index]
         let data = datas[index]
-        filters.addImage(key: key, src: url.absoluteString, hash: data.flatMap { ImageBlockHash.hash(data: $0) })
+        filters.addImage(key: key, src: url.absoluteString, hash: data.flatMap { ImageBlockHash.hash(data: $0) }, data: data)
         if data == nil {
             // 아직 안 받은 사진이면 받은 뒤 생김새 해시를 채움
             Task {

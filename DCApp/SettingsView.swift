@@ -827,6 +827,25 @@ struct BlockedImagesView: View {
             }
 
             Section {
+                Toggle("유사 이미지 차단 (인물 중심)", isOn: $filters.settings.similarImages)
+                if filters.settings.similarImages {
+                    Picker("민감도", selection: $filters.settings.similarLevel) {
+                        ForEach(SimilarImageLevel.allCases) { Text($0.label).tag($0) }
+                    }
+                    LabeledContent("비교할 준비가 된 차단 사진", value: "\(filters.signatureReadyCount) / \(filters.settings.images.count)")
+                    if !filters.settings.similarAllowed.isEmpty {
+                        Button("차단을 풀어 둔 사진 \(filters.settings.similarAllowed.count)장 다시 비교하기") {
+                            filters.settings.similarAllowed = []
+                        }
+                    }
+                }
+            } header: {
+                Text("실험적 기능")
+            } footer: {
+                Text("차단한 사진과 얼굴이나 구도가 비슷한 본문·댓글 사진도 가려요. 자르거나 뒤집거나 글자를 넣은 사진을 찾는 데 알맞고, 사람을 알아보는 기능이 아니라서 같은 사람의 다른 사진은 놓치거나 남의 사진을 가릴 수 있어요. 차단한 사진이 많거나 '느슨'일수록 잘못 가리는 일이 늘어요. 잘못 가린 사진은 길게 눌러 '이미지 차단 해제'를 하면 다시 가리지 않아요. 비교는 기기 안에서만 하고, 사진을 받아 분석하느라 데이터와 배터리를 더 써요.")
+            }
+
+            Section {
                 if filters.settings.images.isEmpty {
                     Text("차단한 이미지가 없어요. 글 속 사진을 길게 누르거나 사진 보기에서 차단할 수 있어요.")
                         .foregroundStyle(.secondary)
@@ -847,6 +866,9 @@ struct BlockedImagesView: View {
         }
         .navigationTitle("차단한 이미지")
         .toolbar { EditButton() }
+        .task(id: filters.settings.similarImages) {
+            if filters.settings.similarImages { await filters.prepareSignatures() }
+        }
     }
 }
 

@@ -929,15 +929,17 @@ final class WebViewModel: NSObject, ObservableObject {
         Task { @MainActor [weak self] in self?.endRefreshing() }      // 알림을 보낸 쪽이 마무리된 직후에
     }
 
-    /// 당겨서 새로고침: 글 목록이 2페이지 이상이면 새로고침 대신 1페이지로 (말머리·개념글 등 다른 조건은 유지)
+    /// 당겨서 새로고침: 글 목록은 주소에서 page만 뗀 1페이지를 다시 연다 (말머리·개념글·검색 조건은 유지)
+    /// 더보기·끌어올리기로 이어 붙이면 디시가 주소를 page=N으로 바꾸는데(pushState), 그 주소를 reload()로 다시 열면
+    /// 2페이지부터 보이는 일이 생김. 그래서 목록 페이지에서는 page 값과 상관없이 항상 page를 뗀 주소로 새로 불러옴
     private func handlePullToRefresh() {
-        if isGalleryListPage, listPageNumber > 1, let url = webView.url,
+        if isGalleryListPage, let url = webView.url,
            var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             let rest = (c.queryItems ?? []).filter { $0.name != "page" }
             c.queryItems = rest.isEmpty ? nil : rest
             c.fragment = nil
             if let first = c.url {
-                webView.load(URLRequest(url: first))
+                webView.load(URLRequest(url: first, cachePolicy: .reloadRevalidatingCacheData))
                 return
             }
         }
@@ -1882,8 +1884,8 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 15초마다 바뀐 내용을 자동 임시저장 (사진은 빼고 제목·내용만)
     private func runNativeAutosave(_ s: NativeWriteSession) {
         Task {
-            // 사진은 id와 용량으로 (크기만 바꿔도 id는 그대로라서, 용량까지 봐야 바뀐 걸 알아 다시 저장함)
-            let signature = { @MainActor in s.title + "\u{0}" + s.body + "\u{0}" + s.images.map { "\($0.id.uuidString):\($0.data.count)" }.joined() }
+            // 사진은 id와 용량으로 (크기만 바꿔도 id는 그대로라서, 용량까지 봐야 바뀐 걸 알아 다시 저장함). 글자 꾸밈만 바꾼 것도 봄
+            let signature = { @MainActor in s.title + "\u{0}" + s.body + "\u{0}" + s.formatSignature + "\u{0}" + s.images.map { "\($0.id.uuidString):\($0.data.count)" }.joined() }
             var last = signature()
             while nativeWrite === s {
                 try? await Task.sleep(for: .seconds(15))
@@ -2793,9 +2795,15 @@ extension WebViewModel: WKScriptMessageHandler {
             let key = body["key"] as? String ?? "", urlString = body["url"] as? String ?? ""
             guard !key.isEmpty, !urlString.isEmpty else { break }
             Task {
-                guard let h = await ImageBlockHash.fetch(urlString) else { return }
-                FilterStore.shared.recordImageHash(key: key, hash: h)      // 차단 상태 판별·해제에 쓰려고 키↔해시를 기억
-                guard FilterStore.shared.imageHashBlocked(h) else { return }
+                let filters = FilterStore.shared
+                var blocked = false
+                if filters.settings.images.contains(where: { $0.hash != nil }), let h = await ImageBlockHash.fetch(urlString) {
+                    filters.recordImageHash(key: key, hash: h)      // 차단 상태 판별·해제에 쓰려고 키↔해시를 기억
+                    blocked = filters.imageHashBlocked(h)
+                }
+                // 같은 사진이 아니면 (실험적 기능이 켜져 있을 때) 생김새가 비슷한지 확인
+                if !blocked { blocked = await filters.checkSimilarImage(key: key, src: urlString) }
+                guard blocked else { return }
                 await call("if (window.__dcapp) window.__dcapp.markBlockedImageKey(k); return true;", ["k": key])
             }
         case "headfunnel":   // 말머리 줄 깔때기의 자리 (없으면 on = false) → 불러오는 링을 그 위에 그림

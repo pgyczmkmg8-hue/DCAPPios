@@ -449,6 +449,10 @@ enum ContentScript {
       'html.darkmode .img-comment .comment-write{background:#2c2c2e!important;border-color:#3d3d40!important}',
       'html.darkmode .img-comment textarea,html.darkmode .img-comment input[type=text],html.darkmode .img-comment input[type=password]{color:#e5e5ea!important}',
       '.dcapp-sort{display:flex;align-items:center;gap:15px}',
+      // 정렬 버튼 앞의 디시 구분선(.rt > *::before, 불투명한 밝은 색): 댓글 등록 중 어두운 막(.loading-box)보다 위에 그려지면(듀오) 선만 하얗게 튐
+      // → 반투명 색으로 바꿔, 평소 모습은 같고 막이 어떻게 겹치든 주변과 같이 어두워 보이게
+      '#comment_box .all-comment-tit.flex .rt > .dcapp-sort::before{background:rgba(0,0,0,.12)!important}',
+      'html.darkmode #comment_box .all-comment-tit.flex .rt > .dcapp-sort::before{background:rgba(255,255,255,.11)!important}',
       // 듀오 안전 영역의 터치 차단막(z 2147483646)이 정렬 줄(답글순)을 덮을 때만 정렬 줄을 위로 (다른 상태의 디시 팝업은 그대로)
       'html.dcapp-duocol .dcapp-sort,html.dcapp-duoflip .dcapp-sort{position:relative;z-index:10}',
       '.dcapp-sort button{display:inline-flex;align-items:center;gap:3px;border:0;background:none;padding:6px 0;font-size:16px;color:#8a8a90}',
@@ -1759,14 +1763,42 @@ enum ContentScript {
     });
     parent.removeChild(w);
   }
-  /// 차단한 사진만 감싸서 가림. 차단이 풀리면 원래대로. 키로 안 걸리는 사진은 (차단한 사진의 생김새 해시가 있을 때) 앱에 한 번 확인 요청
-  function applyImageBlocks(enabled) {
+  /// 댓글에 올라온 사진 (디시콘·화면 아이콘·작은 그림 제외) — 유사 이미지 차단이 켜졌을 때만 가림 대상
+  function commentPhoto(m) {
+    if (!m || m.tagName !== 'IMG' || !m.closest || !m.closest('[data-dcapp-unit="comment"]') || dcconKey(m)) return false;
     var body = articleBody();
-    if (!body) return;
+    if (body && body.contains(m)) return false;
+    var url = galleryMediaURL(m);
+    return !!url && !isUIIcon(m, url) && m.complete && (m.naturalWidth || m.width || 0) > 40;
+  }
+  function applyCommentImageBlocks(enabled, listed, style) {
+    var on = enabled && !!cfg.imgSimilar;
+    Array.prototype.slice.call(document.querySelectorAll('[data-dcapp-unit="comment"] img')).forEach(function (m) {
+      var body = articleBody();
+      if (body && body.contains(m)) return;
+      var wrap = m.parentNode && m.parentNode.classList && m.parentNode.classList.contains('dcapp-imgblk') ? m.parentNode : null;
+      if (!on || !commentPhoto(m)) { if (wrap) unwrapImg(wrap); return; }
+      var url = galleryMediaURL(m), key = imgBlockKey(url);
+      if (!key) return;
+      if (listed[key] || runtimeImg[key]) {
+        if (!wrap) wrap = wrapImg(m);
+        wrap.setAttribute('data-dcapp-blocked', '1');
+        wrap.setAttribute('data-dcapp-style', style);
+        return;
+      }
+      if (wrap) unwrapImg(wrap);
+      if (!imgChecked[key]) { imgChecked[key] = true; post('checkimg', { key: key, url: url }); }
+    });
+  }
+  /// 차단한 사진만 감싸서 가림. 차단이 풀리면 원래대로. 키로 안 걸리는 사진은 (차단한 사진의 생김새 해시가 있거나 유사 이미지 차단이 켜졌을 때) 앱에 한 번 확인 요청
+  function applyImageBlocks(enabled) {
     var listed = {};
     (cfg.images || []).forEach(function (k) { listed[k] = true; });
-    var hasHashes = !!(cfg.imgHashes && cfg.imgHashes.length);
     var style = cfg.imgStyle === 'gray' ? 'gray' : 'blur';
+    applyCommentImageBlocks(enabled, listed, style);
+    var body = articleBody();
+    if (!body) return;
+    var needCheck = !!(cfg.imgHashes && cfg.imgHashes.length) || !!cfg.imgSimilar;
     Array.prototype.slice.call(body.querySelectorAll('img, video.dc_mv')).forEach(function (m) {
       var wrap = m.parentNode && m.parentNode.classList && m.parentNode.classList.contains('dcapp-imgblk') ? m.parentNode : null;
       if (!enabled || !imgBlockable(m)) { if (wrap) unwrapImg(wrap); return; }
@@ -1783,7 +1815,7 @@ enum ContentScript {
       }
       if (wrap) unwrapImg(wrap);
       if (!imgEligible(m)) return;      // 생김새 확인은 크기를 알고 나서(받은 뒤) 함
-      if (hasHashes && !imgChecked[key]) { imgChecked[key] = true; post('checkimg', { key: key, url: url }); }
+      if (needCheck && !imgChecked[key]) { imgChecked[key] = true; post('checkimg', { key: key, url: url }); }
     });
   }
 
@@ -3960,11 +3992,14 @@ enum ContentScript {
     }
     var m = mediaAt(target);
     var key = dcconKey(m);
-    if (!key && unitEl && !(allowImage && imgEligible(m))) {
+    // 유사 이미지로 가려진 댓글 사진(눌러서 보여 준 것 포함) → 길게 눌러 차단 해제
+    var blockedComment = allowImage && commentPhoto(m) && !!m.parentNode.classList && m.parentNode.classList.contains('dcapp-imgblk');
+    if (!key && unitEl && !(allowImage && imgEligible(m)) && !blockedComment) {
       var all = Array.prototype.filter.call(unitEl.querySelectorAll('img, video'), dcconKey);
       if (all.length === 1) { m = all[0]; key = dcconKey(m); }
     }
     if (key) { d.dcconKey = key; d.dcconSrc = mediaSrc(m); }
+    else if (blockedComment) { d.imgSrc = galleryMediaURL(m); d.imgKey = imgBlockKey(d.imgSrc); }
     else if (allowImage && imgEligible(m)) {
       var url = galleryMediaURL(m), ik = imgBlockKey(url);
       if (ik) {
@@ -6593,7 +6628,7 @@ enum ContentScript {
         imgs.forEach(function (im, i) {
           var bin = atob(im.b64), bytes = new Uint8Array(bin.length);
           for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
-          dt.items.add(new File([bytes], 'image_' + Date.now() + '_' + i + '.' + (im.ext || 'jpg'), { type: im.mime || 'image/jpeg' }));
+          dt.items.add(new File([bytes], (Math.floor(Math.random() * 10000000000) + 1) + '.' + (im.ext || 'jpg'), { type: im.mime || 'image/jpeg' }));
         });
         input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -6686,7 +6721,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v390-cmt-bar-pad','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v392-similar-img','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());
@@ -6976,7 +7011,7 @@ enum ContentScript {
   }).observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener('load', function (e) {
     var t = e.target, body = articleBody();
-    if (t && t.tagName === 'IMG' && body && body.contains(t)) schedule();
+    if (t && t.tagName === 'IMG' && ((body && body.contains(t)) || (cfg.imgSimilar && t.closest('[data-dcapp-unit="comment"]')))) schedule();
   }, true);
 
   window.__dcapp = {

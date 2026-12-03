@@ -13,11 +13,14 @@ struct RichFormat: Equatable {
 }
 
 enum RichText {
-    static let baseSize: CGFloat = 16
-    /// 글자 크기 고르기 (화면 크기 / 디시에 보낼 px)
-    static let sizes: [(name: String, size: CGFloat, px: Int?)] = [
-        ("작게", 13, 11), ("보통", 16, nil), ("크게", 22, 18), ("아주 크게", 28, 24),
-    ]
+    /// 기본 글자 크기. 고른 숫자를 그대로 디시에 px로 보내고, 기본 크기면 크기 선언을 넣지 않음
+    static let baseSize: CGFloat = 15
+    /// 직접 고를 수 있는 글자 크기 범위 (슬라이더·숫자 입력·프리셋 공통)
+    static let minSize: CGFloat = 10
+    static let maxSize: CGFloat = 96
+    /// 글자 크기 창의 바로 지정 버튼
+    static let sizePresets: [CGFloat] = [12, 15, 24, 36, 48, 72, 96]
+    static func clampSize(_ s: CGFloat) -> CGFloat { min(max(s.rounded(), minSize), maxSize) }
     /// 글자 색 고르기 (nil = 기본색)
     static let colors: [(name: String, hex: String?)] = [
         ("기본", nil), ("빨강", "#e53935"), ("주황", "#fb8c00"), ("노랑", "#f9a825"), ("초록", "#43a047"),
@@ -63,6 +66,41 @@ enum RichText {
 
     static func plain(_ s: String) -> NSAttributedString { NSAttributedString(string: s, attributes: baseAttributes) }
 
+    /// 임시저장용: 기본 모양과 다른 구간만 뽑음 (꾸밈이 없으면 nil)
+    static func draftRuns(_ text: NSAttributedString) -> [DraftRun]? {
+        var runs: [DraftRun] = []
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { a, r, _ in
+            let f = format(from: a)
+            guard f != RichFormat() else { return }
+            let run = DraftRun(start: r.location, length: r.length, bold: f.bold ? true : nil, italic: f.italic ? true : nil,
+                               size: f.size != baseSize ? Double(f.size) : nil, color: f.colorHex)
+            // 모양이 같은 이웃 구간은 하나로 (글꼴 대체 등으로 잘게 나뉜 경우)
+            if var last = runs.last, last.start + last.length == run.start,
+               last.bold == run.bold, last.italic == run.italic, last.size == run.size, last.color == run.color {
+                last.length += run.length
+                runs[runs.count - 1] = last
+            } else {
+                runs.append(run)
+            }
+        }
+        return runs.isEmpty ? nil : runs
+    }
+
+    /// 임시저장한 글자와 꾸밈 → 글자 칸 내용. 글자 범위를 벗어난 구간은 건너뜀
+    static func restore(_ text: String, runs: [DraftRun]?) -> NSAttributedString {
+        let m = NSMutableAttributedString(attributedString: plain(text))
+        for r in runs ?? [] {
+            guard r.start >= 0, r.length > 0, r.length <= m.length, r.start <= m.length - r.length else { continue }
+            var f = RichFormat()
+            f.bold = r.bold ?? false
+            f.italic = r.italic ?? false
+            if let s = r.size { f.size = clampSize(CGFloat(s)) }
+            f.colorHex = r.color
+            m.setAttributes(attributes(for: f), range: NSRange(location: r.start, length: r.length))
+        }
+        return m
+    }
+
     /// 글자 칸 → 디시 편집기 HTML (줄마다 <p>, 꾸민 부분은 <b>·<i>·<span style>)
     static func html(_ text: NSAttributedString) -> String {
         let ns = text.string as NSString
@@ -82,10 +120,7 @@ enum RichText {
                     if f.italic { t = "<i>" + t + "</i>" }
                     if f.bold { t = "<b>" + t + "</b>" }
                     var style: [String] = []
-                    if f.size != baseSize {
-                        let px: Int = sizes.first(where: { $0.size == f.size }).flatMap { $0.px } ?? Int(f.size * 0.85)
-                        style.append("font-size:\(px)px")
-                    }
+                    if f.size != baseSize { style.append("font-size:\(Int(f.size))px") }
                     if let hex = f.colorHex { style.append("color:\(hex)") }
                     if !style.isEmpty { t = "<span style=\"\(style.joined(separator: ";"))\">" + t + "</span>" }
                     p += t
@@ -101,6 +136,97 @@ enum RichText {
     private static func esc(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "  ", with: " &nbsp;")
+    }
+}
+
+/// 글자 크기 창 (도구 줄의 글자 크기 버튼): 슬라이더 · 숫자 직접 입력 · 자주 쓰는 크기
+struct FontSizePanel: View {
+    /// 지금 크기
+    let size: CGFloat
+    /// 크기 바꾸기 (범위 안으로 맞춘 값)
+    let apply: (CGFloat) -> Void
+    /// 숫자를 입력해 적용한 뒤 창 닫기
+    let close: () -> Void
+
+    @ObservedObject private var fonts = FontStore.shared
+    @State private var input = ""
+    @FocusState private var typing: Bool
+
+    private var typed: Int? { Int(input) }
+
+    var body: some View {
+        // 가로로 눕혀 숫자 키보드까지 올라오면 다 안 들어갈 수 있어 그때만 스크롤
+        ViewThatFits(in: .vertical) {
+            panel
+            ScrollView { panel }
+        }
+        .frame(width: 300)
+    }
+
+    private var panel: some View {
+        VStack(spacing: 14) {
+            Text("글자 크기 \(Int(size))pt")
+                .font(fonts.styleFont(.headline))
+            Slider(value: Binding(get: { Double(size) }, set: { apply(RichText.clampSize(CGFloat($0))) }),
+                   in: Double(RichText.minSize)...Double(RichText.maxSize), step: 1)
+                .accessibilityLabel("글자 크기")
+            HStack(spacing: 8) {
+                TextField("\(Int(RichText.minSize))~\(Int(RichText.maxSize)) 직접 입력", text: $input)
+                    .keyboardType(.numberPad)
+                    .focused($typing)
+                    .multilineTextAlignment(.center)
+                    .font(fonts.styleFont(.body))
+                    .frame(height: 36)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .onSubmit(applyInput)      // 연결한 키보드의 엔터
+                    .onChangeCompat(of: input) { _, v in
+                        let digits = String(v.filter { $0.isASCII && $0.isNumber }.prefix(3))
+                        if digits != v { input = digits }
+                    }
+                Text("pt")
+                    .font(fonts.styleFont(.subheadline))
+                    .foregroundStyle(.secondary)
+                Button("적용", action: applyInput)
+                    .font(fonts.styleFont(.subheadline, weight: .bold))
+                    .buttonStyle(.borderedProminent)
+                    .tint(DCTheme.accent)
+                    .disabled(typed == nil)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                ForEach(RichText.sizePresets, id: \.self) { preset in
+                    let on = size == preset
+                    Button {
+                        typing = false
+                        input = ""
+                        apply(preset)
+                    } label: {
+                        Text("\(Int(preset))")
+                            .font(fonts.styleFont(.subheadline, weight: on ? .bold : .regular))
+                            .foregroundStyle(on ? Color.white : Color.primary)
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(on ? DCTheme.accent : Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(Int(preset))포인트")
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            Button("기본 크기로") {
+                typing = false
+                input = ""
+                apply(RichText.baseSize)
+            }
+            .font(fonts.styleFont(.subheadline))
+        }
+        .padding(20)
+    }
+
+    private func applyInput() {
+        guard let v = typed else { return }
+        apply(RichText.clampSize(CGFloat(v)))      // 범위를 벗어나면 가장 가까운 값
+        typing = false
+        close()
     }
 }
 

@@ -270,6 +270,16 @@ final class NativeWriteSession: ObservableObject {
         format = target
     }
 
+    /// 글자 크기 창을 닫은 뒤 본문에 커서를 넣음 (숫자 칸에 커서를 넘기느라 풀렸거나, 본문에 커서를 두기 전에 크기를 고른 경우).
+    /// 커서가 들어갈 때 iOS가 앞으로 칠 글자 모양을 앞 글자에 맞추므로, 고른 모양을 다시 지정
+    func restoreBodyCursor(_ chosen: RichFormat) {
+        let last = blocks.last { $0.image == nil }.flatMap { registeredTextView(of: $0.id) }
+        guard let tv = activeTextView ?? last, !tv.isFirstResponder else { return }
+        tv.becomeFirstResponder()
+        tv.typingAttributes = RichText.attributes(for: chosen)
+        format = chosen
+    }
+
     /// 첫 글자 칸에 커서
     func focusFirstText() {
         if let b = blocks.first(where: { $0.image == nil }) { focusRequest = b.id }
@@ -419,7 +429,7 @@ final class NativeWriteSession: ObservableObject {
     /// 임시저장용: 본문을 칸 순서대로 (사진은 파일로 저장해 두고 이름만)
     func draftParts() -> [DraftPart] {
         blocks.compactMap { b -> DraftPart? in
-            guard let img = b.image else { return b.text.isEmpty ? nil : DraftPart(text: b.text) }
+            guard let img = b.image else { return b.text.isEmpty ? nil : DraftPart(text: b.text, runs: RichText.draftRuns(b.rich)) }
             if let raw = img.rawHTML {
                 return DraftPart(rawHTML: raw, remoteURL: img.remoteURL, label: img.label)
             }
@@ -434,12 +444,24 @@ final class NativeWriteSession: ObservableObject {
         }
     }
 
-    /// 임시저장 글 불러오기 (사진이 든 글은 사진·순서까지, HTML로 저장된 예전 글은 글자만)
+    /// 글자 꾸밈만 바꿔도 자동 저장이 다시 되게 비교에 넣는 값
+    var formatSignature: String {
+        blocks.filter { $0.image == nil }.map { "\(RichText.draftRuns($0.rich) ?? [])" }.joined(separator: "|")
+    }
+
+    /// 임시저장 글 불러오기 (사진이 든 글은 사진·순서까지, 앱에서 저장한 글은 글자 꾸밈까지.
+    /// HTML로 저장된 글(디시 화면에서 저장)·예전 글은 글자만)
     func apply(_ d: Draft) {
         title = d.title
-        if let parts = d.parts, parts.contains(where: { $0.text == nil }) {
-            blocks = parts.compactMap { p -> WriteBlock? in
-                if let t = p.text { return WriteBlock(text: t) }
+        if let parts = d.parts, parts.contains(where: { $0.text == nil || $0.runs != nil }) {
+            // 글자만 있는 글은 예전처럼 지금 넣어 둔 사진은 남기고 글자 칸만 바꿈
+            let keep = parts.allSatisfy { $0.text != nil } ? blocks.filter { $0.image != nil } : []
+            blocks = keep + parts.compactMap { p -> WriteBlock? in
+                if let t = p.text {
+                    var block = WriteBlock()
+                    block.rich = RichText.restore(t, runs: p.runs)
+                    return block
+                }
                 if let raw = p.rawHTML {
                     return WriteBlock(image: WriteImage(data: Data(), mime: "", ext: "", preview: nil, rawHTML: raw,
                                                         remoteURL: p.remoteURL, label: p.label))
@@ -529,8 +551,12 @@ struct NativeWriteView: View {
 
     private enum Field: Hashable { case nick, pw, title, captcha }
     @FocusState private var focus: Field?
-    /// 글자 크기 슬라이더 (도구 줄의 글자 크기 버튼)
+    /// 글자 크기 창 (도구 줄의 글자 크기 버튼)
     @State private var showSizeSlider = false
+    /// 글자 크기 창을 열 때 본문에 커서가 있었는지 (숫자 칸에 입력하고 닫으면 본문 커서를 되돌림)
+    @State private var sizeFromBody = false
+    /// 글자 크기 창을 열 때의 크기
+    @State private var sizeAtOpen = RichText.baseSize
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
     /// 앱 전용 사진 고르기 (한 장씩 눌러서만 선택)
@@ -1254,24 +1280,24 @@ struct NativeWriteView: View {
                     // 글자 꾸미기: 굵게 / 기울임 / 크기 / 색 (고른 글자, 없으면 앞으로 칠 글자)
                     tool("bold", "굵게", on: session.format.bold) { session.applyFormat { $0.bold.toggle() } }
                     tool("italic", "기울임", on: session.format.italic) { session.applyFormat { $0.italic.toggle() } }
-                    Button { showSizeSlider = true } label: {
+                    Button { sizeFromBody = session.editingRich; sizeAtOpen = session.format.size; showSizeSlider = true } label: {
                         toolIcon("textformat.size", on: session.format.size != RichText.baseSize)
                     }
                     .accessibilityLabel("글자 크기")
                     .popover(isPresented: $showSizeSlider) {
-                        VStack(spacing: 12) {
-                            Text("글자 크기 \(Int(session.format.size))pt")
-                                .font(fonts.styleFont(.headline))
-                            Slider(value: Binding(
-                                get: { Double(session.format.size) },
-                                set: { v in session.applyFormat { $0.size = CGFloat(v.rounded()) } }
-                            ), in: 10...32, step: 1)
-                            Button("기본 크기로") { session.applyFormat { $0.size = RichText.baseSize } }
-                                .font(fonts.styleFont(.subheadline))
+                        FontSizePanel(size: session.format.size,
+                                      apply: { v in session.applyFormat { $0.size = v } },
+                                      close: { showSizeSlider = false })
+                            .popoverAdaptationCompat()
+                    }
+                    .onChangeCompat(of: showSizeSlider) { _, open in
+                        let chosen = session.format
+                        // 본문에서 열었거나 크기를 바꿨을 때만 본문으로 (열었다 그냥 닫으면 키보드를 띄우지 않음)
+                        guard !open, sizeFromBody || chosen.size != sizeAtOpen else { return }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(350))      // 창과 숫자 키보드가 닫힌 뒤
+                            session.restoreBodyCursor(chosen)
                         }
-                        .padding(20)
-                        .frame(width: 300)
-                        .popoverAdaptationCompat()
                     }
                     Menu {
                         ForEach(RichText.colors.indices, id: \.self) { i in

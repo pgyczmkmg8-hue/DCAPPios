@@ -201,6 +201,18 @@ struct DraftPart: Codable, Hashable {
     var rawHTML: String?
     var remoteURL: URL?
     var label: String?
+    /// 글자 칸의 꾸밈 (크기·굵게·기울임·색). 꾸밈이 없거나 예전 글이면 nil
+    var runs: [DraftRun]?
+}
+
+/// 임시저장에 남기는 꾸밈 한 구간. 위치·길이는 UTF-16 기준, 기본 모양인 값은 비움
+struct DraftRun: Codable, Hashable {
+    var start: Int
+    var length: Int
+    var bold: Bool?
+    var italic: Bool?
+    var size: Double?
+    var color: String?
 }
 
 /// 임시저장 글의 사진 파일 (Application Support/DraftImages)
