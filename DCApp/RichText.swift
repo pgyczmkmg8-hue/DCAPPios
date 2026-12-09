@@ -261,9 +261,12 @@ final class GuideTextView: UITextView {
     var showsGuide: Bool { guide != nil && attributedText.length == 0 && !editingNow }
 
     func refreshGuide() {
-        guideLabel.text = guide
-        guideLabel.isHidden = !showsGuide
-        setNeedsLayout()
+        let hide = !showsGuide
+        if guideLabel.text != guide || guideLabel.isHidden != hide {
+            guideLabel.text = guide
+            guideLabel.isHidden = hide
+            setNeedsLayout()
+        }
     }
 
     override func layoutSubviews() {
@@ -295,9 +298,13 @@ struct RichTextView: UIViewRepresentable {
         tv.textContainerInset = UIEdgeInsets(top: 12, left: 3, bottom: 12, right: 3)
         tv.textContainer.lineFragmentPadding = 0      // 글자·커서가 제목·'내용' 자리표시와 같은 줄(왼쪽 16)에서 시작
         tv.tintColor = UIColor(DCTheme.accent)        // 커서·선택 색을 테마에 맞춤
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
         tv.typingAttributes = RichText.baseAttributes
         tv.delegate = context.coordinator
-        tv.attributedText = session.rich(of: blockID)
+        let initial = session.rich(of: blockID)
+        tv.attributedText = initial
+        context.coordinator.synced = initial
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // 사진 칸을 끌어다 놓을 때 글자 칸이 가로채지 않게 (놓기는 바깥 칸이 받음)
         tv.interactions.filter { $0 is UIDropInteraction }.forEach { tv.removeInteraction($0) }
@@ -308,11 +315,19 @@ struct RichTextView: UIViewRepresentable {
 
     func updateUIView(_ tv: UITextView, context: Context) {
         context.coordinator.parent = self
+        // 세션 값이 이 칸과 마지막으로 맞춘 값 그대로면 건드리지 않음 (같은 객체인지로 판단).
+        // UITextView는 넣은 값에 글꼴 대체 등 속성을 덧붙여 돌려주므로 isEqual만으로 비교하면 영영 같아지지 않아
+        // 갱신 때마다 다시 넣고 → 높이 재계산 → 또 갱신되는 반복으로 앱이 멈췄음 (범위 선택 후 굵게·글자 크기)
         let want = session.rich(of: blockID)
-        if !tv.attributedText.isEqual(to: want) {
-            let sel = tv.selectedRange
-            tv.attributedText = want
-            if sel.location + sel.length <= want.length { tv.selectedRange = sel }
+        if want !== context.coordinator.synced {
+            context.coordinator.isUpdating = true
+            if !tv.attributedText.isEqual(to: want) {
+                let sel = tv.selectedRange
+                tv.attributedText = want
+                if sel.location + sel.length <= want.length { tv.selectedRange = sel }
+            }
+            context.coordinator.synced = want
+            context.coordinator.isUpdating = false
         }
         session.register(tv, for: blockID)
         if let g = tv as? GuideTextView {
@@ -347,10 +362,16 @@ struct RichTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: RichTextView
+        /// 이 칸과 세션이 마지막으로 맞춘 내용 (세션 쪽이 다른 객체로 바뀌었을 때만 칸에 다시 넣음)
+        var synced: NSAttributedString?
+        /// updateUIView / applyFormat 중 발생하는 선택 변경 콜백이 SwiftUI 상태를 재갱신하지 않도록 차단
+        var isUpdating = false
         init(_ p: RichTextView) { parent = p }
 
         func textViewDidChange(_ tv: UITextView) {
-            parent.session.setRich(tv.attributedText, of: parent.blockID)
+            let now = tv.attributedText ?? NSAttributedString()
+            synced = now
+            parent.session.setRich(now, of: parent.blockID)
             (tv as? GuideTextView)?.refreshGuide()
         }
         func textViewDidBeginEditing(_ tv: UITextView) {
@@ -366,7 +387,12 @@ struct RichTextView: UIViewRepresentable {
             parent.session.editingRich = false
         }
         func textViewDidChangeSelection(_ tv: UITextView) {
-            parent.session.refreshFormat(from: tv)
+            guard !isUpdating else { return }
+            let s = parent.session
+            DispatchQueue.main.async { [weak tv, weak s] in
+                guard let tv, let s else { return }
+                s.refreshFormat(from: tv)
+            }
         }
     }
 }

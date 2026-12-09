@@ -652,6 +652,8 @@ private struct CommentTextView: UIViewRepresentable {
         v.textContainerInset = .zero
         v.textContainer.lineFragmentPadding = 0
         v.autocorrectionType = .default
+        v.smartQuotesType = .no
+        v.smartDashesType = .no
         v.onCommandReturn = onCommandReturn
         v.onLayout = { [weak v, weak c = context.coordinator] in if let v { c?.measure(v) } }
         v.setContentHuggingPriority(.defaultLow, for: .horizontal)

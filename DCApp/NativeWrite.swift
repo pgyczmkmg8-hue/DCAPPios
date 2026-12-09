@@ -46,6 +46,14 @@ struct WriteImage: Identifiable {
 
     /// 크기를 고를 수 있는 사진인지 — 앱이 가진 사진만 (글 수정으로 불러온 기존 칸·디시콘·동영상·유튜브·투표 제외, 움짤은 그대로 올림)
     var isResizable: Bool { rawHTML == nil && label != "디시콘" && mime != "image/gif" && !data.isEmpty }
+
+    /// 글쓰기 미리보기용 이미지: 움짤(GIF)이면 프레임을 살려 애니메이션 이미지로 반환
+    nonisolated static func previewImage(from data: Data, mime: String) -> UIImage {
+        if mime == "image/gif", let anim = ImageViewer.decode(data) {
+            return anim
+        }
+        return UIImage(data: data) ?? UIImage()
+    }
 }
 
 /// 본문 한 칸: 글자 또는 사진 (순서대로 등록됨)
@@ -198,17 +206,36 @@ final class NativeWriteSession: ObservableObject {
     @Published var bannedTick = 0
 
     /// 디시 금지어 위치: 제목 → 본문 글자 칸 순(디시 웹 bwFocusWord와 같은 순서)으로 처음 나오는 곳. 없으면 nil
+    /// 완전 일치로 먼저 찾고, 없으면 구두점·공백이 끼어든 변형('금,지어' 등)까지 탐색
     func locateBannedWord(_ word: String) -> BannedWordSpot? {
         // 디시가 주는 단어의 역슬래시 이스케이프는 떼고 찾음 (디시 bwFocusWord와 같은 처리)
         let w = word.replacingOccurrences(of: "\\", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !w.isEmpty else { return nil }
-        let t = NSString(string: title).range(of: w, options: .caseInsensitive)
-        if t.location != NSNotFound { return .title(t) }
+        let fallbackRegex = Self.punctuationTolerantRegex(for: w)
+
+        func find(in text: String) -> NSRange? {
+            let ns = text as NSString
+            let exact = ns.range(of: w, options: .caseInsensitive)
+            if exact.location != NSNotFound { return exact }
+            if let regex = fallbackRegex,
+               let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) {
+                return match.range
+            }
+            return nil
+        }
+
+        if let r = find(in: title) { return .title(r) }
         for b in blocks where b.image == nil {
-            let r = NSString(string: b.rich.string).range(of: w, options: .caseInsensitive)
-            if r.location != NSNotFound { return .body(b.id, r) }
+            if let r = find(in: b.rich.string) { return .body(b.id, r) }
         }
         return nil
+    }
+
+    private static func punctuationTolerantRegex(for word: String) -> NSRegularExpression? {
+        let chars = word.filter { $0.isLetter || $0.isNumber }
+        guard chars.count >= 2 else { return nil }
+        let pattern = chars.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[^\\p{L}\\p{N}]*")
+        return try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
     }
 
     /// 금지어 자리를 찾아 선택 요청을 올림. 찾았으면 true
@@ -255,16 +282,27 @@ final class NativeWriteSession: ObservableObject {
         change(&target)
         guard let tv = activeTextView else { format = target; return }
         let r = tv.selectedRange
-        if r.length > 0 {
-            let m = NSMutableAttributedString(attributedString: tv.attributedText)
-            m.enumerateAttributes(in: r) { a, run, _ in
+        if r.length > 0, r.location + r.length <= tv.textStorage.length {
+            let coord = tv.delegate as? RichTextView.Coordinator
+            coord?.isUpdating = true
+            let snapshot = NSAttributedString(attributedString: tv.textStorage)
+            var updates: [(NSRange, [NSAttributedString.Key: Any])] = []
+            snapshot.enumerateAttributes(in: r) { a, run, _ in
                 var f = RichText.format(from: a)
                 change(&f)
-                m.setAttributes(RichText.attributes(for: f), range: run)
+                updates.append((run, RichText.attributes(for: f)))
             }
-            tv.attributedText = m
-            tv.selectedRange = r
-            if let id = activeBlockID { setRich(m, of: id) }
+            tv.textStorage.beginEditing()
+            for (run, attrs) in updates {
+                tv.textStorage.setAttributes(attrs, range: run)
+            }
+            tv.textStorage.endEditing()
+            if tv.selectedRange != r { tv.selectedRange = r }
+            // 글자 칸이 실제로 가진 값과 Coordinator.synced를 동일 객체로 맞춰 updateUIView 재적용/레이아웃 루프를 차단
+            let synced = tv.attributedText ?? NSAttributedString()
+            coord?.synced = synced
+            coord?.isUpdating = false
+            if let id = activeBlockID { setRich(synced, of: id) }
         }
         tv.typingAttributes = RichText.attributes(for: target)
         format = target
@@ -469,8 +507,9 @@ final class NativeWriteSession: ObservableObject {
                 guard let file = p.file, let data = DraftImageStore.load(file) else { return nil }
                 // 파일 이름 = 사진 id → 다시 저장할 때 같은 파일을 그대로 씀
                 let id = UUID(uuidString: String(file.split(separator: ".").first ?? "")) ?? UUID()
-                return WriteBlock(image: WriteImage(id: id, data: data, mime: p.mime ?? "image/jpeg", ext: p.ext ?? "jpg",
-                                                    preview: UIImage(data: data) ?? UIImage(), isAuto: p.isAuto ?? false,
+                let mime = p.mime ?? "image/jpeg"
+                return WriteBlock(image: WriteImage(id: id, data: data, mime: mime, ext: p.ext ?? "jpg",
+                                                    preview: WriteImage.previewImage(from: data, mime: mime), isAuto: p.isAuto ?? false,
                                                     originalData: p.origFile.flatMap(DraftImageStore.load),
                                                     size: p.size.flatMap(WriteImageSize.init(rawValue:))))
             }
@@ -1474,9 +1513,12 @@ struct NativeWriteView: View {
             var added: [WriteImage] = []
             for asset in assets {
                 guard let raw = await PhotoGridPicker.loadData(asset) else { continue }
-                let prepared = await Task.detached { AutoImageStore.prepareForUpload(raw, maxWidth: maxWidth) }.value
-                guard let p = prepared else { continue }
-                added.append(WriteImage(data: p.data, mime: p.mime, ext: p.ext, preview: UIImage(data: p.data) ?? UIImage(),
+                let result: (p: (data: Data, mime: String, ext: String), preview: UIImage)? = await Task.detached {
+                    guard let p = AutoImageStore.prepareForUpload(raw, maxWidth: maxWidth) else { return nil }
+                    return (p, WriteImage.previewImage(from: p.data, mime: p.mime))
+                }.value
+                guard let result else { continue }
+                added.append(WriteImage(data: result.p.data, mime: result.p.mime, ext: result.p.ext, preview: result.preview,
                                         originalData: raw, size: size))
             }
             if added.count < assets.count { model.showToast("사진 \(assets.count - added.count)장을 불러오지 못했어요") }
@@ -1509,9 +1551,12 @@ struct NativeWriteView: View {
             var added: [WriteImage] = []
             for item in items {
                 guard let raw = try? await item.loadTransferable(type: Data.self) else { continue }
-                let prepared = await Task.detached { AutoImageStore.prepareForUpload(raw, maxWidth: maxWidth) }.value
-                guard let p = prepared else { continue }
-                added.append(WriteImage(data: p.data, mime: p.mime, ext: p.ext, preview: UIImage(data: p.data) ?? UIImage(),
+                let result: (p: (data: Data, mime: String, ext: String), preview: UIImage)? = await Task.detached {
+                    guard let p = AutoImageStore.prepareForUpload(raw, maxWidth: maxWidth) else { return nil }
+                    return (p, WriteImage.previewImage(from: p.data, mime: p.mime))
+                }.value
+                guard let result else { continue }
+                added.append(WriteImage(data: result.p.data, mime: result.p.mime, ext: result.p.ext, preview: result.preview,
                                         originalData: raw, size: size))
             }
             // 글 끝에 붙임 → 길게 눌러 끌어서 글 위로 옮길 수 있음

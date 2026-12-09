@@ -27,12 +27,22 @@ final class NamuSuggestBridge: NSObject, ObservableObject, WKNavigationDelegate 
     private static let script = #"""
     const input = document.querySelector('input[type="search"]');
     if (!input) return [];
-    const pick = sel => [...document.querySelectorAll(sel)]
-      .map(a => (a.textContent || '').trim())
-      .filter(t => t && t.length < 60 && t.indexOf('\n') < 0);
+    // 상단 메뉴(특수 기능 등)도 href="#" 링크라서, 대체 선택자로 읽으면 섞여 들어옴 → 메뉴 이름은 빼고, 검색창 바로 아래에 그려진 링크만 읽음
+    const navLabels = new Set(['특수 기능', '특수기능', '최근 변경', '최근 토론', '게시판', '작성이 필요한 문서', '고립된 문서',
+      '분류가 되지 않은 문서', '편집된 지 오래된 문서', '내용이 짧은 문서', '내용이 긴 문서', '차단 내역', '이름공간 목록',
+      '파일 올리기', '라이선스', '설정', '로그인', '로그아웃', '내 문서 기여 목록', '내 토론 기여 목록', '다크 테마로', '라이트 테마로',
+      '랜덤', '임의 문서로', '도구', '최근 바뀜', '나무위키', '대문']);
+    const underInput = a => {
+      const ir = input.getBoundingClientRect(), r = a.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top >= ir.bottom - 4 && r.left < ir.right && r.right > ir.left;
+    };
+    const pick = (sel, nearOnly) => [...document.querySelectorAll(sel)]
+      .filter(a => !nearOnly || underInput(a))
+      .map(a => (a.textContent || '').replace(/\s+/g, ' ').trim())
+      .filter(t => t && t.length < 60 && !navLabels.has(t));
     const read = () => {
-      let items = pick('a.QTz\\+xWZO');
-      if (!items.length) items = pick('a[href="#"]');
+      let items = pick('a.QTz\\+xWZO', false);
+      if (!items.length) items = pick('a[href="#"]', true);
       return [...new Set(items)].slice(0, 10);
     };
     input.focus();

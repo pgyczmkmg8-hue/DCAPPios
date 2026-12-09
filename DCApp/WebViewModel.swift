@@ -1233,7 +1233,7 @@ final class WebViewModel: NSObject, ObservableObject {
         applyBarInset()
     }
     func applyBarInset() {
-        let js = "(function(l,r){var s=document.documentElement&&document.documentElement.style;if(!s)return;s.setProperty('--dcapp-bar-l',l+'px');s.setProperty('--dcapp-bar-r',r+'px');})(\(Int(barInsetL)),\(Int(barInsetR))); true"
+        let js = "(function(l,r){var s=document.documentElement&&document.documentElement.style;if(!s)return;s.setProperty('--dcapp-bar-l',l+'px');s.setProperty('--dcapp-bar-r',r+'px');document.documentElement.classList.toggle('dcapp-barl',l>0);document.documentElement.classList.toggle('dcapp-barr',r>0);})(\(Int(barInsetL)),\(Int(barInsetR))); true"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -1863,9 +1863,12 @@ final class WebViewModel: NSObject, ObservableObject {
                 var req = URLRequest(url: url)
                 req.setValue("https://m.dcinside.com/", forHTTPHeaderField: "Referer")
                 if let (data, _) = try? await URLSession.shared.data(for: req),
-                   let p = await Task.detached(operation: { AutoImageStore.prepareForUpload(data, maxWidth: maxWidth) }).value {
-                    s.replaceImage(id: id, with: WriteImage(data: p.data, mime: p.mime, ext: p.ext,
-                                                            preview: UIImage(data: p.data) ?? UIImage(),
+                   let res: (p: (data: Data, mime: String, ext: String), preview: UIImage) = await Task.detached(operation: {
+                       guard let p = AutoImageStore.prepareForUpload(data, maxWidth: maxWidth) else { return nil }
+                       return (p, WriteImage.previewImage(from: p.data, mime: p.mime))
+                   }).value {
+                    s.replaceImage(id: id, with: WriteImage(data: res.p.data, mime: res.p.mime, ext: res.p.ext,
+                                                            preview: res.preview,
                                                             originalData: data, size: size))
                 } else {
                     failed += 1
@@ -1933,7 +1936,7 @@ final class WebViewModel: NSObject, ObservableObject {
         }
         if silent, s.images.contains(where: \.isAuto) { return }
         s.addImages([WriteImage(data: data, mime: img.mime, ext: img.ext,
-                                preview: UIImage(data: data) ?? UIImage(), isAuto: true, originalData: data)], atTop: true)
+                                preview: WriteImage.previewImage(from: data, mime: img.mime), isAuto: true, originalData: data)], atTop: true)
     }
 
     // MARK: 사진 크기 (앱 글쓰기)

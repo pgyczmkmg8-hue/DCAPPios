@@ -144,6 +144,20 @@ enum ContentScript {
       'html.dcapp-duoflip-r ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.lt ul.ginfo > li.dcapp-time{right:calc(12px + env(safe-area-inset-left))!important}',
       'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge .ct{display:inline-flex!important;align-items:center;justify-content:center;gap:3px;height:20px;box-sizing:border-box;padding:0 7px 0 6px!important;margin:0!important;border-radius:999px;background:rgba(59,72,144,.09)!important;color:#3b4890!important;font-size:12px!important;font-weight:600!important;line-height:1!important;vertical-align:middle}',
       'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge .ct svg{width:12px;height:12px;flex:none;display:block}',
+      // 보이스 댓글(.vo = 마이크 + 개수): 디시는 댓글 수 아래 줄(display:block)에 둬서 알약 밖으로 떨어져 작성 시간과 겹침
+      // → 댓글 링크 전체를 알약 하나로 만들고 그 안에 [말풍선 댓글 수  마이크 보이스 수]를 나란히 (안쪽 두 칸은 배경·여백 없앰)
+      'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge:has(> .vo){display:inline-flex!important;align-items:center!important;gap:6px!important;height:20px!important;box-sizing:border-box!important;padding:0 8px 0 6px!important;border-radius:999px!important;background:rgba(59,72,144,.09)!important}',
+      'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge:has(> .vo) > .ct{background:transparent!important;padding:0!important;height:auto!important;color:#3b4890!important;font-weight:600!important}',
+      // 보이스 칸: 앞에 옅은 세로 구분선, 디시 스프라이트 마이크는 숨기고 말풍선과 같은 선 모양 마이크(currentColor)로 → 알약 글자색(라이트·다크)을 그대로 따름
+      'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge > .vo{display:inline-flex!important;align-items:center;gap:3px;height:auto;padding:0!important;margin:0!important;background:transparent!important;color:#3b4890!important;font-size:0;line-height:1!important;vertical-align:middle}',
+      'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge > .vo::before{content:"";display:block;flex:none;width:1px;height:10px;margin-right:4px;background:currentColor;opacity:.28}',
+      'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge > .vo .sp-voc{display:none!important}',
+      'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge > .vo svg.dcapp-voc-ico{width:12px;height:12px;flex:none;display:block}',
+      'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge > .vo .vo-txt{margin:0!important;color:#3b4890!important;font-size:12px!important;font-weight:600!important;line-height:1!important}',
+      'html.darkmode ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge:has(> .vo){background:rgba(169,180,240,.14)!important}',
+      'html.darkmode ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge:has(> .vo) > .ct,html.darkmode ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge > .vo,html.darkmode ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge > .vo .vo-txt{color:#a9b4f0!important}',
+      // 알약이 넓어진 만큼 제목 오른쪽 여백도 넓힘 (제목이 알약 밑으로 들어가지 않게)
+      'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li:has(a.rt > .vo) a.lt .subject-add{padding-right:112px!important}',
       'ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge.dcapp-cmt-zero .ct{background:rgba(0,0,0,.04)!important;color:#9aa0ab!important;font-weight:400!important}',
       'html.darkmode ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge .ct{background:rgba(169,180,240,.14)!important;color:#a9b4f0!important}',
       'html.darkmode ul.gall-detail-lst:not(.thum):not(.sch-comment) > li a.rt.dcapp-cmtbadge.dcapp-cmt-zero .ct{background:rgba(255,255,255,.06)!important;color:#7d8290!important}',
@@ -215,6 +229,14 @@ enum ContentScript {
       '.gallview-tit-box .tit{font-size:16px!important;line-height:1.4!important;font-weight:400!important}',
       // 듀오 옆 세로 줄(시계·배터리) 아래로 웹이 깔려도 글 제목칸(제목·글쓴이·댓글 버튼)은 줄 밖에 두어 가려지거나 안 눌리는 일이 없게
       '.gallview-tit-box{padding-right:max(12px,env(safe-area-inset-right))!important;padding-left:max(12px,env(safe-area-inset-left))!important}',
+      // 펌글: 본문 안의 인용 박스(.crosspost-view)에는 원본 글의 제목칸·본문이 한 번 더 들어 있음 → 본 글용 규칙(메타 세로 쌓기, 세로 줄·컨트롤바 여백, 최소 높이)을 박스 안에서는 되돌림
+      // (바깥 본문이 이미 세로 줄·막대 폭만큼 안쪽에 있으므로 박스 안에서 또 비우면 이중으로 좁아짐)
+      '.thum-txtin .crosspost-view{box-sizing:border-box!important;max-width:100%!important;overflow:hidden!important}',
+      '.thum-txtin .crosspost-view .gallview-tit-box{padding-left:12px!important;padding-right:12px!important}',
+      '.thum-txtin .crosspost-view .gallview-tit-box .btm ul.ginfo2{display:flex!important;flex-wrap:wrap!important;align-items:center!important;column-gap:6px!important;row-gap:4px!important}',
+      '.thum-txtin .crosspost-view .gallview-tit-box .btm ul.ginfo2>li{display:inline-flex!important;align-items:center!important;white-space:nowrap!important}',
+      'html .thum-txt .thum-txtin .crosspost-view .gall-thum-btm .thum-txtin{border-left:0!important;border-right:0!important}',
+      '.thum-txtin .crosspost-view .thum-txt{min-height:0!important}',
       // 듀오 옆 세로 줄(시계·배터리)이 있을 때: 글자는 줄 안쪽으로 (사진·영상은 줄 아래까지 그대로 깔림)
       // 박스(배경)는 화면 끝까지 채우고 글자만 줄 안쪽으로: 투명 테두리를 줄 폭만큼 둠 (배경은 테두리 밑까지 깔리고, 원래 안쪽 여백은 그대로)
       'html.dcapp-duocol .gall-detail-lnktb,html.dcapp-duocol .thum-txtin,html.dcapp-duocol li.comment,html.dcapp-duocol li.comment-add{box-sizing:border-box!important;border-left:env(safe-area-inset-left) solid transparent!important;border-right:env(safe-area-inset-right) solid transparent!important}',
@@ -245,6 +267,12 @@ enum ContentScript {
       'html.dcapp-duocol #comment_box .all-comment-lst li.comment:not(.ad),html.dcapp-duocol #comment_box .all-comment-lst li.comment-add{padding-right:max(12px,var(--dcapp-bar-r,0px) - env(safe-area-inset-right))!important}',
       'html.dcapp-duoflip-r #comment_box .all-comment-lst li.comment:not(.ad),html.dcapp-duoflip-r #comment_box .all-comment-lst li.comment-add{padding-right:max(12px,var(--dcapp-bar-r,0px) - env(safe-area-inset-left))!important}',
       '#comment_box .all-comment-tit{box-sizing:border-box!important;padding-right:calc(12px + var(--dcapp-bar-r,0px))!important}',
+      // 왼쪽에 떠 있는 세로 컨트롤바(좌우반전, 분할 화면 왼쪽 창): 본문·댓글·글 목록 글자를 막대 폭만큼 오른쪽으로 (html.dcapp-barl은 앱이 막대가 왼쪽일 때만 붙임)
+      // 오른쪽에 떠 있는 세로 컨트롤바: 본문(펌글 인용 박스 포함) 글자를 막대 폭만큼 안쪽으로 (html.dcapp-barr은 앱이 막대가 오른쪽일 때만 붙임)
+      'html.dcapp-barr:not(.dcapp-duocol):not(.dcapp-duoflip-r) .thum-txtin{box-sizing:border-box!important;border-right:var(--dcapp-bar-r,0px) solid transparent!important}',
+      'html.dcapp-barl:not(.dcapp-duocol) .thum-txtin,html.dcapp-barl:not(.dcapp-duocol) .gall-detail-lnktb,html.dcapp-barl:not(.dcapp-duocol) .btn-justify-area{box-sizing:border-box!important;border-left:var(--dcapp-bar-l,0px) solid transparent!important}',
+      'html.dcapp-barl:not(.dcapp-duocol) ul.gall-detail-lst > li .gall-detail-lnktb{width:100%!important}',
+      'html.dcapp-barl:not(.dcapp-duocol) #comment_box .all-comment-lst li.comment:not(.ad),html.dcapp-barl:not(.dcapp-duocol) #comment_box .all-comment-lst li.comment-add,html.dcapp-barl:not(.dcapp-duocol) #comment_box .all-comment-tit,html.dcapp-barl:not(.dcapp-duocol) #comment_box .update-re{box-sizing:border-box!important;border-left:var(--dcapp-bar-l,0px) solid transparent!important}',
       'html.dcapp-duocol #comment_box .all-comment-tit{padding-right:calc(12px + max(env(safe-area-inset-right),var(--dcapp-bar-r,0px)))!important}',
       'html.dcapp-duoflip-r #comment_box .all-comment-tit{padding-right:calc(12px + max(env(safe-area-inset-left),var(--dcapp-bar-r,0px)))!important}',
       '#comment_box .all-comment-lst li .comment-more,#comment_box .all-comment-lst li .comment-del{right:calc(8px + var(--dcapp-bar-r,0px))!important}',
@@ -336,7 +364,9 @@ enum ContentScript {
       '.gallview-tit-box .btm{margin-top:8px!important}',
       // 페이지 전체가 좌우로 넘쳐 밀리지 않게 (말머리 탭 등 개별 요소의 가로 스크롤은 그대로)
       'html,body{overflow-x:hidden!important;max-width:100%!important}',
-      '.thum-txtin{font-size:16px!important;line-height:1.7!important;word-break:keep-all}',
+      '.thum-txtin{font-size:16px!important;line-height:1.7!important;word-break:keep-all;overflow-wrap:anywhere}',
+      // 펌글 인용 박스 등 본문 안의 칸·표가 고정 폭이면 본문 폭을 넘어 막대 밑까지 나감 → 본문 폭 안으로
+      '.thum-txtin div,.thum-txtin table,.thum-txtin blockquote{max-width:100%!important;box-sizing:border-box!important}',
       'li.comment .txt,li.comment-add .txt{font-size:14px!important}',
       // 대댓글 앞 표시: 디시 파란 'ㄴ' 스프라이트(contents.css .all-comment-lst .comment-add::before) 대신 작은 직각 └ 헤어라인 (닉네임 줄 높이, 1px 회색)
       'li.comment-add::before{content:""!important;display:block!important;position:absolute!important;left:20px!important;top:9px!important;width:8px!important;height:8px!important;box-sizing:border-box!important;background:none!important;border:0!important;border-left:1px solid rgba(0,0,0,.2)!important;border-bottom:1px solid rgba(0,0,0,.2)!important;border-radius:0!important}',
@@ -1101,7 +1131,7 @@ enum ContentScript {
     var area = document.querySelector('.gall-thum-btm');
     if (!area) return;
     Array.prototype.forEach.call(area.querySelectorAll('button, a'), function (b) {
-      if (!/^(수정|삭제|목록보기|글쓰기)$/.test(txt(b))) return;
+      if (!/^(수정|삭제|목록보기|글\s?목록|글쓰기)$/.test(txt(b))) return;
       var br = b.getBoundingClientRect();
       if (!br.width) return;
       var row = b.parentElement;
@@ -3077,6 +3107,8 @@ enum ContentScript {
   /// 글 목록: 오른쪽 회색 칸의 댓글 수를 없애고 제목 옆에 파란 [댓글수]로
   /// 댓글 수 아이콘(말풍선, 선 모양). 행 오른쪽 캡슐의 .ct 앞에 한 번만 넣음
   var CMT_ICON = '<svg class="dcapp-cmt-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 4v-4H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+  /// 보이스 댓글 아이콘(마이크, 선 모양). 행 오른쪽 캡슐의 .vo 앞에 한 번만 넣음 (디시 스프라이트 대신)
+  var VOC_ICON = '<svg class="dcapp-voc-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   function listCommentCount() {
     document.querySelectorAll('ul.gall-detail-lst > li:not(.app-info-ban):not(.dcapp-pg-sep)').forEach(function (li) {
       var ct = li.querySelector('.ct');
@@ -3102,6 +3134,8 @@ enum ContentScript {
       box.classList.add('dcapp-cmtbadge');
       box.classList.toggle('dcapp-cmt-zero', !n || n === '0');
       if (!ct.querySelector('svg.dcapp-cmt-ico')) ct.insertAdjacentHTML('afterbegin', CMT_ICON);
+      var vo = box.querySelector(':scope > .vo');
+      if (vo && !vo.querySelector('svg.dcapp-voc-ico')) vo.insertAdjacentHTML('afterbegin', VOC_ICON);
     });
   }
   function adBlockCSS() {
@@ -6721,7 +6755,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v392-similar-img','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v398-voice-icon','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());
