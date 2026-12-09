@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.11.5",
+          "buildVersion": "0",
+          "date": "2026-12-09",
+          "localizedDescription": "글쓰기 화면에서 첨부한 움짤(GIF)이 업로드 전에도 움직이도록 개선, 드래그 선택 후 서식 변경 시 멈춤 수정, 금지어 구두점·공백 우회 마킹, 스마트 따옴표 비활성화, 보이스 댓글 알약 통합, 펌글 인용 박스·듀오 스플릿 여백 및 나무위키 실시간 검색어 보정",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.11.5.0/DCApp.0.11.5.0.ipa",
+          "size": 30292452,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.11.4",
           "buildVersion": "0",
           "date": "2026-12-03",
