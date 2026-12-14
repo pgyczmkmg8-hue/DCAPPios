@@ -18,6 +18,15 @@
       "versions": [
         {
           "version": "0.11.6",
+          "buildVersion": "1",
+          "date": "2026-12-15",
+          "localizedDescription": "글쓰기 도구에 취소선 서식 추가(임시저장 저장/복원 지원), 글쓰기 글자 색 선택 메뉴 실제 색상 원 표시, 게시글 추천/비추천 백그라운드 전송 지원, 글쓰기 백그라운드 업로드 지원(등록 클릭 즉시 창 닫힘·토스트 탭 이동·차단 안내 시 즉시 종료)",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.11.6.1/DCApp.0.11.6.1.ipa",
+          "size": 32098637,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "0.11.6",
           "buildVersion": "0",
           "date": "2026-12-14",
           "localizedDescription": "댓글 429 요청 제한 대응 개선(빠른 재시도·자동 새로고침 재시도·인라인 상태 표시·원글 이동), 추천/비추천 429 자동 재시도, 디시콘 순서 편집/숨김 및 최근 사용 탭 기본 선택, 댓글 글자 크기 개별 설정, 2페이지 무한 스크롤·홈 갤러리 순위 우선 로딩, 보이스리플 UI·iPad 분할 화면·통신사 IP 차단 업로드·링크 공유 오류 수정",
