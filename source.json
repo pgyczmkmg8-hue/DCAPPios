@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.11.6",
+          "buildVersion": "0",
+          "date": "2026-12-14",
+          "localizedDescription": "댓글 429 요청 제한 대응 개선(빠른 재시도·자동 새로고침 재시도·인라인 상태 표시·원글 이동), 추천/비추천 429 자동 재시도, 디시콘 순서 편집/숨김 및 최근 사용 탭 기본 선택, 댓글 글자 크기 개별 설정, 2페이지 무한 스크롤·홈 갤러리 순위 우선 로딩, 보이스리플 UI·iPad 분할 화면·통신사 IP 차단 업로드·링크 공유 오류 수정",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.11.6.0/DCApp.0.11.6.0.ipa",
+          "size": 32069325,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.11.5",
           "buildVersion": "0",
           "date": "2026-12-09",
