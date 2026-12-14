@@ -419,6 +419,13 @@ enum ContentScript {
       'html.darkmode.dcapp-pin .comment-write-btm:not([id^="img_comment_write_div"])::after{color:#9a9ca6;background:#2c2c2e;border-color:#48484c;box-shadow:none}',
       'html.darkmode.dcapp-pin .comment-write-btm:not([id^="img_comment_write_div"]) .comment-write{background:#1c1c1e!important;border-top-color:#2c2c2e!important}',
       'html.dcapp-pin body{padding-bottom:84px!important}',
+      // 댓글 등록·재시도 중: 아래 댓글 입력 바 안에 스피너 + 상태 글자를 입력칸 자리에 덮어 그림 (앱이 setCmtBusy로 켜고 끔. 위치·크기는 입력칸을 재서 변수로 받음)
+      '.dcapp-cmt-busy{position:relative!important}',
+      '.dcapp-cmt-busy::after{content:attr(data-dcapp-busy);position:absolute;z-index:5;left:var(--dcapp-bl,0);top:var(--dcapp-bt,0);width:var(--dcapp-bw,100%);height:var(--dcapp-bh,40px);box-sizing:border-box;display:block;padding:0 14px 0 42px;border-radius:var(--dcapp-br,999px);background:var(--dcapp-bg,#fff);color:#3b4890;font-size:14px;font-weight:600;line-height:var(--dcapp-bh,40px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
+      '.dcapp-cmt-busy::before{content:"";position:absolute;z-index:6;left:calc(var(--dcapp-bl,0px) + 15px);top:calc(var(--dcapp-bt,0px) + var(--dcapp-bh,40px) / 2 - 9px);width:18px;height:18px;box-sizing:border-box;border:2px solid #3b4890;border-right-color:transparent;border-radius:50%;animation:dcapp-spin .8s linear infinite;pointer-events:none}',
+      '@keyframes dcapp-spin{to{transform:rotate(360deg)}}',
+      'html.darkmode .dcapp-cmt-busy::after{color:#a9b4f0}',
+      'html.darkmode .dcapp-cmt-busy::before{border-color:#a9b4f0;border-right-color:transparent}',
       'html.dcapp-nc .comment-write-btm:not([id^="img_comment_write_div"]){padding:10px 12px!important}',
       'html.dcapp-nc #comment_write .who,html.dcapp-nc #comment_write .btm-wrt-btns,html.dcapp-nc [id^="comment_addDiv"]:not([data-dcapp-show]){height:0!important;overflow:hidden!important;visibility:hidden!important;margin:0!important;padding:0!important;border:0!important;min-height:0!important}',
       // Cloudflare 체크가 필요해 드러난 답글 칸: 칸은 보이되, 닉네임·입력칸·버튼 줄은 .dcapp-tsx로 숨겨 체크박스만 남김
@@ -963,6 +970,46 @@ enum ContentScript {
       'html.darkmode .vote-status-info .sp-sharesns,html.darkmode .vote-btn-box .sp-sharesns,html.darkmode .btn-vote-sns{background-color:#3a3a3c!important;border-color:rgba(255,255,255,0.12)!important}',
       'html.darkmode .vote-status-info .sp-sharesns::before,html.darkmode .vote-btn-box .sp-sharesns::before,html.darkmode .btn-vote-sns::before{background-color:#a9b4f0!important}'
     );
+    // 보이스리플 기본 UI / 재생 UI / 공유 팝업 UI (인라인 및 m.dcinside.com/voice/ iframe 공통)
+    var voiceRules = [
+      '.voice-box{height:auto!important;min-height:30px!important;margin:6px 0!important;width:auto!important;max-width:100%!important;display:flex!important;flex-wrap:wrap!important;align-items:center!important;gap:6px!important}',
+      '.voice-box .btn-voice{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:5px!important;width:auto!important;height:30px!important;padding:0 12px!important;margin:0!important;border-radius:999px!important;font-size:12px!important;font-weight:600!important;line-height:1!important;letter-spacing:0!important;box-sizing:border-box!important;border:1px solid #e3e5ee!important;background:#f5f6fa!important;color:#444!important}',
+      '.voice-box .btn-voice.go-sound{background:rgba(59,72,144,.10)!important;border-color:rgba(59,72,144,.22)!important;color:#3b4890!important}',
+      '.voice-box .btn-voice .sp-voice{display:inline-block!important;width:12px!important;height:12px!important;margin:0!important;background:currentColor!important;-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M7 4l13 8-13 8V4z%27 fill=%27%23000%27/%3E%3C/svg%3E")!important;-webkit-mask-repeat:no-repeat!important;-webkit-mask-position:center!important;-webkit-mask-size:contain!important;mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M7 4l13 8-13 8V4z%27 fill=%27%23000%27/%3E%3C/svg%3E")!important;mask-repeat:no-repeat!important;mask-position:center!important;mask-size:contain!important}',
+      '.voice-box .voice-lnk,.voice-lnk{flex-basis:100%!important;margin-top:2px!important;font-size:12px!important;color:#8a8a90!important}',
+      '.voice-box .voice-player{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:8px!important;width:100%!important;max-width:340px!important;height:38px!important;padding:0 10px!important;border-radius:19px!important;background:#f2f4fa!important;border:1px solid #e1e4f0!important;box-sizing:border-box!important;overflow:visible!important}',
+      '.voice-box .voice-player .voice-lt{float:none!important;flex:1 1 auto!important;min-width:0!important;display:flex!important;align-items:center!important;gap:8px!important}',
+      '.voice-box .voice-player .voice-rt{float:none!important;flex:none!important;display:flex!important;align-items:center!important;gap:4px!important}',
+      '.voice-player .play,.voice-player .sound,.voice-player .copy{float:none!important;flex:none!important;position:relative!important;width:26px!important;height:26px!important;margin:0!important;padding:0!important;border-radius:13px!important;background-color:transparent!important;background-image:none!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;font-size:0!important;text-indent:-9999px!important;overflow:hidden!important}',
+      '.voice-player .play::before,.voice-player .sound::before,.voice-player .copy::before{content:""!important;display:block!important;width:15px!important;height:15px!important;background-color:#3b4890!important;-webkit-mask-repeat:no-repeat!important;-webkit-mask-position:center!important;-webkit-mask-size:contain!important;mask-repeat:no-repeat!important;mask-position:center!important;mask-size:contain!important}',
+      '.voice-player .play::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M7 4l13 8-13 8V4z%27 fill=%27%23000%27/%3E%3C/svg%3E")!important;mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M7 4l13 8-13 8V4z%27 fill=%27%23000%27/%3E%3C/svg%3E")!important}',
+      '.voice-player .play.on::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M6 4h4v16H6V4zm8 0h4v16h-4V4z%27 fill=%27%23000%27/%3E%3C/svg%3E")!important;mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M6 4h4v16H6V4zm8 0h4v16h-4V4z%27 fill=%27%23000%27/%3E%3C/svg%3E")!important}',
+      '.voice-player .sound::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M11 5L6 9H2v6h4l5 4V5zm4.5 3.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E")!important;mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M11 5L6 9H2v6h4l5 4V5zm4.5 3.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E")!important}',
+      '.voice-player .sound.on::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M11 5L6 9H2v6h4l5 4V5zm11 4l-6 6m0-6l6 6%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E")!important;mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M11 5L6 9H2v6h4l5 4V5zm11 4l-6 6m0-6l6 6%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E")!important}',
+      '.voice-player .copy::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Crect x=%279%27 y=%279%27 width=%2713%27 height=%2713%27 rx=%272%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%272%27/%3E%3Cpath d=%27M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%272%27/%3E%3C/svg%3E")!important;mask-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Crect x=%279%27 y=%279%27 width=%2713%27 height=%2713%27 rx=%272%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%272%27/%3E%3Cpath d=%27M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%272%27/%3E%3C/svg%3E")!important}',
+      '.voice-player .time{float:none!important;flex:none!important;width:auto!important;margin:0!important;line-height:1!important;font-size:12px!important;font-weight:600!important;font-variant-numeric:tabular-nums!important;color:#3b4890!important}',
+      '.voice-player .prograss{float:none!important;flex:1 1 auto!important;width:auto!important;min-width:60px!important;height:4px!important;margin:0!important;border-radius:2px!important;background:rgba(59,72,144,.18)!important}',
+      '.voice-player .prograss .bar{height:4px!important;border-radius:2px!important;background:#3b4890!important}',
+      '.voice-player .prograss .bar::after{width:12px!important;height:12px!important;top:-4px!important;right:-6px!important;background:#3b4890!important;box-shadow:0 1px 3px rgba(0,0,0,.25)!important}',
+      'html.darkmode .voice-box .btn-voice{background:#2c2c2e!important;border-color:rgba(255,255,255,.12)!important;color:#e5e5ea!important}',
+      'html.darkmode .voice-box .btn-voice.go-sound{background:rgba(169,180,240,.16)!important;border-color:rgba(169,180,240,.28)!important;color:#a9b4f0!important}',
+      'html.darkmode .voice-box .voice-player{background:#2c2c2e!important;border-color:rgba(255,255,255,.1)!important}',
+      'html.darkmode .voice-player .play::before,html.darkmode .voice-player .sound::before,html.darkmode .voice-player .copy::before,html.darkmode .voice-player .prograss .bar,html.darkmode .voice-player .prograss .bar::after{background-color:#a9b4f0!important}',
+      'html.darkmode .voice-player .time{color:#a9b4f0!important}',
+      'html.darkmode .voice-player .prograss{background:rgba(169,180,240,.22)!important}',
+      '.layer-popup-inner:has(.share-lst){border-radius:18px!important;overflow:hidden!important;background:#fff!important;border:1px solid rgba(0,0,0,.08)!important;box-shadow:0 10px 30px rgba(0,0,0,.2)!important}',
+      '.layer-popup-inner:has(.share-lst) .ly-tit-box{border:0!important;background:none!important;padding:14px 48px 4px 16px!important}',
+      '.layer-popup-inner:has(.share-lst) .ly-tit-box .tit{padding:0!important;font-size:16px!important;font-weight:700!important;color:#222!important;letter-spacing:0!important}',
+      '.layer-popup-inner:has(.share-lst) .btn-x-close{width:28px!important;height:28px!important;border:0!important;border-radius:14px!important;background:#f0f0f4!important}',
+      '.share-lst{display:flex!important;justify-content:center!important;gap:16px!important;padding:12px 16px 18px!important}',
+      '.share-lst li{width:auto!important;min-width:68px!important}',
+      '.share-lst li .icon::before{border-radius:14px!important}',
+      '.share-lst li .txt{font-size:12px!important;font-weight:600!important;letter-spacing:0!important;margin-top:6px!important;color:#333!important}',
+      'html.darkmode .layer-popup-inner:has(.share-lst){background:#2c2c2e!important;border-color:rgba(255,255,255,.12)!important;box-shadow:none!important}',
+      'html.darkmode .layer-popup-inner:has(.share-lst) .ly-tit-box .tit,html.darkmode .share-lst li .txt{color:#eee!important}',
+      'html.darkmode .layer-popup-inner:has(.share-lst) .btn-x-close{background:#3a3a3c!important}'
+    ];
+    rules.push.apply(rules, voiceRules);
     // 갤로그 '방명록 차단 설정' 팝업: 각진 박스 대신 둥근 카드, 둥근 X, 둥근 입력창, 알약형 저장 버튼 (다크모드 포함)
     rules.push(
       '#guestbook_block_setting .layer-popup-inner{box-sizing:border-box!important;max-width:calc(100% - 32px)!important;width:340px!important;border-radius:18px!important;background:#fff!important;overflow:hidden!important;box-shadow:0 10px 30px rgba(0,0,0,.2)!important;text-align:left!important;white-space:normal!important}',
@@ -1029,9 +1076,10 @@ enum ContentScript {
       rules.push('body,input,textarea,select,button,.gall-detail-lst .subjectin,.gallview-tit-box .tit,.thum-txtin,.cmt-txt{font-family:"DCAppFont","Apple SD Gothic Neo",-apple-system,sans-serif!important}');
     }
     var fs = cfg.fontSizes || {};
-    if (fs.title) rules.push('.gallview-tit-box .tit{font-size:' + fs.title + 'px!important}');
-    if (fs.body) rules.push('.thum-txtin{font-size:' + fs.body + 'px!important}');
-    if (fs.list) rules.push('.gall-detail-lst .subjectin{font-size:' + fs.list + 'px!important}');
+    rules.push('.gallview-tit-box .tit{font-size:' + (fs.title || 17) + 'px!important}');
+    rules.push('.thum-txtin{font-size:' + (fs.body || 16) + 'px!important}');
+    rules.push('.all-comment-lst .txt,.all-comment-lst .cmt-txt,.cmt-txt{font-size:' + (fs.comment || 15) + 'px!important}');
+    rules.push('.gall-detail-lst .subjectin{font-size:' + (fs.list || 16) + 'px!important}');
     return rules.join('\n');
   }
   var loadedFontKey = '';
@@ -1292,34 +1340,43 @@ enum ContentScript {
   /// 되돌린 뒤 연속 3번 실패하면 자동 부르기를 멈춤 (더보기 버튼은 그대로 사용 가능). list_more가 알림을 띄우면 그때도 멈춤.
   var autoMoreState = { calling: false, stopped: false };
   (function autoMore() {
-    var NEAR = 350, COOL = 4000, STALL = 12000, SPIN_MAX = 4000, MAX_FAILS = 3;
+    var NEAR = 420, COOL = 2000, STALL = 7000, SPIN_MAX = 4000, MAX_FAILS = 5;
     var lastFire = 0, lastFireCount = -1, tick = false;
-    var listReq = null, listReqAt = 0, spinSince = 0, fails = 0, okCount = -1;
+    var listReq = null, listReqAt = 0, listReqFailed = false, spinSince = 0, fails = 0, okCount = -1;
+    var prefilterHooked = false;
     var ORIG = '<span class="sp-arrow arrow-down-lg">더보기</span>';
-    if (window.jQuery && window.jQuery.ajaxPrefilter) {
+    function ensurePrefilter() {
+      if (prefilterHooked || !(window.jQuery && window.jQuery.ajaxPrefilter)) return;
+      prefilterHooked = true;
       window.jQuery.ajaxPrefilter(function (options, original, jqXHR) {
-        if (options && options.url === '/ajax/response-list') {
+        if (options && String(options.url || '').indexOf('/ajax/response-list') >= 0) {
           listReq = jqXHR;
           listReqAt = Date.now();
+          listReqFailed = false;
+          jqXHR.fail(function () { if (listReq === jqXHR) listReqFailed = true; });
           jqXHR.always(function () { if (listReq === jqXHR) listReq = null; });
         }
       });
     }
+    ensurePrefilter();
     function moreBtn() {
       var b = document.getElementById('listMore');
       return b && b.offsetParent !== null && document.querySelector('ul.gall-detail-lst') ? b : null;
     }
     function spinning(b) { return !!(b && b.querySelector('.dc-spinner')); }
-    function listCount() { return document.querySelectorAll('ul.gall-detail-lst').length; }
+    function listCount() { return document.querySelectorAll('ul.gall-detail-lst > li').length; }
     function fire(b) {
+      ensurePrefilter();
       lastFire = Date.now();
       lastFireCount = listCount();
+      listReqFailed = false;
       autoMoreState.calling = true;
       try { if (typeof window.list_more === 'function') window.list_more(); else b.click(); }
       finally { autoMoreState.calling = false; }
     }
     function check() {
       tick = false;
+      ensurePrefilter();
       if (autoMoreState.stopped) return;
       var b = moreBtn();
       if (!b || spinning(b)) return;
@@ -1330,6 +1387,7 @@ enum ContentScript {
       fire(b);
     }
     function watch() {
+      ensurePrefilter();
       var b = moreBtn();
       if (!b) { spinSince = 0; return; }
       if (!spinning(b)) {
@@ -1347,15 +1405,21 @@ enum ContentScript {
         listReq = null;
         stalled = true;
       }
-      if (stalled || (!listReq && now - spinSince > SPIN_MAX)) {
-        b.innerHTML = ORIG;   // 스피너를 걷어 '더보기'로 되돌림 (직접 누르면 DC가 그대로 다시 부름)
+      if (stalled || listReqFailed || (!listReq && now - spinSince > SPIN_MAX)) {
+        listReqFailed = false;
+        b.innerHTML = ORIG;   // 스피너를 걷어 '더보기'로 되돌림
         spinSince = 0;
         fails += 1;
         if (fails >= MAX_FAILS) autoMoreState.stopped = true;
-        lastFire = 0;
+        lastFire = now - COOL + 1200;   // 즉시 재폭주하지 않고 1.2초 뒤 자동 재시도
         lastFireCount = -1;
       }
     }
+    // 사용자가 직접 더보기 버튼을 누르면 실패 카운트 초기화
+    document.addEventListener('click', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('#listMore') : null;
+      if (t) { fails = 0; autoMoreState.stopped = false; listReqFailed = false; }
+    }, true);
     document.addEventListener('scroll', function () {
       if (tick) return;
       tick = true;
@@ -2138,36 +2202,48 @@ enum ContentScript {
     }
     return items;
   }
-  // 아직 안 받은 종류를 하나씩 차례로 요청 (앞 것이 채워지거나 12초가 지나면 다음)
+  // 아직 안 받은 종류를 정식 갤러리 → 마이너갤 → 미니갤 → 인물갤 순서로 빠르게 요청 (응답 없거나 덮어써지면 3초 후 다음, 누락된 칸은 즉시 재시도)
   var homeFnRetry = { rank: 0, hot: 0 };
   function homeRequestLists(mode) {
     if (homeChainBusy[mode] || homeChainDone[mode]) return;
     var fn = mode === 'hot' ? window.gallery_hot_call : window.gallery_rank_call;
     if (typeof fn !== 'function') {
-      if (homeFnRetry[mode] < 15) {
+      if (homeFnRetry[mode] < 20) {
         homeFnRetry[mode]++;
-        setTimeout(function () { homeRequestLists(mode); }, 300);
+        setTimeout(function () { homeRequestLists(mode); }, 200);
       }
       return;
     }
     var types = HC_LOAD[mode];
-    var step = 0;
+    var queue = [0, 1, 2, 3];
+    var retryCount = [0, 0, 0, 0];
     homeChainBusy[mode] = true;
     function next() {
-      while (step < types.length && homeCatItems(mode, step).length) step++;
-      if (step >= types.length) { homeChainBusy[mode] = false; homeChainDone[mode] = true; try { schedule(); } catch (e) {} return; }
-      var idx = step, t0 = Date.now();
+      // 정식 갤러리(0)·마이너갤(1)을 항상 먼저 채우도록 아직 빈 것만 순서대로 선택
+      var idx = -1;
+      for (var q = 0; q < queue.length; q++) {
+        var ci = queue[q];
+        if (!homeCatItems(mode, ci).length && retryCount[ci] < 3) { idx = ci; break; }
+      }
+      if (idx < 0) {
+        homeChainBusy[mode] = false;
+        homeChainDone[mode] = true;
+        try { schedule(); } catch (e) {}
+        return;
+      }
+      retryCount[idx]++;
+      var t0 = Date.now();
+      var waitLimit = retryCount[idx] === 1 ? 3000 : 4000;
       // 디시 gallery_rank_call / gallery_hot_call은 해당 tag가 true이면 요청을 건너뛰므로 호출 직전에 false로 풀고 요청
       try { window[HC_TAGS[mode][idx]] = false; } catch (e) {}
       try { fn(types[idx]); } catch (e) {}
       (function wait() {
-        if (homeCatItems(mode, idx).length || Date.now() - t0 > 12000) {
+        if (homeCatItems(mode, idx).length || Date.now() - t0 > waitLimit) {
           try { schedule(); } catch (e) {}
-          step = idx + 1;
-          setTimeout(next, 250);
+          setTimeout(next, 80);
           return;
         }
-        setTimeout(wait, 250);
+        setTimeout(wait, 100);
       })();
     }
     next();
@@ -2690,6 +2766,29 @@ enum ContentScript {
       }
       inject();
       if (!fr.__dcappVoteHook) { fr.__dcappVoteHook = true; fr.addEventListener('load', inject); }
+    });
+  }
+  function styleVoiceIframes() {
+    var dark = document.documentElement.classList.contains('darkmode');
+    document.querySelectorAll('iframe[src*="/voice/"]').forEach(function (fr) {
+      function inject() {
+        try {
+          var doc = fr.contentDocument;
+          if (!doc || !doc.head) return;
+          doc.documentElement.classList.toggle('darkmode', dark);
+          var st = doc.getElementById('dcapp-voice-style');
+          if (!st) {
+            st = doc.createElement('style');
+            st.id = 'dcapp-voice-style';
+            doc.head.appendChild(st);
+          }
+          var mainSt = document.getElementById('dcapp-style');
+          var extra = '\nhtml,body{background:transparent!important;margin:0!important;padding:2px 0!important}';
+          if (mainSt && st.textContent !== mainSt.textContent + extra) st.textContent = mainSt.textContent + extra;
+        } catch (e) {}
+      }
+      inject();
+      if (!fr.__dcappVoiceHook) { fr.__dcappVoiceHook = true; fr.addEventListener('load', inject); }
     });
   }
   function suppressGallInfoPop(ms) {
@@ -3481,56 +3580,103 @@ enum ContentScript {
     if (ok && ok.textContent !== t) ok.textContent = t;
   }
 
-  /// 추천·비추천이 '다음에 다시 시도'로 실패하면 알림창 없이 0.2초 뒤 새로고침하고, 로딩 뒤 0.2초 뒤 같은 버튼을 다시 누름 (최대 20회).
-  /// 멈추는 경우: 숫자가 바뀌어 성공 · 보안문자 상자가 필요 · 이미 추천 등 다른 안내 · 다른 글로 이동 · 20회 도달
+  /// 추천·비추천이 '다시 시도' 안내로 실패하면(디시가 429면 "잠시 후 다시 시도해 주세요.", 그 밖의 오류는 "다시 시도해 주세요.",
+  /// 서버가 주는 "잠시 뒤/다음에 다시 시도…" 등) 알림창 없이 자동으로 다시 누름. 점점 길어지는 간격(백오프)으로 최대 RECOM_MAX회.
+  ///  - 429류("잠시 후/뒤"): 페이지는 그대로 두고 간격을 두었다가 같은 버튼을 다시 누름 (새로고침은 요청만 더 늘려 제한을 키움)
+  ///  - 그 밖: 간격 뒤 새로고침해서 토큰·쿠키를 새로 받은 뒤 다시 누름
+  /// 멈추는 경우: 숫자가 바뀌어 성공 · 보안문자 상자가 필요 · 이미 추천 등 다른 안내 · 다른 글로 이동 · 최대 횟수. 진행 중에는 화면 아래에 상태를 띄움
   /// 상태는 세션 저장소에 두어 새로고침을 넘김. 알림은 페이지 안에서 가로채므로 앱 쪽 알림 처리는 바뀌지 않음
-  var RECOM_KEY = 'dcapp-recom-retry', RECOM_MAX = 20, RECOM_TTL = 30000;
-  var recomKindNow = null, recomRetryScheduled = false;
+  var RECOM_KEY = 'dcapp-recom-retry', RECOM_MAX = 12, RECOM_TTL = 30000;
+  var recomKindNow = null, recomKindTimer = null, recomRetryScheduled = false, recomTimer = null;
+  function markRecomAttempt(kind) {
+    recomKindNow = kind;
+    clearTimeout(recomKindTimer);
+    // 디시 요청은 동기라 알림은 누른 직후에 오지만, 느린 망에서도 놓치지 않게 넉넉히
+    recomKindTimer = setTimeout(function () { recomKindNow = null; }, 20000);
+  }
   var origAlert = window.alert;
   window.alert = function (msg) {
     var m = typeof msg === 'string' ? msg : '';
-    if (recomKindNow && m.indexOf('다음에 다시 시도') > -1) { scheduleRecomRetry(recomKindNow); return; }
+    if (recomKindNow && /다시\s*시도/.test(m) && !/로그인|코드|비밀번호|등록/.test(m)) {
+      var k = recomKindNow;
+      recomKindNow = null;
+      clearTimeout(recomKindTimer);
+      scheduleRecomRetry(k, /잠시\s*(후|뒤)/.test(m) || /429|Too Many/i.test(m));
+      return;
+    }
     if (typeof autoMoreState !== 'undefined' && autoMoreState.calling) autoMoreState.stopped = true;
     return origAlert.apply(window, arguments);
   };
   function recomState() {
     try { return JSON.parse(sessionStorage.getItem(RECOM_KEY) || 'null'); } catch (e) { return null; }
   }
-  function recomClear() { try { sessionStorage.removeItem(RECOM_KEY); } catch (e) {} }
-  function scheduleRecomRetry(kind) {
+  function recomClear() {
+    try { sessionStorage.removeItem(RECOM_KEY); } catch (e) {}
+    clearTimeout(recomTimer);
+    var st = document.getElementById('dcapp-recom-st');
+    if (st && st.parentNode) st.parentNode.removeChild(st);
+  }
+  /// 재시도 상태 알림 (화면 아래 가운데, 터치는 통과). text가 없으면 지움
+  function recomStatus(text) {
+    var st = document.getElementById('dcapp-recom-st');
+    if (!text) { if (st && st.parentNode) st.parentNode.removeChild(st); return; }
+    if (!st) {
+      st = document.createElement('div');
+      st.id = 'dcapp-recom-st';
+      st.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:2147483000;max-width:80vw;padding:8px 16px;border-radius:999px;background:rgba(40,44,70,.92);color:#fff;font-size:13px;font-weight:600;line-height:1.3;white-space:nowrap;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.25)';
+      (document.body || document.documentElement).appendChild(st);
+    }
+    if (st.textContent !== text) st.textContent = text;
+  }
+  /// n번째 재시도까지 기다릴 시간(ms): 0.6초에서 시작해 1.6배씩 늘다 8초에서 멈추고, 요청이 몰리지 않게 0~0.4초를 더함
+  function recomDelay(n) { return Math.min(8000, Math.round(600 * Math.pow(1.6, Math.max(0, n - 1)))) + Math.round(Math.random() * 400); }
+  function scheduleRecomRetry(kind, soft) {
     recomRetryScheduled = true;
     var st = recomState();
     var n = st && st.url === location.href ? (st.n || 0) : 0;
     if (n >= RECOM_MAX) {
       recomClear();
       recomRetryScheduled = false;
-      origAlert.call(window, '추천이 계속 실패해 자동 재시도를 멈췄어요 (' + RECOM_MAX + '회). 잠시 뒤 다시 눌러 주세요.');
+      origAlert.call(window, '요청이 몰려 추천이 계속 실패해 자동 재시도를 멈췄어요 (' + RECOM_MAX + '회). 잠시 뒤 다시 눌러 주세요.');
       return;
     }
-    try { sessionStorage.setItem(RECOM_KEY, JSON.stringify({ kind: kind, n: n + 1, url: location.href, t: Date.now() })); } catch (e) {}
-    setTimeout(function () { location.reload(); }, 200);
+    n += 1;
+    try { sessionStorage.setItem(RECOM_KEY, JSON.stringify({ kind: kind, n: n, url: location.href, t: Date.now() })); } catch (e) {}
+    var wait = recomDelay(n);
+    recomStatus((kind === 'down' ? '비추천' : '추천') + ' 다시 시도 중… (' + n + '/' + RECOM_MAX + ')');
+    clearTimeout(recomTimer);
+    recomTimer = setTimeout(function () {
+      if (soft) recomPress(kind); else location.reload();
+    }, wait);
+  }
+  /// 같은 버튼을 다시 누름. 누른 뒤 알림이 안 와서 다시 예약되지 않으면 성공으로 보고 상태를 지움
+  function recomPress(kind) {
+    var down = kind === 'down';
+    var btn = document.getElementById(down ? 'nonrecommend_join' : 'recommend_join');
+    if (!btn || document.getElementById('recom_join_box') || document.getElementById('captcha_codeF') || document.getElementById('captcha_codeR')) { recomClear(); return; }
+    recomRetryScheduled = false;
+    markRecomAttempt(kind);
+    btn.click();
+    setTimeout(function () { if (!recomRetryScheduled) recomClear(); }, 1500);
   }
   function runRecomRetry() {
     var st = recomState();
     if (!st) return;
     if (st.url !== location.href || Date.now() - (st.t || 0) > RECOM_TTL) { recomClear(); return; }
-    var down = st.kind === 'down';
-    var btn = document.getElementById(down ? 'nonrecommend_join' : 'recommend_join');
-    var cnt = document.getElementById(down ? 'nonrecomm_btn' : 'recomm_btn');
-    if (!btn || document.getElementById('recom_join_box') || document.getElementById('captcha_codeF') || document.getElementById('captcha_codeR')) { recomClear(); return; }
-    recomRetryScheduled = false;
-    recomKindNow = down ? 'down' : 'up';
-    btn.click();
-    recomKindNow = null;
-    setTimeout(function () { if (!recomRetryScheduled) recomClear(); }, 400);
+    recomStatus((st.kind === 'down' ? '비추천' : '추천') + ' 다시 시도 중… (' + (st.n || 1) + '/' + RECOM_MAX + ')');
+    recomPress(st.kind === 'down' ? 'down' : 'up');
   }
   if (document.readyState === 'complete') setTimeout(runRecomRetry, 200);
   else window.addEventListener('load', function () { setTimeout(runRecomRetry, 200); });
 
+  var lastVotePress = 0;
   function voteAction(key) {
     var map = { up: '#recommend_join', down: '#nonrecommend_join', best: '.reco-icon-lst .sp-bestchucon', pum: '.reco-icon-lst .sp-crosspost', report: '.reco-icon-lst .sp-report' };
     var area = document.querySelector('.reco-area');
     if (key === 'up' || key === 'down') {
+      // 자동 재시도 대기 중이거나 방금 눌렀으면 무시 (연타·중복 요청이 디시의 요청 제한(429)을 부름)
+      if (recomRetryScheduled || Date.now() - lastVotePress < 900) return 'busy';
+      lastVotePress = Date.now();
       voteLast = key;
       setVoteOkText();
       var input = document.getElementById('captcha_codeF') || document.getElementById('captcha_codeR');
@@ -3543,7 +3689,7 @@ enum ContentScript {
       if (input && area) area.classList.add('dcapp-codeopen');     // 제출하는 동안 상자를 보여 줌 (성공하면 접힘)
     }
     var el = map[key] ? document.querySelector(map[key]) : null;
-    if (el) { if (key === 'up' || key === 'down') recomKindNow = key; el.click(); recomKindNow = null; }
+    if (el) { if (key === 'up' || key === 'down') markRecomAttempt(key); el.click(); }
     if (key === 'up' || key === 'down') syncVoteCode();
     return el ? 'clicked' : 'none';
   }
@@ -3913,7 +4059,7 @@ enum ContentScript {
     // 테마 색을 쓰는 페이지는 첫 적용 때 색을 바로 입히고 나서 보여 줌 (그 전에 디시 파란색이 잠깐 비치던 것 방지). 이후 바뀜은 뒤에서 처리
     if (cfg.tint && !tintFirstDone) { tintFirstDone = true; try { tintPage(); } catch (e) {} }
     try { spoilerGuard(); } catch (e) {}
-    try { buildArticleHead(); buildVote(); styleVoteIframes(); hideGallogListBtn(); } catch (e) {}
+    try { buildArticleHead(); buildVote(); styleVoteIframes(); styleVoiceIframes(); hideGallogListBtn(); } catch (e) {}
     try { homeRankTwoUp(); } catch (e) {}
     try { homeRankRemeasure(); } catch (e) {}
     try { fitCommentBox(document.getElementById('comment_memo')); } catch (e) {}
@@ -4465,8 +4611,16 @@ enum ContentScript {
     }
     return 'restored';
   }
+  function clearDCTmpSave() {
+    try {
+      localStorage.removeItem('m_dc_tmpsave');
+      localStorage.removeItem('m_dc_tmpsave_pending');
+      sessionStorage.removeItem('m_dc_tmpsave_posted');
+    } catch (e) {}
+  }
   var autosaveTimer = null, lastDraftSig = '';
   function startAutosave() {
+    clearDCTmpSave();
     if (autosaveTimer) return true;
     lastDraftSig = '';
     var d0 = getDraft();
@@ -4873,10 +5027,16 @@ enum ContentScript {
     hideAllCheck();                                       // 체크로 드러난 칸도 다시 숨김
     if (wasOn) post('cmtretry', { state: 'stop' });     // 앱의 '댓글을 다는 중' 말풍선을 내리게
   }
-  // 다음 누르기 예약 (한 줄로만 — 디시가 연달아 보낸 429가 와도 겹치지 않게)
+  // 다음 누르기 예약 (한 줄로만 — 429 연타를 막고 제한이 빨리 풀리도록 점진적 대기 + 지터 적용)
+  var MAX_CMT_RETRY = 8;
   function scheduleCmtRetry() {
     if (!cmtRetry.on || cmtRetry.timer || cmtRetry.waitingList) return;
-    cmtRetry.timer = setTimeout(function () { cmtRetry.timer = null; retryCommentOnce(); }, 100);
+    if (cmtRetry.tries >= MAX_CMT_RETRY) {
+      stopCmtRetry();
+      return;
+    }
+    var wait = Math.min(15000, 3000 + Math.min(cmtRetry.tries, 5) * 2500) + Math.floor(Math.random() * 700);
+    cmtRetry.timer = setTimeout(function () { cmtRetry.timer = null; retryCommentOnce(); }, wait);
   }
   // 댓글이 등록됐는데 목록에 안 나타나는 경우(가끔 디시가 새로 불러온 목록에 빠져 있음) → 앱이 글을 다시 불러오게
   // 디시가 코드(캡차)를 요구하면 → 앱 댓글 입력창에 코드 칸과 그림을 띄움 (로그인했어도 링크가 든 댓글 등은 코드를 요구함)
@@ -4945,6 +5105,11 @@ enum ContentScript {
     var d = ev.detail || {};
     hideAllCheck();      // 등록 요청에 응답이 왔으니 체크로 드러났던 답글 칸은 다시 숨김 (확인 토큰은 한 번만 쓰임)
     if (d.status === 429) {
+      // 앱 백그라운드 전송(BackgroundCommentRunner)이 이미 429 백오프 재시도를 모두 소진한 경우 JS 중첩 재시도 금지
+      if (d.exhausted429) {
+        stopCmtRetry();
+        return;
+      }
       if (!cmtRetry.on) {
         var memo = '';
         try { memo = new URLSearchParams(d.body || '').get('comment_memo') || ''; } catch (e) {}
@@ -5008,24 +5173,7 @@ enum ContentScript {
     var resumed = cmtRetry.askedCheck;      // Cloudflare 체크를 기다리다 끝난 것 → 앱 말풍선을 다시 켬
     cmtRetry.askedCheck = false; cmtRetry.checkAt = 0; cmtRetry.revealAt = 0;
     if (resumed) post('cmtretry', { state: 'start' });
-    // 다시 누르기 전에 댓글 목록을 먼저 새로 받고, 그 목록이 화면에 반영된 뒤 등록 (답글 양식은 목록 안에 있어 새로 받으면 사라지므로 그대로 누름)
-    if (!cmtRetry.refreshed && !f.closest('.all-comment-lst, [id^="comment_addDiv"]')) {
-      cmtRetry.refreshed = true;
-      var how = 'none';
-      try { how = refreshComments(); } catch (e) {}
-      clearTimeout(cmtRetry.watchdog);
-      if (how === 'none') {      // 다시 받을 방법이 없으면 짧게 쉬고 바로 다음 누르기
-        cmtRetry.timer = setTimeout(function () { cmtRetry.timer = null; retryCommentOnce(); }, 800);
-        return;
-      }
-      // 목록이 다시 받아져 화면에 반영되면(또는 최대 3.5초 뒤) 다음 누르기 — 고정 0.8초보다 느린 연결에서도 안전
-      cmtRetry.waitingList = true;
-      waitCmtList(3500).then(function () {
-        cmtRetry.waitingList = false;
-        if (cmtRetry.on && !cmtRetry.timer) retryCommentOnce();
-      });
-      return;
-    }
+    // 429 재시도 중에는 추가 GET(/ajax/response-comment)을 보내면 동일 IP 요청 제한이 연장되므로 목록 새로고침을 하지 않음
     cmtRetry.refreshed = false;
     // 보안 확인이 아직 돌고 있으면(토큰 없음) 끝날 때까지 기다렸다가 누름 — 빈 토큰으로 보내면 디시가 '진행 중' 거절하고 위젯을 처음부터 다시 돌림
     if (tsIsPendingNoToken()) {
@@ -5154,7 +5302,7 @@ enum ContentScript {
       // 페이지가 직접 보낸 것과 같은 알림: 429 자동 재등록·코드 칸·입력창 닫기·작성 기록·광고 차단 다시 켜기
       var body = job.body.split(CMT_KEY).join(p.key || '');
       window.dispatchEvent(new CustomEvent('dcapp-netlog', { detail: { url: '/ajax/comment-write (앱이 보냄)', status: p.status, body: p.text || '' } }));
-      window.dispatchEvent(new CustomEvent('dcapp-cmtwrite', { detail: { status: p.status, body: body, text: p.text || '' } }));
+      window.dispatchEvent(new CustomEvent('dcapp-cmtwrite', { detail: { status: p.status, body: body, text: p.text || '', exhausted429: !!p.exhausted429 } }));
       post('cmtdone', { status: p.status });
     }
     return true;
@@ -5224,6 +5372,41 @@ enum ContentScript {
   }
   window.addEventListener('resize', function () { try { markCommentFieldsReadonly(); } catch (e) {} });
   window.addEventListener('orientationchange', function () { setTimeout(function () { try { markCommentFieldsReadonly(); } catch (e) {} }, 300); });
+  /// 댓글 등록·재시도 상태를 아래 댓글 입력 바(입력칸) 안에 보여 줌. text가 비면 끔. 입력칸을 찾아 보였으면 true (앱이 못 찾으면 위쪽 안내로 대신함)
+  var cmtBusyTimer = 0;
+  function setCmtBusy(text) {
+    var ta = document.getElementById('comment_memo');
+    var form = ta && (ta.form || ta.closest('form') || ta.parentElement);
+    document.querySelectorAll('.dcapp-cmt-busy').forEach(function (x) {
+      if (x === form && text) return;
+      x.classList.remove('dcapp-cmt-busy');
+      x.removeAttribute('data-dcapp-busy');
+    });
+    if (!text || !form || !ta.offsetParent) {
+      if (cmtBusyTimer) { clearInterval(cmtBusyTimer); cmtBusyTimer = 0; }
+      return false;
+    }
+    function place() {
+      var f = document.querySelector('.dcapp-cmt-busy');
+      var t = document.getElementById('comment_memo');
+      if (!f || !t) return;
+      var fr = f.getBoundingClientRect(), tr = t.getBoundingClientRect(), cs = getComputedStyle(t);
+      var bg = cs.backgroundColor;
+      if (!bg || bg === 'transparent' || /rgba\(.*,\s*0\)$/.test(bg)) bg = document.documentElement.classList.contains('darkmode') ? '#2c2c2e' : '#fff';
+      var s = f.style;
+      s.setProperty('--dcapp-bl', (tr.left - fr.left - f.clientLeft) + 'px');
+      s.setProperty('--dcapp-bt', (tr.top - fr.top - f.clientTop) + 'px');
+      s.setProperty('--dcapp-bw', tr.width + 'px');
+      s.setProperty('--dcapp-bh', tr.height + 'px');
+      s.setProperty('--dcapp-br', cs.borderRadius || '999px');
+      s.setProperty('--dcapp-bg', bg);
+    }
+    form.classList.add('dcapp-cmt-busy');
+    form.setAttribute('data-dcapp-busy', text);
+    place();
+    if (!cmtBusyTimer) cmtBusyTimer = setInterval(place, 400);   // 키보드·회전으로 입력칸이 움직여도 따라감
+    return true;
+  }
   function markCommentFieldsReadonly() {
     var on = nativeCmtOn();
     var root = document.documentElement;
@@ -6667,12 +6850,16 @@ enum ContentScript {
         input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       } catch (e) { return 'imgerror:' + e.message; }
-      // 디시가 다 올리고 본문에 넣을 때까지 기다림 (최대 60초)
-      var okImgs = false;
+      // 디시가 다 올리고 본문에 넣을 때까지 기다림 (최대 60초 — 차단 팝업이나 페이지 이탈이 생기면 즉시 중단)
+      var okImgs = false, imgBlockMsg = '';
       for (var w = 0; w < 240; w++) {
         await sleep(250);
+        if (!isWritePage()) return 'notwrite';
+        var popMsg = submitPopupText();
+        if (popMsg) { imgBlockMsg = popMsg; break; }
         if (box && box.querySelectorAll('img').length >= before + imgs.length) { okImgs = true; break; }
       }
+      if (imgBlockMsg) return 'blocked:' + imgBlockMsg;
       if (!okImgs) return 'imgtimeout';
       // 디시의 업로드 로딩 표시가 사라지고 사진 수가 더 변하지 않을 때까지 잠깐 더 기다림 (올라가는 도중에 본문을 덮어쓰지 않게)
       var lastCnt = -1, stable = 0;
@@ -6750,12 +6937,34 @@ enum ContentScript {
       return 'needcheck';
     }
     if (typeof window.write_submit === 'function') window.write_submit(); else submitWrite();
+    clearDCTmpSave();
     return 'submitted';
+  }
+
+  function submitPopupText() {
+    var sels = ['.layer-center-popup', '.pop-wrap', '#alert_pop', '.alert_box', '.block-pop', '#block_pop'];
+    for (var i = 0; i < sels.length; i++) {
+      var els = document.querySelectorAll(sels[i]);
+      for (var j = 0; j < els.length; j++) {
+        var el = els[j];
+        if (!el || (el.closest && el.closest('#dcapp-style'))) continue;
+        var cs = getComputedStyle(el);
+        var r = el.getBoundingClientRect();
+        if (cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 40 && r.height > 20) {
+          var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!t) continue;
+          // 디시 자체 임시저장 이어쓰기 팝업은 차단 안내가 아니므로 제외
+          if (t.indexOf('작성 중이던 글이 있습니다') >= 0 || t.indexOf('이어서 작성하시겠습니까') >= 0) continue;
+          return t.slice(0, 240);
+        }
+      }
+    }
+    return '';
   }
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v398-voice-icon','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v408-recom-backoff','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());
@@ -7120,6 +7329,7 @@ enum ContentScript {
     headTabs: headTabs,
     openNotice: openNotice,
     focusTitle: focusTitle,
+    submitPopupText: submitPopupText,
     submitWrite: submitWrite,
     writeInfo: writeInfo,
     refreshCaptcha: refreshCaptcha,
@@ -7140,6 +7350,7 @@ enum ContentScript {
     scrollToComments: scrollToComments,
     prepareCapture: prepareCapture,
     diagnose: diagnose,
+    setCmtBusy: setCmtBusy,
     _identity: function (el) { return identity({ el: el, kind: el.getAttribute('data-dcapp-unit') }); }
   };
   try { apply(); } catch (e) {}
@@ -7151,6 +7362,12 @@ enum ContentScript {
     /// 본문 스타일 적용(apply)이 끝나면 풀고, 그래도 안 풀리면 시간이 지나 풀어서 원본 화면이 보이게 함 (화면이 멈추지 않게)
     static let preload = #"""
 (function () {
+  // 디시 자체 임시저장(tmpsave.js)이 이어쓰기 팝업을 띄우지 않도록 항상 비워 둠
+  try {
+    localStorage.removeItem('m_dc_tmpsave');
+    localStorage.removeItem('m_dc_tmpsave_pending');
+    sessionStorage.removeItem('m_dc_tmpsave_posted');
+  } catch (e) {}
   var de = document.documentElement;
   if (!de) return;
   var st = document.createElement('style');

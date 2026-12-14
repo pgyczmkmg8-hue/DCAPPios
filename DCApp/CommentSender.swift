@@ -28,6 +28,8 @@ nonisolated struct CommentSendResult: Sendable {
     var blockKey = ""
     var cookies: [HTTPCookie] = []     // 웹뷰 쿠키 저장소에 넣을 쿠키 (응답이 준 것 + cmtw_chk)
     var rejected = false               // 요청 자체를 거절당한 것으로 보임 (403 등, 답이 JSON이 아님)
+    var retryAfter = 0                 // 서버가 내려준 Retry-After(초)
+    var exhausted429 = false           // 백그라운드 429 재시도를 모두 소진함 (JS 중첩 재시도 방지)
 
     private var json: [String: Any]? {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
@@ -99,17 +101,25 @@ nonisolated enum CommentSender {
     /// 429(요청 제한)가 오면 다른 글로 이동해도 끊기지 않도록 Swift 백그라운드에서 직접 재시도
     static func send(_ job: CommentSendJob, cookies: [HTTPCookie], base: URL = origin) async -> CommentSendResult {
         var jar = cookies
-        let max429Retries = 15
-        for attempt in 0...max429Retries {
+        let backoffs: [Int] = [1, 1, 2, 2, 3]
+        var lastResult = CommentSendResult()
+        for attempt in 0...backoffs.count {
             let result = await sendOnce(job, jar: &jar, base: base)
-            if result.status == 429 && attempt < max429Retries {
-                try? await Task.sleep(for: .milliseconds(1200))
+            lastResult = result
+            if result.status == 429 && attempt < backoffs.count {
+                let waitMs = backoffs[attempt] * 1000 + Int.random(in: 100...200)
+                try? await Task.sleep(for: .milliseconds(waitMs))
                 if Task.isCancelled { return result }
                 continue
             }
+            if result.status == 429 {
+                var exhausted = result
+                exhausted.exhausted429 = true
+                return exhausted
+            }
             return result
         }
-        return CommentSendResult()
+        return lastResult
     }
 
     private static func sendOnce(_ job: CommentSendJob, jar: inout [HTTPCookie], base: URL) async -> CommentSendResult {
@@ -247,11 +257,39 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
 
     private var webView: WKWebView?
     private var currentStoreID: ObjectIdentifier?
+    private var originPrepared = false
     private var loadContinuation: CheckedContinuation<Void, Never>?
+    private var isSending = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    private func acquireLock() async {
+        if !isSending {
+            isSending = true
+            return
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            waiters.append(cont)
+        }
+    }
+
+    private func releaseLock() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            isSending = false
+        }
+    }
 
     func send(_ job: CommentSendJob, dataStore: WKWebsiteDataStore, onStatus: ((String) -> Void)? = nil) async -> CommentSendResult {
+        await acquireLock()
+        defer { releaseLock() }
+
         let wv = ensureWebView(dataStore: dataStore, userAgent: job.userAgent)
-        await prepareOrigin(wv, pageURL: job.pageURL)
+        if !originPrepared || wv.url?.host != job.pageURL.host {
+            await prepareOrigin(wv, pageURL: job.pageURL)
+            originPrepared = true
+        }
 
         let allowed = Set(["x-csrf-token", "accept", "content-type"])
         var filteredHeaders: [String: String] = [:]
@@ -259,7 +297,20 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             filteredHeaders[k] = v
         }
 
+        var targetPath = job.pageURL.path.isEmpty ? "/" : job.pageURL.path
+        if let q = job.pageURL.query, !q.isEmpty { targetPath += "?\(q)" }
+
         let js = """
+        if (targetPath && location.pathname + location.search !== targetPath) {
+          try { history.replaceState(null, '', targetPath); } catch (e) {}
+        }
+        const parseRetryAfter = (resp) => {
+          try {
+            const raw = resp && resp.headers ? (resp.headers.get('retry-after') || '') : '';
+            const n = parseInt(raw, 10);
+            return Number.isFinite(n) && n > 0 ? Math.min(n, 8) : 0;
+          } catch (e) { return 0; }
+        };
         const baseHeaders = Object.assign({
           'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
           'Accept': '*/*',
@@ -275,19 +326,19 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
           });
           t1 = await r1.text();
         } catch (e) {
-          return { status: 0, text: '', contentType: '', key: '', rejected: false };
+          return { status: 0, text: '', contentType: '', key: '', rejected: false, retryAfter: 0 };
         }
         if (r1.status === 429) {
-          return { status: 429, text: t1, contentType: r1.headers.get('content-type') || '', key: '', rejected: false };
+          return { status: 429, text: t1, contentType: r1.headers.get('content-type') || '', key: '', rejected: false, retryAfter: parseRetryAfter(r1) };
         }
         if (r1.status !== 200) {
-          return { status: r1.status, text: t1, contentType: r1.headers.get('content-type') || '', key: '', rejected: true };
+          return { status: r1.status, text: t1, contentType: r1.headers.get('content-type') || '', key: '', rejected: true, retryAfter: 0 };
         }
         let j1 = null;
         try { j1 = JSON.parse(t1); } catch (e) {}
         const key = j1 && j1.Block_key ? String(j1.Block_key) : '';
         if (!key) {
-          return { status: 200, text: '{"result":false,"cause":"댓글 등록 준비에 실패했어요. 다시 등록을 눌러 주세요."}', contentType: 'application/json', key: '', rejected: true };
+          return { status: 200, text: '{"result":false,"cause":"댓글 등록 준비에 실패했어요. 다시 등록을 눌러 주세요."}', contentType: 'application/json', key: '', rejected: true, retryAfter: 0 };
         }
         if (setsChk) {
           try { document.cookie = 'cmtw_chk=' + escape(key) + '; path=/; domain=.dcinside.com; max-age=180'; } catch (e) {}
@@ -303,10 +354,10 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
           });
           t2 = await r2.text();
         } catch (e) {
-          return { status: 0, text: '', contentType: '', key: key, rejected: false };
+          return { status: 0, text: '', contentType: '', key: key, rejected: false, retryAfter: 0 };
         }
         if (r2.status === 429) {
-          return { status: 429, text: t2, contentType: r2.headers.get('content-type') || '', key: key, rejected: false };
+          return { status: 429, text: t2, contentType: r2.headers.get('content-type') || '', key: key, rejected: false, retryAfter: parseRetryAfter(r2) };
         }
         let isJson = false;
         try { JSON.parse(t2); isJson = true; } catch (e) {}
@@ -315,18 +366,20 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
           text: t2,
           contentType: r2.headers.get('content-type') || '',
           key: key,
-          rejected: (r2.status === 403 || r2.status === 401 || r2.status === 419 || (r2.status === 200 && !isJson))
+          rejected: (r2.status === 403 || r2.status === 401 || r2.status === 419 || (r2.status === 200 && !isJson)),
+          retryAfter: 0
         };
         """
 
+        // 429(요청 제한) 시 짧은 간격(1→1→2→2→3→3초 + 지터 100~200ms)으로 빠르게 재시도 (매 시도 새 Block_key 발급)
+        let backoffs: [Int] = [1, 1, 2, 2, 3, 3]
         let args: [String: Any] = [
             "hdrs": filteredHeaders,
             "bodyStr": job.body,
             "placeholder": CommentSender.placeholder,
-            "setsChk": job.setsCheckCookie
+            "setsChk": job.setsCheckCookie,
+            "targetPath": targetPath
         ]
-        // 429(요청 제한) 시 완만한 백오프로 재시도 (3초 → 5초 → 8초 → 10초 → 12초 → 15초...)
-        let backoffs: [Int] = [3, 5, 8, 10, 12, 15, 15, 15, 15, 15]
         for attempt in 0...backoffs.count {
             guard let dict = (try? await wv.callAsyncJavaScript(js, arguments: args, contentWorld: .page)) as? [String: Any] else {
                 return CommentSendResult()
@@ -337,11 +390,17 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             res.contentType = dict["contentType"] as? String ?? "application/json"
             res.blockKey = dict["key"] as? String ?? ""
             res.rejected = dict["rejected"] as? Bool ?? false
-            if res.status == 429 && attempt < backoffs.count {
-                onStatus?("잠시 후 다시 시도 중…")
-                try? await Task.sleep(for: .seconds(backoffs[attempt]))
-                if Task.isCancelled { return res }
-                continue
+            res.retryAfter = (dict["retryAfter"] as? NSNumber)?.intValue ?? 0
+            if res.status == 429 {
+                if attempt < backoffs.count {
+                    let waitSec = backoffs[attempt]
+                    let jitterMs = Int.random(in: 100...200)
+                    onStatus?("잠시 후 다시 시도 중… (\(attempt + 1)/\(backoffs.count))")
+                    try? await Task.sleep(for: .milliseconds(waitSec * 1000 + jitterMs))
+                    if Task.isCancelled { return res }
+                    continue
+                }
+                res.exhausted429 = true
             }
             return res
         }
@@ -361,6 +420,7 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
         wv.navigationDelegate = self
         self.webView = wv
         self.currentStoreID = sid
+        self.originPrepared = false
         return wv
     }
 

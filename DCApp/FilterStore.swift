@@ -593,7 +593,7 @@ final class FilterStore: ObservableObject {
             "selectors": s.hiddenElements.map(\.selector),
             "hideBest": s.hideBestNotice,
             "dockComment": Profile.defaults.object(forKey: "dockComment") as? Bool ?? true,
-            "fontSizes": ["title": Profile.defaults.integer(forKey: "textSizeTitle"), "body": Profile.defaults.integer(forKey: "textSizeBody"), "list": Profile.defaults.integer(forKey: "textSizeList")],   // 글자 크기 (0 = 기본)
+            "fontSizes": ["title": Profile.defaults.integer(forKey: "textSizeTitle"), "body": Profile.defaults.integer(forKey: "textSizeBody"), "comment": Profile.defaults.integer(forKey: "textSizeComment"), "list": Profile.defaults.integer(forKey: "textSizeList")],   // 글자 크기 (0 = 기본)
             "hideHeader": Profile.defaults.object(forKey: "hideSiteHeader") as? Bool ?? true,
             "homeRank": Profile.defaults.object(forKey: "homeRankOnly") as? Bool ?? true,
             "hideDory": Profile.defaults.object(forKey: "hideDory") as? Bool ?? true,

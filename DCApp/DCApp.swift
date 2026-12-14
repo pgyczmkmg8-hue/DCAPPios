@@ -134,6 +134,20 @@ final class AppRouter: ObservableObject {
                 }
             }
             .store(in: &syncBag)
+        // 분할 화면에서 오른쪽 글이 알림·내부 링크 등으로 다른 갤러리 글로 이동하면 왼쪽 목록도 해당 갤러리로 통일
+        detailBrowser.$url
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] detail in
+                guard let self, self.splitActive,
+                      let du = detail, PostKey.from(du) != nil,
+                      let dg = Gallery.parse(du) else { return }
+                let curMain = self.mainBrowser.url.flatMap(Gallery.parse)
+                if curMain?.id == dg.id || curMain?.id == "dcbest" { return }
+                self.suppressDetailClearUntil = Date().addingTimeInterval(2.0)
+                self.mainBrowser.load(Gallery(galleryID: dg.id, name: dg.id, kind: dg.kind).url)
+            }
+            .store(in: &syncBag)
         // 홈이 분할 왼쪽에 있고 오른쪽 글 화면이 비어 있으면 홈을 전체 폭으로 (오른쪽 빈 칸 숨김). 글을 열면 다시 분할
         Publishers.CombineLatest3(mainBrowser.$url, detailBrowser.$url, detailBrowser.$loadFailure)
             .receive(on: DispatchQueue.main)
@@ -152,7 +166,8 @@ final class AppRouter: ObservableObject {
             .sink { [weak self] url in
                 guard let self else { return }
                 let wasGallog = self.isGallogFullScreen
-                let nowGallog = url?.path.contains("/gallog") == true
+                // 갤로그(/gallog/)와 통합검색(/search/)은 분할 화면에서도 전체 화면으로 표시
+                let nowGallog = url?.path.contains("/gallog") == true || url?.path.hasPrefix("/search") == true
                 self.isGallogFullScreen = nowGallog
                 self.mainBrowser.isSplitListPane = self.splitActive && !nowGallog && !self.homeFullWidth
                 if wasGallog != nowGallog {
@@ -207,14 +222,17 @@ final class AppRouter: ObservableObject {
         target.load(url)
     }
 
-    /// 분할 화면인데 왼쪽에 글이 떠 있으면 → 글은 오른쪽으로, 왼쪽은 그 글의 갤러리 목록으로 (뒤로 가기가 홈이면 홈 대신 목록)
+    /// 분할 화면인데 왼쪽에 글이 떠 있으면 → 글은 오른쪽으로, 왼쪽은 그 글의 갤러리 목록으로 (뒤로 가기가 다른 갤러리거나 홈이면 그 글의 목록으로 이동)
     func movePostToDetail(_ url: URL) {
+        let g = Gallery.parse(url)
+        suppressDetailClearUntil = Date().addingTimeInterval(2.0)
         detailBrowser.load(url)
         let backURL = mainBrowser.webView.backForwardList.backItem?.url
         let backIsHome = backURL == nil || WebViewModel.isDCHomeURL(backURL)
-        if mainBrowser.canGoBack, !backIsHome {
+        let backSameGallery = g == nil || backURL.flatMap(Gallery.parse)?.id == g?.id
+        if mainBrowser.canGoBack, !backIsHome, backSameGallery {
             mainBrowser.goBack()
-        } else if let g = Gallery.parse(url) {
+        } else if let g {
             mainBrowser.load(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
         }
     }

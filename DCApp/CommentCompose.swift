@@ -341,7 +341,9 @@ private extension View {
 private struct CommentDcconPanel: View {
     @ObservedObject var fonts = FontStore.shared
     let model: WebViewModel
+    @State private var rawTabs: [DcconTab] = []
     @State private var tabs: [DcconTab] = []
+    @State private var showOrder = false
     @State private var current = ""
     @State private var items: [DcconItem] = []
     @State private var loading = true
@@ -373,32 +375,62 @@ private struct CommentDcconPanel: View {
                 }
             }
             if !tabs.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(tabs) { t in
-                            Button { select(t) } label: {
-                                Group {
-                                    if t.idx == "0" { Image(systemName: "clock").font(.system(size: 18)) }
-                                    else { DcconThumb(url: t.thumb) }
+                HStack(spacing: 6) {
+                    Button { showOrder = true } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("디시콘 순서 설정")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(tabs) { t in
+                                Button { select(t) } label: {
+                                    Group {
+                                        if t.idx == "0" { Image(systemName: "clock").font(.system(size: 18)) }
+                                        else { DcconThumb(url: t.thumb) }
+                                    }
+                                    .frame(width: 32, height: 32)
+                                    .padding(4)
+                                    .background(current == t.idx ? DCTheme.accent.opacity(0.18) : .clear,
+                                                in: RoundedRectangle(cornerRadius: 8))
                                 }
-                                .frame(width: 32, height: 32)
-                                .padding(4)
-                                .background(current == t.idx ? DCTheme.accent.opacity(0.18) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 8))
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(t.idx == "0" ? "최근 사용" : t.name)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(t.idx == "0" ? "최근 사용" : t.name)
                         }
                     }
                 }
             }
         }
+        .sheet(isPresented: $showOrder) {
+            DcconOrderSheet(rawTabs: rawTabs)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.changed)) { _ in
+            tabs = DcconOrderStore.sorted(rawTabs)
+            if !tabs.contains(where: { $0.idx == current }), let first = tabs.first {
+                select(first)
+            }
+        }
         .task {
-            guard tabs.isEmpty else { return }
+            guard rawTabs.isEmpty else { return }
             if let r = await model.dcconTabs() {
-                tabs = r.tabs
-                current = r.current.isEmpty ? (r.tabs.first?.idx ?? "") : r.current
-                items = r.items
+                rawTabs = r.tabs
+                tabs = DcconOrderStore.sorted(r.tabs)
+                if let recent = tabs.first(where: { $0.idx == "0" }) {
+                    current = recent.idx
+                    if r.current == "0" {
+                        items = r.items
+                    } else {
+                        items = await model.dcconItems(recent)
+                    }
+                } else {
+                    current = r.current.isEmpty ? (tabs.first?.idx ?? "") : r.current
+                    items = r.items
+                }
             } else {
                 failed = true
             }

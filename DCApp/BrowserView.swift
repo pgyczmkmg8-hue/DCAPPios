@@ -892,8 +892,9 @@ struct BrowserView: View {
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
-        // 높이는 듀오 전체 화면의 띠와 같은 44pt로 고정. 예전엔 오른쪽 글 화면의 시스템 상단바 높이(상태바 포함)를 따라가서 두꺼웠음
-        .frame(width: splitListWidth ?? 0, height: Self.duoTopBarHeight)
+        // 듀오 분할 화면은 44pt 고정, 아이패드 분할 화면은 오른쪽 시스템 상단바 높이(상태바 포함)에 맞춰 좌우 두께·제목 높이를 통일
+        .padding(.top, Self.isDuoLayout ? 0 : Self.windowTopInset)
+        .frame(width: splitListWidth ?? 0, height: Self.isDuoLayout ? Self.duoTopBarHeight : max(router.splitTopHeight, Self.duoTopBarHeight))
         .background(DCTheme.navy)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1535,7 +1536,8 @@ struct BrowserView: View {
                 .background(.thinMaterial, in: Capsule())
                 .padding(.top, 8)
             }
-            if let status = model.backgroundCommentStatus {
+            // 댓글 입력 바 안에 상태를 못 그린 화면(댓글칸이 없는 화면 등)에서만 위쪽 안내로 대신 보임
+            if let status = model.commentBusyText, !model.commentBusyInline {
                 HStack(spacing: 8) {
                     ProgressView()
                     Text(status)
@@ -3373,18 +3375,27 @@ enum ListBarMetrics {
 struct ToastBubble: View {
     @ObservedObject var fonts = FontStore.shared
     let text: String
+    /// 눌러서 이동하는 토스트면 오른쪽에 화살표를 보임
+    var tappable = false
 
     var body: some View {
         let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        VStack(spacing: 4) {
-            Text(lines.first ?? "")
-                .font(fonts.styleFont(.subheadline, weight: .semibold))
-                .multilineTextAlignment(.center)
-            if lines.count > 1 {
-                Text(lines.dropFirst().joined(separator: "\n"))
-                    .font(fonts.styleFont(.footnote))
-                    .foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            VStack(spacing: 4) {
+                Text(lines.first ?? "")
+                    .font(fonts.styleFont(.subheadline, weight: .semibold))
                     .multilineTextAlignment(.center)
+                if lines.count > 1 {
+                    Text(lines.dropFirst().joined(separator: "\n"))
+                        .font(fonts.styleFont(.footnote))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            if tappable {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DCTheme.accent)
             }
         }
         .padding(.horizontal, 18)
@@ -3403,11 +3414,10 @@ struct ToastOverlay: View {
     var body: some View {
         let composing = model.commentCompose != nil
         ZStack {
-            if model.isRetryingComment {
-                RetryingBubble()
-                    .transition(.move(edge: composing ? .top : .bottom).combined(with: .opacity))
-            } else if let text = model.toast {
-                ToastBubble(text: text)
+            if let text = model.toast {
+                ToastBubble(text: text, tappable: model.toastAction != nil)
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .onTapGesture { if model.toastAction != nil { model.tapToast() } }
                     .transition(.move(edge: composing ? .top : .bottom).combined(with: .opacity))
             }
         }
@@ -3415,25 +3425,7 @@ struct ToastOverlay: View {
         .padding(.bottom, composing ? 0 : 88)       // 평소엔 하단 바 위
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: composing ? .top : .bottom)
         .animation(.spring(duration: 0.3), value: model.toast)
-        .animation(.spring(duration: 0.3), value: model.isRetryingComment)
-        .allowsHitTesting(false)
-    }
-}
-
-/// 429로 막힌 댓글을 자동으로 다시 누르는 동안 떠 있는 말풍선: 톱니바퀴 + 문구 (댓글이 달리거나 멈출 때까지 계속)
-struct RetryingBubble: View {
-    @ObservedObject var fonts = FontStore.shared
-    var body: some View {
-        HStack(spacing: 10) {
-            ProgressView()
-            Text("댓글을 다는 중입니다")
-                .font(fonts.styleFont(.subheadline, weight: .semibold))
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
-        .padding(.horizontal, 24)
+        .allowsHitTesting(model.toastAction != nil)      // 탭 동작이 있는 토스트만 터치를 받음, 일반 토스트는 통과
     }
 }
 

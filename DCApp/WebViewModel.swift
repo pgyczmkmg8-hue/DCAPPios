@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import Combine
+import Network
 
 /// 글/댓글을 길게 눌렀을 때 페이지에서 넘어오는 정보
 struct BlockRequest: Identifiable {
@@ -154,7 +155,29 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 투표 보기 썸네일을 누른 사진 (디시 전체 화면 대신 적당한 크기의 앱 창으로)
     @Published var votePreview: VotePreviewItem?
     @Published var turnstileChallenge: CommentTurnstileChallenge?
-    @Published var backgroundCommentStatus: String? = nil
+    @Published var backgroundCommentStatus: String? = nil { didSet { if oldValue != backgroundCommentStatus { syncCommentBusy() } } }
+    /// 댓글 등록·재시도 상태가 아래 댓글 입력 바 안에 그려졌는지 (못 그렸으면 위쪽 안내로 대신 보임)
+    @Published var commentBusyInline = false
+    /// 입력 바에 보일 짧은 상태 글 (등록 중·재시도 중이 아니면 nil)
+    var commentBusyText: String? {
+        if isRetryingComment { return "요청 제한으로 재시도 중…" }
+        return backgroundCommentStatus
+    }
+    private var commentBusyTask: Task<Void, Never>?
+    /// 상태를 페이지의 댓글 입력 바에 넣거나(없으면 지움) 결과를 commentBusyInline에 기록
+    func syncCommentBusy() {
+        let text = commentBusyText
+        commentBusyTask?.cancel()
+        commentBusyTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let r = try? await self.webView.callAsyncJavaScript(
+                "return (window.__dcapp && window.__dcapp.setCmtBusy) ? window.__dcapp.setCmtBusy(t) : false",
+                arguments: ["t": text ?? ""], in: nil, contentWorld: .page)
+            guard !Task.isCancelled else { return }
+            let shown = text != nil && (r as? Bool) == true
+            if self.commentBusyInline != shown { self.commentBusyInline = shown }
+        }
+    }
     /// 댓글을 길게 눌러 띄우는 '댓글 내용만 보기' (선택·복사용)
     @Published var commentText: CommentTextItem?
     /// 댓글을 길게 눌렀을 때 뜨는 '텍스트 선택' 버튼 (누르면 commentText로 넘어가 내용 화면이 열림)
@@ -213,8 +236,10 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 저장된 계정으로 로그인하는 동안 디시 로그인 화면을 가리는 '로그인 중…' 가림막 (nil = 안 가림)
     @Published var loginCover: String?
     @Published var toast: String?
+    /// 지금 토스트를 눌렀을 때 할 일 (없으면 일반 토스트: 터치 통과)
+    @Published var toastAction: (() -> Void)?
     /// 429로 막힌 댓글을 자동으로 다시 누르는 중 ('댓글을 다는 중입니다' 말풍선)
-    @Published var isRetryingComment = false
+    @Published var isRetryingComment = false { didSet { if oldValue != isRetryingComment { syncCommentBusy() } } }
     /// 페이지가 Cloudflare 체크를 기다리는 중인지 (JS 'tscheck' 신호). 진단·재시도 중 새로고침 판단에 씀
     private(set) var tsCheckOn = false
     private(set) var tsCheckCount = 0
@@ -236,6 +261,9 @@ final class WebViewModel: NSObject, ObservableObject {
     private var manualLogin = false
     /// 새로고침 후 댓글 위치로 이동할지
     private var scrollToCommentsAfterLoad = false
+    /// 네트워크 경로 변경 감지 (글쓰기 화면 열린 상태에서 LTE/5G ↔ 와이파이 전환 시 뒤쪽 글쓰기 폼을 새 연결로 갱신)
+    private var pathMonitor: NWPathMonitor?
+    private var lastNetworkKind: String?
     /// 댓글 429로 마지막에 처리한 시각 (디시가 곧바로 한 번 더 보내 연달아 오는 429는 한 번만)
 
     init(url: URL) {
@@ -287,6 +315,7 @@ final class WebViewModel: NSObject, ObservableObject {
         swipe.delegate = self
         swipe.cancelsTouchesInView = false
         webView.addGestureRecognizer(swipe)
+        startNetworkMonitor()
 
         let refresh = UIRefreshControl()
         refresh.addTarget(self, action: #selector(refreshControlPulled), for: .valueChanged)
@@ -507,22 +536,34 @@ final class WebViewModel: NSObject, ObservableObject {
     // MARK: - 공유
 
     /// 공유 창 띄우기. 아이패드에서는 화면 오른쪽 위(⋮ 버튼 근처)를 가리키는 말풍선으로
+    /// 공유 진단 기록 (페이지 구조 진단용)
+    private var lastShareDiag: String = "없음"
+
     func share(_ url: URL) {
         Task {
             try? await Task.sleep(for: .milliseconds(300))   // ⋮ 메뉴가 다 닫힌 뒤에 띄움
+            // 팝오버/시트 닫힘 애니메이션이 아직 진행 중이면 끝날 때까지 최대 1초 대기
+            for _ in 0..<20 {
+                guard let top = activeTopController(), top.isBeingDismissed || top.isBeingPresented else { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
             presentShare(url)
         }
     }
 
     private func presentShare(_ url: URL) {
-        guard let vc = presenter() else { return }
+        guard let vc = presenter() else {
+            lastShareDiag = "실패(presenter=nil, win=\(webView.window != nil), url=\(url.absoluteString))"
+            return
+        }
         let ac = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         if let pop = ac.popoverPresentationController {
-            let host = vc.view!
+            let host = vc.view ?? webView
             pop.sourceView = host
             pop.sourceRect = CGRect(x: host.bounds.maxX - 40, y: host.safeAreaInsets.top, width: 1, height: 1)
             pop.permittedArrowDirections = .up
         }
+        lastShareDiag = "성공(vc=\(type(of: vc)), win=\(vc.view.window != nil), url=\(url.absoluteString))"
         vc.present(ac, animated: true)
     }
 
@@ -647,7 +688,7 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 보낸 페이지에 결과를 돌려줌. 그 페이지가 남아 있으면 true
     private func deliverCommentResult(_ id: String, _ r: CommentSendResult, late: Bool) async -> Bool {
         let p: [String: Any] = ["id": id, "status": r.status, "text": r.text, "contentType": r.contentType,
-                                "key": r.blockKey, "late": late]
+                                "key": r.blockKey, "late": late, "exhausted429": r.exhausted429]
         return (await call("return window.__dcapp ? window.__dcapp.nativeCmtDone(p) : false;", ["p": p]) as? Bool) == true
     }
 
@@ -698,10 +739,58 @@ final class WebViewModel: NSObject, ObservableObject {
         let samePost = key != nil
             ? webView.url.flatMap { PostKey.from($0) } == key
             : CommentDraftStore.pageKey(webView.url) == CommentDraftStore.pageKey(job.pageURL)
+        // 429 재시도를 모두 소진했는데 아직 같은 글에 머물러 있으면, 페이지를 새로고침(쿠키·토큰 갱신)한 뒤 최대 2회까지 자동 재등록
+        let reload429Retries = info["reload429Retries"] as? Int ?? 0
+        if result.exhausted429 && samePost && reload429Retries < 2 {
+            let nextTry = reload429Retries + 1
+            let store = webView.configuration.websiteDataStore
+            sendingComments.insert(id)
+            composer?.jobID = id
+            backgroundCommentStatus = "페이지 새로고침 후 댓글 재시도 중… (\(nextTry)/2)"
+            let bg = BackgroundTaskBox("dcapp.comment.reload429")
+            Task { @MainActor in
+                self.webView.reload()
+                // 새로고침 완료 대기 (최대 8초)
+                try? await Task.sleep(for: .milliseconds(350))
+                for _ in 0..<40 {
+                    if !self.webView.isLoading { break }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                try? await Task.sleep(for: .milliseconds(350))
+                let stillSamePost = key != nil
+                    ? self.webView.url.flatMap { PostKey.from($0) } == key
+                    : CommentDraftStore.pageKey(self.webView.url) == CommentDraftStore.pageKey(job.pageURL)
+                guard stillSamePost else {
+                    self.sendingComments.remove(id)
+                    if self.sendingComments.isEmpty { self.backgroundCommentStatus = nil }
+                    if composer?.jobID == id { composer?.jobID = nil }
+                    bg.end()
+                    return
+                }
+                var updatedJob = job
+                if let csrf = (await self.call("return document.querySelector('meta[name=\"csrf-token\"]')?.getAttribute('content') || '';") as? String),
+                   !csrf.isEmpty {
+                    updatedJob.headers["X-CSRF-TOKEN"] = csrf
+                }
+                var updatedInfo = info
+                updatedInfo["reload429Retries"] = nextTry
+                let retryResult = await CommentSender.send(updatedJob, dataStore: store) { [weak self] status in
+                    self?.backgroundCommentStatus = status
+                }
+                await self.finishComment(id, job: updatedJob, result: retryResult, info: updatedInfo, composer: composer, account: account)
+                bg.end()
+            }
+            return
+        }
         // 다른 글로 넘어가는 중이면 옛 페이지는 화면 정리만 하게 함(late) — 알림·작성 기록은 앱이 함 (두 번 기록되지 않게)
         let delivered = await deliverCommentResult(id, result, late: !samePost)
         if delivered && samePost {      // 화면 처리(입력창 닫기·목록 새로 받기·실패 안내·429 재시도)는 페이지가 함
             if result.rejected { showToast("댓글이 등록되지 않았어요\n다시 등록을 눌러 주세요") }
+            else if result.exhausted429 { showToast("요청이 많아 댓글 등록이 제한됐어요\n잠시 후 다시 시도해 주세요") }
+            else if !result.succeeded, !result.failureCause.isEmpty,
+                    result.failureCause != "captcha", !result.failureCause.contains("코드") {
+                showToast(result.failureCause)
+            }
             return
         }
         // 보낸 페이지를 벗어남(다른 글로 감·새로고침) → 앱이 마무리
@@ -753,7 +842,14 @@ final class WebViewModel: NSObject, ObservableObject {
         case 200 where !result.failureCause.isEmpty: reason = result.failureCause
         default: reason = "서버가 받지 않았어요 (\(result.status))"
         }
-        showToast(title + "\n" + reason + (kept ? "\n쓴 내용은 보관했어요" : ""), seconds: 6)
+        let detail = title + "\n" + reason + (kept ? "\n쓴 내용은 보관했어요" : "")
+        if samePost {
+            showToast(detail, seconds: 6)
+        } else {
+            // 다른 글로 옮긴 뒤 실패: 눌러서 그 글로 돌아감
+            let page = job.pageURL
+            showToast(detail + "\n탭해서 해당 글로 이동", seconds: 8) { [weak self] in self?.load(page) }
+        }
     }
 
     /// Cloudflare 체크를 눌러야 할 때: 앱 입력창을 내리고 키보드도 내려서 페이지의 체크박스가 가려지지 않게 함
@@ -1171,9 +1267,48 @@ final class WebViewModel: NSObject, ObservableObject {
         }
     }
 
-    private func presenter() -> UIViewController? {
-        var top = webView.window?.rootViewController
+    private func startNetworkMonitor() {
+        let m = NWPathMonitor()
+        m.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            let kind = path.usesInterfaceType(.wifi) ? "wifi"
+                : path.usesInterfaceType(.cellular) ? "cell" : "other"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let prev = self.lastNetworkKind
+                self.lastNetworkKind = kind
+                guard let prev, prev != kind,
+                      let s = self.nativeWrite, !s.submitting, !s.showingWeb,
+                      let cur = self.webView.url,
+                      AutoImageStore.writeGalleryID(from: cur) == s.galleryID else { return }
+                self.nativeWriteNeedsReread = true
+                self.webView.reload()
+            }
+        }
+        m.start(queue: DispatchQueue.global(qos: .utility))
+        pathMonitor = m
+    }
+
+    deinit { pathMonitor?.cancel() }
+
+    private func activeWindowRoot() -> UIViewController? {
+        if let root = webView.window?.rootViewController { return root }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return (active?.windows.first { $0.isKeyWindow } ?? active?.windows.first)?.rootViewController
+    }
+
+    private func activeTopController() -> UIViewController? {
+        var top = activeWindowRoot()
         while let presented = top?.presentedViewController { top = presented }
+        return top
+    }
+
+    private func presenter() -> UIViewController? {
+        var top = activeWindowRoot()
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
         return top
     }
 
@@ -2078,15 +2213,29 @@ final class WebViewModel: NSObject, ObservableObject {
             if r != "submitted" { s.quick = false }
             switch r {
             case "submitted":
-                // 디시가 등록하고 글 화면으로 넘어가면 닫힘. 안 넘어가면(오류) 잠시 뒤 다시 쓸 수 있게
-                try? await Task.sleep(for: .seconds(15))
+                // 디시가 등록하고 글 화면으로 넘어가면 닫힘. 안 넘어가면(인페이지 차단 팝업·오류) 주기적으로 확인해 안내
+                for waitSec in [2, 3, 4, 6] {
+                    try? await Task.sleep(for: .seconds(waitSec))
+                    guard nativeWrite === s, s.submitting, s.submitToken == token else { return }
+                    if let msg = await call("return window.__dcapp && window.__dcapp.submitPopupText ? window.__dcapp.submitPopupText() : '';") as? String,
+                       !msg.isEmpty {
+                        s.submitting = false
+                        showBanAlert(message: msg)
+                        return
+                    }
+                }
                 if nativeWrite === s, s.submitting, s.submitToken == token {
                     s.submitting = false
                     if s.quick {
                         s.quick = false
                         showToast("등록이 넘어가지 않아서 글쓰기 화면을 열었어요. 확인해 주세요")
+                    } else {
+                        showToast("등록 응답이 없어요. 글쓰기 제한(통신사 IP 등)이나 연결 상태를 확인해 주세요")
                     }
                 }
+            case _ where r.hasPrefix("blocked:"):
+                s.submitting = false
+                showBanAlert(message: String(r.dropFirst("blocked:".count)))
             case "needcheck":
                 s.submitting = false
                 s.webFeature = nil
@@ -2563,15 +2712,26 @@ final class WebViewModel: NSObject, ObservableObject {
 
     // MARK: - 토스트 알림
 
-    func showToast(_ text: String, seconds given: Double? = nil) {
+    /// onTap이 있으면 토스트를 눌러 그 동작을 실행하고 토스트를 닫음 (화살표 표시, 터치도 받음)
+    func showToast(_ text: String, seconds given: Double? = nil, onTap: (() -> Void)? = nil) {
         toastTask?.cancel()
         toast = text
+        toastAction = onTap
         // 제목과 이유·재시도 권유가 함께 나오는 여러 줄 알림은 읽을 시간을 더 줌 (필요하면 호출하는 쪽에서 지정)
         let seconds: Double = given ?? (text.contains("\n") ? 4.5 : 1.8)
         toastTask = Task {
             try? await Task.sleep(for: .seconds(seconds))
-            if !Task.isCancelled { toast = nil }
+            if !Task.isCancelled { toast = nil; toastAction = nil }
         }
+    }
+
+    /// 토스트를 눌렀을 때: 동작을 실행하고 닫음
+    func tapToast() {
+        let action = toastAction
+        toastTask?.cancel()
+        toast = nil
+        toastAction = nil
+        action?()
     }
 
     /// 보안 확인(Cloudflare)이 늦거나 실패했을 때 댓글 입력창에 띄우는 알림: 첫 줄은 상태, 다음 줄은 이유와 재시도 권유
@@ -2623,7 +2783,16 @@ final class WebViewModel: NSObject, ObservableObject {
     func diagnose() async -> String {
         let page = (await call("return window.__dcapp ? window.__dcapp.diagnose() : '스크립트가 로드되지 않았어요: ' + location.href;") as? String)
             ?? "진단 정보를 가져오지 못했어요."
-        return StatusBarStyler.diagnostics() + "\n" + barHideDiagnostics() + "\n" + commentDiagnostics() + "\n" + page
+        return StatusBarStyler.diagnostics() + "\n" + barHideDiagnostics() + "\n" + commentDiagnostics() + "\n" + shareDiagnostics() + "\n" + page
+    }
+
+    /// 진단: 공유 기능 상태 (현재 URL, 윈도우/프레젠터 준비 여부, 마지막 공유 시도 결과)
+    func shareDiagnostics() -> String {
+        let top = activeTopController()
+        let topName = top.map { String(describing: type(of: $0)) } ?? "nil"
+        let dismissing = top?.isBeingDismissed == true ? "Y" : "N"
+        let curURL = url?.absoluteString ?? "nil"
+        return "share: url=\(curURL) webWin=\(webView.window != nil ? "Y" : "N") top=\(topName) dismissing=\(dismissing) last=\(lastShareDiag)"
     }
 
     /// 진단: 앱 댓글 입력창 상태 (열림·등록 중), 체크 대기 여부, 재시도 말풍선, 체크 신호 횟수와 마지막 시각
@@ -3277,6 +3446,7 @@ extension WebViewModel: WKNavigationDelegate {
         warnIfBlankPage()
         syncTopInset()                     // 새 페이지에도 상단바 높이를 넘겨 고정 창이 바 밑으로 잘리지 않게
         if barInsetL > 0 || barInsetR > 0 { applyBarInset() }     // 새 페이지에도 컨트롤바 비움 폭 다시 넣음
+        if commentBusyText != nil { syncCommentBusy() }          // 새 페이지에도 등록 중 표시 다시 넣음
         retryIfTooManyRequests()
         webView.removeInputAccessoryBar()   // 웹 프로세스가 다시 시작된 경우 대비
         // 로그인 과정에서 다크모드가 풀렸으면(디시가 쿠키를 덮어씀) 다시 맞춤
@@ -3731,7 +3901,10 @@ extension WebViewModel: WKUIDelegate {
             let shown = Self.slowNetworkNote(for: message).map { message + "\n\n" + $0 } ?? message
             let alert = UIAlertController(title: nil, message: shown, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in once.run { cont.resume() } })
-            presentPanel(alert) { once.run { cont.resume() } }
+            presentPanel(alert) {
+                self.showToast(shown)
+                once.run { cont.resume() }
+            }
         }
         // 안내를 확인한 뒤에 글쓰기 화면을 닫음 (먼저 닫으면 안내창이 같이 사라져 문구가 안 보임)
         if closeAfter {

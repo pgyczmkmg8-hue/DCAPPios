@@ -1028,6 +1028,14 @@ struct NativeWriteView: View {
                     .tint(DCTheme.accent)
                     .focused($focus, equals: .title)
                     .submitLabel(.next)
+                    .onChangeCompat(of: session.title) { _, v in
+                        let clean = v
+                            .replacingOccurrences(of: "\u{2018}", with: "'")
+                            .replacingOccurrences(of: "\u{2019}", with: "'")
+                            .replacingOccurrences(of: "\u{201C}", with: "\"")
+                            .replacingOccurrences(of: "\u{201D}", with: "\"")
+                        if clean != v { session.title = clean }
+                    }
                     .onSubmit { focus = nil; session.focusFirstText() }
                     // 하드웨어 키보드 Tab: 제목 → 본문
                     .onTabKeyCompat { focus = nil; session.focusFirstText() }
@@ -1596,6 +1604,121 @@ struct DcconTab: Identifiable, Hashable {
     var id: String { idx + "|" + folder }
 }
 
+/// 디시콘 목록 순서·숨김 설정 (댓글·글쓰기 디시콘 창 공통, 프로필별 저장)
+enum DcconOrderStore {
+    static let orderKey = "dcconTabOrder"
+    static let hiddenKey = "dcconTabHidden"
+    static let changed = Notification.Name("DCApp.DcconOrderChanged")
+
+    static var order: [String] {
+        get { (Profile.defaults.array(forKey: orderKey) as? [String]) ?? [] }
+        set { Profile.defaults.set(newValue, forKey: orderKey) }
+    }
+
+    static var hidden: Set<String> {
+        get { Set((Profile.defaults.array(forKey: hiddenKey) as? [String]) ?? []) }
+        set { Profile.defaults.set(Array(newValue), forKey: hiddenKey) }
+    }
+
+    static func sorted(_ tabs: [DcconTab], includeHidden: Bool = false) -> [DcconTab] {
+        let saved = order
+        let hiddenSet = hidden
+        var rank: [String: Int] = [:]
+        for (i, id) in saved.enumerated() where rank[id] == nil { rank[id] = i }
+        let ordered = tabs.enumerated().sorted { a, b in
+            let ra = rank[a.element.id] ?? (Int.max / 2 + a.offset)
+            let rb = rank[b.element.id] ?? (Int.max / 2 + b.offset)
+            return ra < rb
+        }.map(\.element)
+        return includeHidden ? ordered : ordered.filter { !hiddenSet.contains($0.id) }
+    }
+
+    static func save(order newOrder: [String], hidden newHidden: Set<String>) {
+        order = newOrder
+        hidden = newHidden
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
+
+    static func reset() {
+        Profile.defaults.removeObject(forKey: orderKey)
+        Profile.defaults.removeObject(forKey: hiddenKey)
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
+}
+
+/// 디시콘 순서·표시 설정 시트 (공식 앱과 동일한 드래그 정렬 + 체크박스 숨김/표시)
+struct DcconOrderSheet: View {
+    let rawTabs: [DcconTab]
+    @Environment(\.dismiss) private var dismiss
+    @State private var list: [DcconTab] = []
+    @State private var hiddenSet: Set<String> = []
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(list) { t in
+                        let isHidden = hiddenSet.contains(t.id)
+                        HStack(spacing: 12) {
+                            Button {
+                                if isHidden { hiddenSet.remove(t.id) }
+                                else if list.count - hiddenSet.count > 1 { hiddenSet.insert(t.id) }
+                            } label: {
+                                Image(systemName: isHidden ? "square" : "checkmark.square.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(isHidden ? Color.secondary : DCTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            if t.idx == "0" {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 18))
+                                    .frame(width: 32, height: 32)
+                            } else {
+                                DcconThumb(url: t.thumb)
+                                    .frame(width: 32, height: 32)
+                            }
+                            Text(t.idx == "0" ? "최근 사용" : t.name)
+                                .foregroundStyle(isHidden ? .secondary : .primary)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .opacity(isHidden ? 0.6 : 1)
+                    }
+                    .onMove { from, to in
+                        list.move(fromOffsets: from, toOffset: to)
+                    }
+                } footer: {
+                    Text("체크 해제 시 디시콘 목록에서 숨겨집니다. 오른쪽 손잡이(≡)를 끌어 순서를 바꿀 수 있어요.")
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("디시콘 설정")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 12) {
+                        Button("초기화") {
+                            list = rawTabs
+                            hiddenSet = []
+                        }
+                        Button("저장") {
+                            DcconOrderStore.save(order: list.map(\.id), hidden: hiddenSet)
+                            dismiss()
+                        }
+                        .fontWeight(.bold)
+                    }
+                }
+            }
+        }
+        .sheetUnderBlueBar(medium: false)
+        .onAppear {
+            list = DcconOrderStore.sorted(rawTabs, includeHidden: true)
+            hiddenSet = DcconOrderStore.hidden
+        }
+    }
+}
+
 struct DcconItem: Identifiable, Hashable {
     let pkg: String
     let detail: String
@@ -1695,7 +1818,9 @@ struct DcconThumb: View {
 struct DcconPickerSheet: View {
     let model: WebViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var rawTabs: [DcconTab] = []
     @State private var tabs: [DcconTab] = []
+    @State private var showOrder = false
     @State private var current = ""
     @State private var items: [DcconItem] = []
     @State private var loading = true
@@ -1754,15 +1879,42 @@ struct DcconPickerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("닫기") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !rawTabs.isEmpty {
+                        Button { showOrder = true } label: {
+                            Image(systemName: "slider.horizontal.3")
+                        }
+                        .accessibilityLabel("디시콘 순서 설정")
+                    }
+                }
             }
         }
         .sheetUnderBlueBar(medium: true)
+        .sheet(isPresented: $showOrder) {
+            DcconOrderSheet(rawTabs: rawTabs)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.changed)) { _ in
+            tabs = DcconOrderStore.sorted(rawTabs)
+            if !tabs.contains(where: { $0.idx == current }), let first = tabs.first {
+                select(first)
+            }
+        }
         .task {
-            guard tabs.isEmpty else { return }
+            guard rawTabs.isEmpty else { return }
             if let r = await model.dcconTabs() {
-                tabs = r.tabs
-                current = r.current.isEmpty ? (r.tabs.first?.idx ?? "") : r.current
-                items = r.items
+                rawTabs = r.tabs
+                tabs = DcconOrderStore.sorted(r.tabs)
+                if let recent = tabs.first(where: { $0.idx == "0" }) {
+                    current = recent.idx
+                    if r.current == "0" {
+                        items = r.items
+                    } else {
+                        items = await model.dcconItems(recent)
+                    }
+                } else {
+                    current = r.current.isEmpty ? (tabs.first?.idx ?? "") : r.current
+                    items = r.items
+                }
             } else {
                 failed = true
             }
