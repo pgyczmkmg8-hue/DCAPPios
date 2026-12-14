@@ -211,6 +211,7 @@ struct DraftRun: Codable, Hashable {
     var length: Int
     var bold: Bool?
     var italic: Bool?
+    var strike: Bool?
     var size: Double?
     var color: String?
 }

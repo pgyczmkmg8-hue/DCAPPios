@@ -155,6 +155,16 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 투표 보기 썸네일을 누른 사진 (디시 전체 화면 대신 적당한 크기의 앱 창으로)
     @Published var votePreview: VotePreviewItem?
     @Published var turnstileChallenge: CommentTurnstileChallenge?
+    /// 글 등록을 숨은 웹뷰가 올리는 중일 때의 상태 글 (nil이면 없음)
+    @Published var backgroundPostStatus: String? = nil
+    /// 숨은 웹뷰로 글을 올리는 작업들 (끝날 때까지 붙잡아 둠)
+    private var postUploaders: [UUID: WebViewModel] = [:]
+    /// 이 웹 화면이 글 등록 전용 숨은 화면인지 (앱 글쓰기 화면·자짤·자동 저장을 띄우지 않음)
+    fileprivate var isUploader = false
+    /// 숨은 업로더에서 뜬 JS alert/confirm 메시지 (차단·제한 안내를 즉시 감지해 업로드 중 상태를 종료)
+    fileprivate var uploaderAlertMessage: String? = nil
+    static let backgroundPostKey = "bgPost"
+    static var backgroundPostEnabled: Bool { Profile.defaults.object(forKey: backgroundPostKey) as? Bool ?? true }
     @Published var backgroundCommentStatus: String? = nil { didSet { if oldValue != backgroundCommentStatus { syncCommentBusy() } } }
     /// 댓글 등록·재시도 상태가 아래 댓글 입력 바 안에 그려졌는지 (못 그렸으면 위쪽 안내로 대신 보임)
     @Published var commentBusyInline = false
@@ -682,6 +692,50 @@ final class WebViewModel: NSObject, ObservableObject {
             }
             await finishComment(id, job: job, result: result, info: body, composer: composer, account: account)
             background.end()
+        }
+    }
+
+    // MARK: 추천·비추천 백그라운드 전송
+
+    private var sendingVotes: Set<String> = []
+
+    private func sendVoteInBackground(_ body: [String: Any]) {
+        guard let page = (body["page"] as? String).flatMap({ URL(string: $0) }),
+              page.scheme == "https", page.host == "m.dcinside.com",
+              let kind = body["kind"] as? String, kind == "recommend_join" || kind == "nonrecommend_join",
+              let payload = body["body"] as? String else { return }
+        let key = kind + "|" + page.absoluteString
+        guard !sendingVotes.contains(key) else { return }      // 같은 글의 같은 버튼 중복 요청 방지
+        sendingVotes.insert(key)
+        let job = VoteSendJob(pageURL: page, userAgent: body["ua"] as? String ?? "", csrf: body["csrf"] as? String ?? "",
+                              kind: kind, body: payload)
+        let label = kind == "nonrecommend_join" ? "비추천" : "추천"
+        let dataStore = webView.configuration.websiteDataStore
+        let background = BackgroundTaskBox("dcapp.vote")      // 앱을 잠깐 벗어나도 마저 보냄
+        Task {
+            let result = await VoteSender.send(job, dataStore: dataStore) { [weak self] status in
+                guard let self, self.webView.url == page else { return }
+                self.showToast(status, seconds: 1.5)
+            }
+            sendingVotes.remove(key)
+            let samePage = webView.url?.absoluteString == page.absoluteString
+            // 연결이 계속 안 되거나 요청 자체를 거절당하면: 같은 글에 있을 때만 디시 버튼을 직접 누르게 넘김
+            let fallback = samePage && (result.status == 0 || result.status == 403 || result.status == 401 || result.status == 419)
+            let p: [String: Any] = ["page": page.absoluteString, "kind": kind, "status": result.status, "text": result.text,
+                                    "fallback": fallback]
+            let delivered = (await call("return window.__dcapp && window.__dcapp.nativeVoteDone ? window.__dcapp.nativeVoteDone(p) : false;", ["p": p]) as? Bool) == true
+            background.end()
+            if fallback && delivered { return }
+            if result.succeeded {
+                if !delivered { showToast(label + "했어요") }
+                return
+            }
+            if result.needsCaptcha && delivered { return }      // 페이지가 코드 칸을 띄움
+            let reason = result.cause.isEmpty
+                ? (result.gaveUp429 || result.status == 429 ? "요청이 많아 \(label)하지 못했어요\n잠시 뒤 다시 눌러 주세요" : "\(label)하지 못했어요 (\(result.status))")
+                : "\(label)하지 못했어요\n" + result.cause
+            if delivered || samePage { showToast(reason, seconds: 4) }
+            else { showToast(reason + "\n탭해서 해당 글로 이동", seconds: 8) { [weak self] in self?.load(page) } }
         }
     }
 
@@ -2204,6 +2258,13 @@ final class WebViewModel: NSObject, ObservableObject {
             "blocks": bodyBlocks,
             "youtube": youtubeIDs,   // 본문에서 찾은 유튜브 영상 ID (등록할 때 영상으로 붙임)
         ]
+        // 새 글(수정·코드 입력·퀵 제외): 숨은 웹뷰가 올리게 하고 글쓰기 화면은 바로 닫음
+        if Self.backgroundPostEnabled, s.modifyPostURL == nil, !s.hasCaptcha, !s.quick, !isDetailPane,
+           let writeURL = webView.url, AutoImageStore.writeGalleryID(from: writeURL) != nil {
+            s.submitting = false
+            startBackgroundPost(s, title: title, payload: payload, writeURL: writeURL)
+            return
+        }
         if !youtubeIDs.isEmpty { showToast("유튜브 영상 \(youtubeIDs.count)개를 넣어요") }
         Task {
             let r = await call("return window.__dcapp ? await window.__dcapp.nativeSubmit(p) : 'noscript';", ["p": payload]) as? String ?? "error"
@@ -2254,6 +2315,95 @@ final class WebViewModel: NSObject, ObservableObject {
                 showToast("등록하지 못했어요 (\(r))")
             }
         }
+    }
+
+    // MARK: 글 등록을 숨은 웹뷰로 (글쓰기 화면은 바로 닫음)
+
+    private enum BackgroundPostOutcome { case success(URL?), failure(String) }
+
+    /// 쓰던 글을 숨은 웹뷰에 넘겨 올리고 글쓰기 화면은 바로 닫음. 성공하면 "눌러서 보기" 토스트, 실패하면 임시저장에 둔 채 "눌러서 다시 열기" 토스트
+    private func startBackgroundPost(_ s: NativeWriteSession, title: String, payload: [String: Any], writeURL: URL) {
+        let gid = s.galleryID
+        let id = UUID()
+        let up = WebViewModel(url: writeURL)
+        up.isUploader = true
+        postUploaders[id] = up
+        // 화면에 붙어 있어야 페이지 스크립트가 확실히 돎 (완전 투명, 터치 안 받음)
+        if let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first(where: \.isKeyWindow) {
+            up.webView.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+            up.webView.alpha = 0
+            up.webView.isUserInteractionEnabled = false
+            win.addSubview(up.webView)
+        }
+        let photos = s.images.count
+        backgroundPostStatus = photos > 0 ? "글 올리는 중… (사진 \(photos)장)" : "글 올리는 중…"
+        closeNativeWrite(silent: true)       // 쓰던 내용은 위에서 이미 임시저장에 있음
+        let bg = BackgroundTaskBox("dcapp.post")      // 앱을 잠깐 벗어나도 마저 올림
+        Task {
+            let outcome = await up.runBackgroundUpload(payload: payload)
+            up.webView.stopLoading()
+            up.webView.removeFromSuperview()
+            postUploaders[id] = nil
+            if postUploaders.isEmpty { backgroundPostStatus = nil }
+            bg.end()
+            switch outcome {
+            case .success(let url):
+                DraftStore.shared.removeAuto(galleryID: gid)
+                let section = gid.hasPrefix("mi$") ? "mini" : (gid.hasPrefix("pr$") ? "person" : "board")
+                let target = url ?? URL(string: "https://m.dcinside.com/\(section)/\(DCGalleryID.bare(gid))")!
+                showToast("글이 등록됐어요 · 탭해서 보기", seconds: 7) { [weak self] in self?.load(target) }
+            case .failure(let reason):
+                // 임시저장(사진 포함)은 그대로 남아 있음 → 눌러서 이어 쓰기
+                let draft = DraftStore.shared.drafts.first { $0.isAuto && $0.galleryID == gid }
+                let reopen = draft?.writeURL ?? writeURL
+                showToast("글이 등록되지 않았어요\n\(reason)\n탭해서 다시 열기", seconds: 10) { [weak self] in
+                    guard let self else { return }
+                    self.pendingDraft = draft
+                    self.load(reopen)
+                }
+            }
+        }
+    }
+
+    /// (숨은 화면에서) 글쓰기 페이지가 준비되길 기다렸다가 등록하고, 글 화면이나 목록으로 넘어가는지 확인
+    private func runBackgroundUpload(payload: [String: Any]) async -> BackgroundPostOutcome {
+        var ready = false
+        for _ in 0..<80 {      // 최대 약 40초
+            if let msg = uploaderAlertMessage { return .failure(msg) }
+            try? await Task.sleep(for: .milliseconds(500))
+            if let msg = uploaderAlertMessage { return .failure(msg) }
+            if let u = webView.url, AutoImageStore.writeGalleryID(from: u) == nil, !webView.isLoading {
+                return .failure("글쓰기 페이지가 열리지 않았어요 (로그인이 필요하거나 차단됐을 수 있어요)")
+            }
+            ready = (await call("return !!(window.__dcapp && window.__dcapp.nativeSubmit && document.getElementById('subject'));") as? Bool) == true
+            if ready { break }
+        }
+        if let msg = uploaderAlertMessage { return .failure(msg) }
+        guard ready else { return .failure("글쓰기 페이지를 불러오지 못했어요") }
+        let r = await call("return await window.__dcapp.nativeSubmit(p);", ["p": payload]) as? String ?? "error"
+        if let msg = uploaderAlertMessage { return .failure(msg) }
+        switch r {
+        case "submitted": break
+        case _ where r.hasPrefix("blocked:"): return .failure(String(r.dropFirst("blocked:".count)))
+        case "needcheck": return .failure("보안 확인(Cloudflare)이 필요해요")
+        case "imgtimeout": return .failure("사진을 올리는 데 실패했어요")
+        case _ where r.hasPrefix("imgmissing"): return .failure("사진이 다 올라가지 않았어요")
+        default: return .failure("등록하지 못했어요 (\(r))")
+        }
+        // 등록 뒤: 글 화면(또는 목록)으로 넘어가면 성공, 안내 창이 뜨면 그 내용으로 실패
+        for _ in 0..<60 {
+            if let msg = uploaderAlertMessage { return .failure(msg) }
+            try? await Task.sleep(for: .seconds(1))
+            if let msg = uploaderAlertMessage { return .failure(msg) }
+            if let u = webView.url, AutoImageStore.writeGalleryID(from: u) == nil, !webView.isLoading {
+                if PostKey.from(u) != nil { return .success(u) }
+                if Gallery.parse(u) != nil { return .success(nil) }
+            }
+            if let msg = await call("return window.__dcapp && window.__dcapp.submitPopupText ? window.__dcapp.submitPopupText() : '';") as? String, !msg.isEmpty {
+                return .failure(msg)
+            }
+        }
+        return .failure("등록 응답이 없어요. 글쓰기 제한(통신사 IP 등)이나 연결 상태를 확인해 주세요")
     }
 
     /// 등록할 때 디시 imgSize 칸에 넣을 크기: 사진마다 크기가 다를 수 있으니 그중 가장 큰 것
@@ -2551,9 +2701,9 @@ final class WebViewModel: NSObject, ObservableObject {
         }
     }
 
-    func closeNativeWrite() {
+    func closeNativeWrite(silent: Bool = false) {
         guard let s = nativeWrite, !s.closing else { return }
-        if s.hasText || s.hasUserImages {
+        if !silent, s.hasText || s.hasUserImages {
             DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
                                        preview: String(s.body.prefix(200)), isHTML: false, writeURL: webView.url,
                                        parts: s.draftParts())
@@ -3065,6 +3215,9 @@ extension WebViewModel: WKScriptMessageHandler {
         case "cmtsubmit":   // 페이지가 만든 댓글 등록 요청 → 앱이 대신 보냄 (사용자 쿠키를 붙이므로 디시 본 화면에서 온 것만)
             guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "m.dcinside.com" else { break }
             sendCommentInBackground(body)
+        case "vote":   // 추천·비추천 요청 → 앱이 대신 보냄 (글을 옮겨도 끝까지)
+            guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "m.dcinside.com" else { break }
+            sendVoteInBackground(body)
         case "cmtjobsync":   // 뒤로 가기로 되살아난 페이지가, 떠나 있던 사이 끝난 등록의 결과를 물어봄
             for id in body["ids"] as? [String] ?? [] {
                 guard let r = finishedComments.removeValue(forKey: id) else { continue }
@@ -3339,7 +3492,7 @@ extension WebViewModel: WKNavigationDelegate {
             return .cancel
         }
         // 글쓰기 주소로 이동을 시작하면 앱 글쓰기 화면부터 띄움 (양식은 로딩이 끝난 뒤 읽음)
-        if navigationAction.targetFrame?.isMainFrame ?? true, Self.nativeWriteEnabled, nativeSkipURL != url,
+        if navigationAction.targetFrame?.isMainFrame ?? true, Self.nativeWriteEnabled, !isUploader, nativeSkipURL != url,
            let gid = AutoImageStore.writeGalleryID(from: url),
            nativeWrite?.galleryID != gid, nativeWrite?.submitting != true {
             beginNativeWrite(gid)
@@ -3515,7 +3668,7 @@ extension WebViewModel: WKNavigationDelegate {
         if writeGID != nil { lastWriteURL = webView.url }
         // 앱 글쓰기 화면: 글쓰기 페이지면 덮고, 다른 페이지로 가면(등록 완료 등) 닫음
         var nativeHandled = false
-        if let gid = writeGID, Self.nativeWriteEnabled, nativeSkipURL != webView.url {
+        if let gid = writeGID, Self.nativeWriteEnabled, !isUploader, nativeSkipURL != webView.url {
             if let s = retrySession, nativeWrite === s {
                 retrySession = nil
                 continueRetry(s)           // 재시도: 같은 화면·내용을 유지한 채 다시 등록
@@ -3574,13 +3727,13 @@ extension WebViewModel: WKNavigationDelegate {
                 nativeWrite = nil
             }
         }
-        if let gid = writeGID, !nativeHandled {
+        if let gid = writeGID, !nativeHandled, !isUploader {
             let eff = AutoImageStore.shared.effective(for: gid, account: AutoImageScope.currentAccount())   // 계정·갤러리별 설정 반영
             if eff.enabled && eff.mode == .auto { attachAutoImage(force: false) }
         }
 
         // 글쓰기 화면: 15초마다 자동 임시저장 + 이어쓰기 요청이 있으면 내용 채우기
-        if writeGID != nil, !nativeHandled {
+        if writeGID != nil, !nativeHandled, !isUploader {
             Task { await call("if (window.__dcapp) window.__dcapp.startAutosave(); return true;") }
             if let d = pendingDraft {
                 pendingDraft = nil
@@ -3888,6 +4041,10 @@ extension WebViewModel: WKUIDelegate {
             showToast("비밀번호 변경 안내를 건너뛰었어요")
             return
         }
+        if isUploader {
+            if uploaderAlertMessage == nil { uploaderAlertMessage = message }
+            return
+        }
         // 로그인 화면에서 안내창이 뜨면(아이디·비밀번호 틀림 등) 가림막을 풀어 디시 화면과 안내를 보이게
         if webView.url?.host == DC.loginHost { hideLoginCover() }
         nativeWrite?.submitting = false      // 디시가 안내창을 띄우면(입력 누락 등) 앱 글쓰기 '등록 중' 풀기
@@ -3932,6 +4089,10 @@ extension WebViewModel: WKUIDelegate {
         // 로그인 후 "비밀번호를 변경하시겠습니까?" 확인창 → 자동으로 '취소'(다음에)
         if Self.isPasswordChangeNag(message) {
             showToast("비밀번호 변경 안내를 건너뛰었어요")
+            return false
+        }
+        if isUploader {
+            if uploaderAlertMessage == nil { uploaderAlertMessage = message }
             return false
         }
         return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in

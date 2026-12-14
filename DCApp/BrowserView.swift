@@ -1537,6 +1537,17 @@ struct BrowserView: View {
                 .padding(.top, 8)
             }
             // 댓글 입력 바 안에 상태를 못 그린 화면(댓글칸이 없는 화면 등)에서만 위쪽 안내로 대신 보임
+            if let status = model.backgroundPostStatus {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(status)
+                }
+                .font(fonts.styleFont(.subheadline))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.thinMaterial, in: Capsule())
+                .padding(.top, 8)
+            }
             if let status = model.commentBusyText, !model.commentBusyInline {
                 HStack(spacing: 8) {
                     ProgressView()

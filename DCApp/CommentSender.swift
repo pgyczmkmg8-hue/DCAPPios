@@ -249,6 +249,48 @@ nonisolated enum CommentSender {
     }
 }
 
+// MARK: - 게시글 추천·비추천 백그라운드 전송 (같은 숨은 웹뷰 사용: 글을 옮겨도 끝까지 보냄)
+
+nonisolated struct VoteSendJob: Sendable {
+    var pageURL: URL
+    var userAgent: String
+    var csrf: String
+    var kind: String            // "recommend_join" | "nonrecommend_join"
+    var body: String            // 폼 본문 (type·id·no·captcha_code·rand_code)
+}
+
+nonisolated struct VoteSendResult: Sendable {
+    var status = 0              // 0 = 연결 실패
+    var text = ""
+    var gaveUp429 = false       // 재시도를 모두 썼는데도 제한·재시도 안내
+    private var json: [String: Any]? { (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] }
+    var succeeded: Bool {
+        guard status == 200, let json else { return false }
+        if let n = json["result"] as? NSNumber { return n.intValue == 1 }
+        return (json["result"] as? String) == "1"
+    }
+    var add: String { json?["add"] as? String ?? "" }
+    var member: Bool { (json?["member"] as? NSNumber)?.boolValue ?? false }
+    /// 디시가 준 실패 이유 (태그 제거). 배열 형태 {0:{cause}}도 읽음
+    var cause: String {
+        var raw = json?["cause"] as? String ?? ""
+        if raw.isEmpty, let first = (json?["0"] as? [String: Any]) { raw = first["cause"] as? String ?? "" }
+        return raw.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    var ranCode: String { (json?["ran_code"] as? String) ?? "" }
+    var needsCaptcha: Bool { !succeeded && (json?["cause"] as? String) == "captcha" }
+    /// 다시 시도하면 될 수 있는 실패: 요청 제한(429)·연결 실패·'다시 시도' 안내
+    var retryable: Bool { status == 429 || status == 0 || status >= 500 || (!succeeded && cause.contains("다시 시도")) }
+}
+
+enum VoteSender {
+    @MainActor
+    static func send(_ job: VoteSendJob, dataStore: WKWebsiteDataStore, onStatus: ((String) -> Void)? = nil) async -> VoteSendResult {
+        await BackgroundCommentRunner.shared.sendVote(job, dataStore: dataStore, onStatus: onStatus)
+    }
+}
+
 // MARK: - 숨겨진 detached WKWebView로 댓글 등록 (403 차단 회피 + 메인 웹뷰 이동 무관 + 429 자동 재시도)
 
 @MainActor
@@ -405,6 +447,47 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             return res
         }
         return CommentSendResult()
+    }
+
+    /// 추천·비추천: /ajax/recommend(또는 nonrecommend)로 보냄. 429·연결 실패·'다시 시도' 안내면 점점 늘어나는 간격으로 다시 보냄
+    func sendVote(_ job: VoteSendJob, dataStore: WKWebsiteDataStore, onStatus: ((String) -> Void)? = nil) async -> VoteSendResult {
+        await acquireLock()
+        defer { releaseLock() }
+        let wv = ensureWebView(dataStore: dataStore, userAgent: job.userAgent)
+        if !originPrepared || wv.url?.host != job.pageURL.host {
+            await prepareOrigin(wv, pageURL: job.pageURL)
+            originPrepared = true
+        }
+        var targetPath = job.pageURL.path.isEmpty ? "/" : job.pageURL.path
+        if let q = job.pageURL.query, !q.isEmpty { targetPath += "?\(q)" }
+        let js = """
+        if (targetPath && location.pathname + location.search !== targetPath) {
+          try { history.replaceState(null, '', targetPath); } catch (e) {}
+        }
+        try {
+          const r = await fetch(url, { method: 'POST', credentials: 'include', headers: {
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'Accept': 'application/json, text/javascript, */*; q=0.01',
+            'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-TOKEN': csrf }, body: bodyStr });
+          return { status: r.status, text: await r.text() };
+        } catch (e) { return { status: 0, text: '' }; }
+        """
+        let url = job.kind == "nonrecommend_join" ? "/ajax/nonrecommend" : "/ajax/recommend"
+        let args: [String: Any] = ["url": url, "csrf": job.csrf, "bodyStr": job.body, "targetPath": targetPath]
+        let backoffs: [Double] = [0.8, 1.5, 2.5, 4, 6, 8, 8, 8]
+        var last = VoteSendResult()
+        for attempt in 0...backoffs.count {
+            guard let dict = (try? await wv.callAsyncJavaScript(js, arguments: args, contentWorld: .page)) as? [String: Any] else { return last }
+            var res = VoteSendResult()
+            res.status = (dict["status"] as? NSNumber)?.intValue ?? 0
+            res.text = dict["text"] as? String ?? ""
+            last = res
+            guard res.retryable else { return res }
+            if attempt >= backoffs.count { res.gaveUp429 = true; return res }
+            onStatus?("\(job.kind == "nonrecommend_join" ? "비추천" : "추천") 다시 시도 중… (\(attempt + 1)/\(backoffs.count))")
+            try? await Task.sleep(for: .milliseconds(Int(backoffs[attempt] * 1000) + Int.random(in: 0...400)))
+            if Task.isCancelled { return res }
+        }
+        return last
     }
 
     private func ensureWebView(dataStore: WKWebsiteDataStore, userAgent: String) -> WKWebView {

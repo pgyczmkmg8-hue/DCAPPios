@@ -3688,10 +3688,64 @@ enum ContentScript {
       voteWait = { key: key, before: textOf(key === 'up' ? '#recomm_btn' : '#nonrecomm_btn') };
       if (input && area) area.classList.add('dcapp-codeopen');     // 제출하는 동안 상자를 보여 줌 (성공하면 접힘)
     }
+    // 앱이 대신 보냄: 글을 옮기거나 목록으로 나가도 끝까지 시도 (429·'다시 시도'는 앱이 간격을 늘려 재시도)
+    if ((key === 'up' || key === 'down') && cfg.bgVote === true) {
+      var capEl = document.getElementById('captcha_codeR') || document.getElementById('captcha_codeF');
+      var ranEl = document.getElementById('rand_codeR') || document.getElementById('rand_codeF');
+      var bodyParts = ['type=' + (key === 'down' ? 'nonrecommend_join' : 'recommend_join'),
+        'id=' + encodeURIComponent((document.getElementById('id') || {}).value || ''),
+        'no=' + encodeURIComponent((document.getElementById('no') || {}).value || '')];
+      if (capEl) bodyParts.push('captcha_code=' + encodeURIComponent(capEl.value || ''));
+      if (ranEl) bodyParts.push('rand_code=' + encodeURIComponent(ranEl.value || ''));
+      var meta = document.querySelector('meta[name="csrf-token"]');
+      post('vote', { kind: key === 'down' ? 'nonrecommend_join' : 'recommend_join', body: bodyParts.join('&'),
+                     csrf: meta ? meta.getAttribute('content') || '' : '', page: location.href, ua: navigator.userAgent });
+      return 'sent';
+    }
     var el = map[key] ? document.querySelector(map[key]) : null;
     if (el) { if (key === 'up' || key === 'down') markRecomAttempt(key); el.click(); }
     if (key === 'up' || key === 'down') syncVoteCode();
     return el ? 'clicked' : 'none';
+  }
+
+  /// 앱이 보낸 추천·비추천의 결과를 화면에 반영 (디시 페이지 스크립트가 성공했을 때 하는 일과 같게). 이 페이지가 그 글이 아니면 false
+  function nativeVoteDone(p) {
+    if (!p || p.page !== location.href) return false;
+    var down = p.kind === 'nonrecommend_join';
+    var j = null;
+    try { j = JSON.parse(p.text); } catch (e) {}
+    function bump(sel) {
+      var el = document.querySelector(sel);
+      if (!el) return;
+      var n = parseInt((el.textContent || '0').replace(/,/g, ''), 10) || 0;
+      el.textContent = String(n + 1).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    }
+    if (p.fallback) {   // 앱이 못 보냈으면 디시 버튼을 직접 누름 (기존 재시도 로직이 이어받음)
+      var b0 = document.getElementById(down ? 'nonrecommend_join' : 'recommend_join');
+      if (b0) { markRecomAttempt(down ? 'down' : 'up'); b0.click(); }
+      return true;
+    }
+    if (p.status === 200 && j && (j.result === 1 || j.result === '1')) {
+      if (down) bump('#nonrecomm_btn');
+      else { bump('#recomm_btn'); if (j.member) bump('#recomm_btn_member'); }
+      var rb = document.getElementById('recommend_join');
+      if (rb) { if (j.add === 'Y') rb.setAttribute('class', 'sp-icon sp-rega on'); else if (j.add === 'N') rb.classList.remove('on'); }
+      var rbox = document.getElementById('recom_join_box');
+      if (rbox && rbox.parentNode) rbox.parentNode.removeChild(rbox);
+      ['R', 'F'].forEach(function (s) {
+        var ci = document.getElementById('captcha_code' + s), im = document.getElementById('code_img' + s);
+        if (ci) ci.value = '';
+        if (im) { var u = (im.getAttribute('src') || '').split('&v=')[0]; im.setAttribute('src', u + '&v=' + Date.now()); }
+      });
+      try { syncVoteCode(); buildVote(); } catch (e) {}
+      return true;
+    }
+    if (j && j.cause === 'captcha' && !down) {   // 코드가 필요: 디시 버튼을 눌러 디시가 코드 칸을 만들게 함 (코드 없이 보내 코드 칸만 받음)
+      var b1 = document.getElementById('recommend_join');
+      if (b1) { markRecomAttempt('up'); b1.click(); }
+      return true;
+    }
+    return true;
   }
 
   /// 디시가 붙인 추천 코드 상자(#recom_join_box)를 추천 영역 안으로 옮기고 펼침. 추천·비추천 숫자가 바뀌면(성공) 접음
@@ -6964,7 +7018,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v408-recom-backoff','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v409-bg-vote','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());
@@ -7309,6 +7363,7 @@ enum ContentScript {
     textSelecting: textSelecting,
     refreshComments: refreshComments,
     nativeCmtDone: nativeCmtDone,
+    nativeVoteDone: nativeVoteDone,
     postAction: postAction,
     reportPost: reportPost,
     alarmAuthor: alarmAuthor,

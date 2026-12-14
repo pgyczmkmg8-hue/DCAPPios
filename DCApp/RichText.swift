@@ -8,6 +8,7 @@ import UIKit
 struct RichFormat: Equatable {
     var bold = false
     var italic = false
+    var strike = false
     var size: CGFloat = RichText.baseSize
     var colorHex: String? = nil
 }
@@ -40,6 +41,7 @@ enum RichText {
         }
         var a: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: f.colorHex.flatMap(color(hex:)) ?? UIColor.label]
         if f.size != baseSize { a[sizeKey] = NSNumber(value: Double(f.size)) }
+        if f.strike { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if let hex = f.colorHex { a[colorKey] = hex }
         return a
     }
@@ -53,6 +55,7 @@ enum RichText {
             f.size = font.pointSize
         }
         if let n = a[sizeKey] as? NSNumber { f.size = CGFloat(n.doubleValue) }
+        if let n = a[.strikethroughStyle] as? Int { f.strike = n != 0 }
         f.colorHex = a[colorKey] as? String
         return f
     }
@@ -72,11 +75,11 @@ enum RichText {
         text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { a, r, _ in
             let f = format(from: a)
             guard f != RichFormat() else { return }
-            let run = DraftRun(start: r.location, length: r.length, bold: f.bold ? true : nil, italic: f.italic ? true : nil,
+            let run = DraftRun(start: r.location, length: r.length, bold: f.bold ? true : nil, italic: f.italic ? true : nil, strike: f.strike ? true : nil,
                                size: f.size != baseSize ? Double(f.size) : nil, color: f.colorHex)
             // 모양이 같은 이웃 구간은 하나로 (글꼴 대체 등으로 잘게 나뉜 경우)
             if var last = runs.last, last.start + last.length == run.start,
-               last.bold == run.bold, last.italic == run.italic, last.size == run.size, last.color == run.color {
+               last.bold == run.bold, last.italic == run.italic, last.strike == run.strike, last.size == run.size, last.color == run.color {
                 last.length += run.length
                 runs[runs.count - 1] = last
             } else {
@@ -94,6 +97,7 @@ enum RichText {
             var f = RichFormat()
             f.bold = r.bold ?? false
             f.italic = r.italic ?? false
+            f.strike = r.strike ?? false
             if let s = r.size { f.size = clampSize(CGFloat(s)) }
             f.colorHex = r.color
             m.setAttributes(attributes(for: f), range: NSRange(location: r.start, length: r.length))
@@ -118,6 +122,7 @@ enum RichText {
                     var t = esc(ns.substring(with: r))
                     let f = format(from: a)
                     if f.italic { t = "<i>" + t + "</i>" }
+                    if f.strike { t = "<strike>" + t + "</strike>" }
                     if f.bold { t = "<b>" + t + "</b>" }
                     var style: [String] = []
                     if f.size != baseSize { style.append("font-size:\(Int(f.size))px") }

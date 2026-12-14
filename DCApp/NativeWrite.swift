@@ -1327,6 +1327,7 @@ struct NativeWriteView: View {
                     // 글자 꾸미기: 굵게 / 기울임 / 크기 / 색 (고른 글자, 없으면 앞으로 칠 글자)
                     tool("bold", "굵게", on: session.format.bold) { session.applyFormat { $0.bold.toggle() } }
                     tool("italic", "기울임", on: session.format.italic) { session.applyFormat { $0.italic.toggle() } }
+                    tool("strikethrough", "취소선", on: session.format.strike) { session.applyFormat { $0.strike.toggle() } }
                     Button { sizeFromBody = session.editingRich; sizeAtOpen = session.format.size; showSizeSlider = true } label: {
                         toolIcon("textformat.size", on: session.format.size != RichText.baseSize)
                     }
@@ -1353,8 +1354,7 @@ struct NativeWriteView: View {
                                 Label {
                                     Text(opt.name)
                                 } icon: {
-                                    Image(systemName: session.format.colorHex == opt.hex ? "checkmark.circle.fill" : "circle.fill")
-                                        .foregroundStyle(opt.hex.flatMap(RichText.color(hex:)).map(Color.init(uiColor:)) ?? .primary)
+                                    Image(uiImage: colorSwatchImage(hex: opt.hex, selected: session.format.colorHex == opt.hex))
                                 }
                             }
                         }
@@ -1442,6 +1442,37 @@ struct NativeWriteView: View {
         Button(action: action) { toolIcon(icon, on: on) }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
+    }
+
+    /// SwiftUI Menu는 SF Symbol의 foregroundStyle을 무시하고 템플릿 색으로 덮어쓰므로, 실제 색상을 담은 original UIImage로 생성
+    private func colorSwatchImage(hex: String?, selected: Bool) -> UIImage {
+        let size = CGSize(width: 20, height: 20)
+        let fill: UIColor = hex.flatMap(RichText.color(hex:)) ?? (colorScheme == .dark ? .white : .black)
+        let stroke: UIColor = (colorScheme == .dark ? UIColor.white : UIColor.black).withAlphaComponent(0.22)
+        let img = UIGraphicsImageRenderer(size: size).image { ctx in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
+            let path = UIBezierPath(ovalIn: rect)
+            fill.setFill()
+            path.fill()
+            stroke.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+            if selected {
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                fill.getRed(&r, green: &g, blue: &b, alpha: &a)
+                let luminance = 0.299 * r + 0.587 * g + 0.114 * b
+                let checkColor: UIColor = luminance > 0.65 ? .black : .white
+                let cfg = UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+                if let check = UIImage(systemName: "checkmark", withConfiguration: cfg)?
+                    .withTintColor(checkColor, renderingMode: .alwaysOriginal) {
+                    let cs = check.size
+                    check.draw(in: CGRect(x: (size.width - cs.width) / 2,
+                                          y: (size.height - cs.height) / 2,
+                                          width: cs.width, height: cs.height))
+                }
+            }
+        }
+        return img.withRenderingMode(.alwaysOriginal)
     }
 
     /// 금지어 자리로 가서 그 글자만 선택: 제목이면 제목 칸, 본문이면 그 글자 칸. 키보드가 올라오는 시간을 조금 기다린 뒤 선택
