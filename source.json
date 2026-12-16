@@ -18,6 +18,15 @@
       "versions": [
         {
           "version": "0.11.6",
+          "buildVersion": "2",
+          "date": "2026-12-16",
+          "localizedDescription": "차단 이미지(해시·유사 이미지·댓글 사진) 판별 중 순간 노출 방지, 화면 회전 후 하단 댓글 바 위치 보정, 댓글 429 점진적 백오프·숨은 웹뷰 세션 갱신 재시도, Cloudflare 확인 창 댓글 입력 먹통 수정, 백그라운드 글 업로드 무한로딩 방지 및 안정화, 듀오+다이나믹 아일랜드 상단바 여백 조정",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.11.6.2/DCApp.0.11.6.2.ipa",
+          "size": 32116004,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "0.11.6",
           "buildVersion": "1",
           "date": "2026-12-15",
           "localizedDescription": "글쓰기 도구에 취소선 서식 추가(임시저장 저장/복원 지원), 글쓰기 글자 색 선택 메뉴 실제 색상 원 표시, 게시글 추천/비추천 백그라운드 전송 지원, 글쓰기 백그라운드 업로드 지원(등록 클릭 즉시 창 닫힘·토스트 탭 이동·차단 안내 시 즉시 종료)",
