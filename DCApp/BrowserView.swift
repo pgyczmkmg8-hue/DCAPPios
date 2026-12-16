@@ -1745,7 +1745,7 @@ struct BrowserView: View {
         } else {
             ToolbarItem(placement: .principal) {
                 // 제목이 길면(디시 첫 화면 제목 등) 넓은 화면에서 양옆 버튼 자리를 밀어내 로그인 버튼이 사라짐 → 폭 제한
-                topTitle.frame(maxWidth: model.isDetailPane ? 520 : 240)
+                topTitle.frame(maxWidth: model.isDetailPane ? 520 : (duoTopBar && model.isWritePage ? 90 : 240))      // 듀오 글쓰기: 제목이 양옆 버튼 자리를 밀어 '···'로 접히지 않게
             }
         }
         if showsMenuButton {

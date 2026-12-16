@@ -273,6 +273,8 @@ final class WebViewModel: NSObject, ObservableObject {
     private var scrollToCommentsAfterLoad = false
     /// 네트워크 경로 변경 감지 (글쓰기 화면 열린 상태에서 LTE/5G ↔ 와이파이 전환 시 뒤쪽 글쓰기 폼을 새 연결로 갱신)
     private var pathMonitor: NWPathMonitor?
+    /// LTE↔와이파이가 바뀐 뒤 아직 글쓰기 페이지를 새로 받지 않았는지 (모든 웹 화면이 함께 씀)
+    private static var networkChangedSinceWrite = false
     private var lastNetworkKind: String?
     /// 댓글 429로 마지막에 처리한 시각 (디시가 곧바로 한 번 더 보내 연달아 오는 429는 한 번만)
 
@@ -793,37 +795,21 @@ final class WebViewModel: NSObject, ObservableObject {
         let samePost = key != nil
             ? webView.url.flatMap { PostKey.from($0) } == key
             : CommentDraftStore.pageKey(webView.url) == CommentDraftStore.pageKey(job.pageURL)
-        // 429 재시도를 모두 소진했는데 아직 같은 글에 머물러 있으면, 페이지를 새로고침(쿠키·토큰 갱신)한 뒤 최대 2회까지 자동 재등록
+        // 전송 쪽(CommentSender)이 이미 점점 늘어나는 간격으로 오래 재시도한 뒤에도 429·연결 오류로 끝났을 때만, 마지막으로 한 번 세션(쿠키·CSRF)을 갱신하고 다시 보냄.
+        // 갱신은 숨은 웹뷰로 원글을 한 번 받는 것뿐 (보던 화면은 건드리지 않음. 새로고침을 거듭하면 요청만 늘어 제한이 길어짐)
         let reload429Retries = info["reload429Retries"] as? Int ?? 0
-        if result.exhausted429 && samePost && reload429Retries < 2 {
+        let retryableCommentFailure = !result.succeeded && (result.exhausted429 || result.status == 429 || result.status == 0 || result.status >= 500)
+        if retryableCommentFailure && reload429Retries < 1 {
             let nextTry = reload429Retries + 1
             let store = webView.configuration.websiteDataStore
             sendingComments.insert(id)
             composer?.jobID = id
-            backgroundCommentStatus = "페이지 새로고침 후 댓글 재시도 중… (\(nextTry)/2)"
+            backgroundCommentStatus = "세션 갱신 후 댓글 재시도 중…"
             let bg = BackgroundTaskBox("dcapp.comment.reload429")
             Task { @MainActor in
-                self.webView.reload()
-                // 새로고침 완료 대기 (최대 8초)
-                try? await Task.sleep(for: .milliseconds(350))
-                for _ in 0..<40 {
-                    if !self.webView.isLoading { break }
-                    try? await Task.sleep(for: .milliseconds(200))
-                }
-                try? await Task.sleep(for: .milliseconds(350))
-                let stillSamePost = key != nil
-                    ? self.webView.url.flatMap { PostKey.from($0) } == key
-                    : CommentDraftStore.pageKey(self.webView.url) == CommentDraftStore.pageKey(job.pageURL)
-                guard stillSamePost else {
-                    self.sendingComments.remove(id)
-                    if self.sendingComments.isEmpty { self.backgroundCommentStatus = nil }
-                    if composer?.jobID == id { composer?.jobID = nil }
-                    bg.end()
-                    return
-                }
                 var updatedJob = job
-                if let csrf = (await self.call("return document.querySelector('meta[name=\"csrf-token\"]')?.getAttribute('content') || '';") as? String),
-                   !csrf.isEmpty {
+                try? await Task.sleep(for: .seconds(3))      // 제한이 풀리도록 잠깐 쉬었다가 갱신
+                if let csrf = await CommentSender.refreshPageAndCSRF(url: job.pageURL, dataStore: store, userAgent: job.userAgent) {
                     updatedJob.headers["X-CSRF-TOKEN"] = csrf
                 }
                 var updatedInfo = info
@@ -1331,6 +1317,7 @@ final class WebViewModel: NSObject, ObservableObject {
                 guard let self else { return }
                 let prev = self.lastNetworkKind
                 self.lastNetworkKind = kind
+                if let prev, prev != kind { Self.networkChangedSinceWrite = true }      // 글쓰기를 열지 않은 사이에 바뀐 것도 기억 (다음 글쓰기 진입 때 새로 받음)
                 guard let prev, prev != kind,
                       let s = self.nativeWrite, !s.submitting, !s.showingWeb,
                       let cur = self.webView.url,
@@ -1411,6 +1398,37 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.scrollView.setNeedsLayout()
         webView.evaluateJavaScript("window.dispatchEvent(new Event('resize')); true", completionHandler: nil)
         pushDuoFlags()   // 자리가 바뀌었으니 이 화면의 옆 줄 여백도 맞춤
+        scheduleViewportCheck()
+    }
+
+    /// 회전·접기 직후 웹의 화면 높이(innerHeight)가 예전 값에 머물면 아래 고정 요소(댓글 입력 바 position:fixed;bottom:0)가
+    /// 옛 높이에 붙어 화면 중간에 뜸 → 실제 웹뷰 높이와 비교해 어긋나 있으면 높이를 1pt 흔들어 WebKit이 새 크기를 다시 받게 함
+    private var viewportCheckToken = UUID()
+    private func scheduleViewportCheck() {
+        let token = UUID()
+        viewportCheckToken = token
+        Task { @MainActor [weak self] in
+            for ms in [250, 600, 1200, 2200] {
+                try? await Task.sleep(for: .milliseconds(ms == 250 ? 250 : ms == 600 ? 350 : ms == 1200 ? 600 : 1000))
+                guard let self, self.viewportCheckToken == token, self.webView.window != nil else { return }
+                await self.fixStaleViewport()
+            }
+        }
+    }
+
+    private func fixStaleViewport() async {
+        let sv = webView.scrollView
+        let expected = webView.bounds.height - sv.adjustedContentInset.top - sv.adjustedContentInset.bottom
+        guard expected > 100,
+              let inner = (await call("return window.innerHeight;") as? NSNumber)?.doubleValue else { return }
+        guard abs(CGFloat(inner) - expected) > 24 else { return }      // 맞으면 그대로
+        guard let box = webView.superview else { return }
+        webView.frame = CGRect(x: 0, y: 0, width: box.bounds.width, height: box.bounds.height + 1)
+        webView.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(60))
+        webView.frame = box.bounds
+        webView.layoutIfNeeded()
+        _ = try? await webView.evaluateJavaScript("window.dispatchEvent(new Event('resize')); true")
     }
 
     /// 세로 컨트롤바가 웹 화면 위에 떠서 가리는 폭 (왼쪽/오른쪽) — 글 아래 수정·삭제 버튼 줄을 그만큼 비워 겹치지 않게
@@ -2319,40 +2337,72 @@ final class WebViewModel: NSObject, ObservableObject {
 
     // MARK: 글 등록을 숨은 웹뷰로 (글쓰기 화면은 바로 닫음)
 
-    private enum BackgroundPostOutcome { case success(URL?), failure(String) }
+    private enum BackgroundPostOutcome { case success(URL?), failure(String, retryable: Bool) }
 
-    /// 쓰던 글을 숨은 웹뷰에 넘겨 올리고 글쓰기 화면은 바로 닫음. 성공하면 "눌러서 보기" 토스트, 실패하면 임시저장에 둔 채 "눌러서 다시 열기" 토스트
+    /// 디시 안내 문구가 일시적 오류(429·다시 시도 등)로 자동 재시도해 볼 만한지 판별 (차단·금칙어·도배·보안코드 등은 제외)
+    private static func isRetryablePostMessage(_ msg: String) -> Bool {
+        if looksLikeBan(msg) { return false }
+        let nonRetryable = ["차단", "권한", "로그인", "금칙어", "금지어", "도배", "연속", "코드", "비밀번호", "제목", "내용", "말머리", "통신사", "제한", "글쓰기 불가"]
+        if nonRetryable.contains(where: { msg.contains($0) }) { return false }
+        let retryable = ["다시 시도", "잠시 후", "잠시 뒤", "429", "일시적", "네트워크", "접속"]
+        return retryable.contains(where: { msg.contains($0) })
+    }
+
+    /// 쓰던 글을 숨은 웹뷰에 넘겨 올리고 글쓰기 화면은 바로 닫음. 일시적 실패 시 최대 2회 자동 재시도. 성공하면 "눌러서 보기" 토스트, 실패하면 임시저장에 둔 채 "눌러서 다시 열기" 토스트
     private func startBackgroundPost(_ s: NativeWriteSession, title: String, payload: [String: Any], writeURL: URL) {
         let gid = s.galleryID
         let id = UUID()
-        let up = WebViewModel(url: writeURL)
-        up.isUploader = true
-        postUploaders[id] = up
-        // 화면에 붙어 있어야 페이지 스크립트가 확실히 돎 (완전 투명, 터치 안 받음)
-        if let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first(where: \.isKeyWindow) {
-            up.webView.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
-            up.webView.alpha = 0
-            up.webView.isUserInteractionEnabled = false
-            win.addSubview(up.webView)
-        }
         let photos = s.images.count
         backgroundPostStatus = photos > 0 ? "글 올리는 중… (사진 \(photos)장)" : "글 올리는 중…"
         closeNativeWrite(silent: true)       // 쓰던 내용은 위에서 이미 임시저장에 있음
         let bg = BackgroundTaskBox("dcapp.post")      // 앱을 잠깐 벗어나도 마저 올림
         Task {
-            let outcome = await up.runBackgroundUpload(payload: payload)
-            up.webView.stopLoading()
-            up.webView.removeFromSuperview()
+            // 글쓰기 화면이 닫히며 메인 웹뷰가 글쓰기 페이지를 떠날 때까지 잠깐 기다림 (같은 글쓰기 양식을 두 곳에서 동시에 열면 디시가 새 양식·확인을 요구해 꼬일 수 있음)
+            for _ in 0..<16 {
+                if let u = webView.url, AutoImageStore.writeGalleryID(from: u) != nil { try? await Task.sleep(for: .milliseconds(250)) } else { break }
+            }
+            let startedAt = Date()
+            let maxRetries = 1      // 등록 전에 실패한 경우만 한 번 더 (등록 뒤의 불확실한 실패는 다시 보내면 글이 두 번 올라가므로 하지 않음)
+            var finalOutcome: BackgroundPostOutcome = .failure("등록하지 못했어요", retryable: false)
+            for attempt in 0...maxRetries {
+                if attempt > 0 {
+                    backgroundPostStatus = "글 올리는 중… (재시도 \(attempt)/\(maxRetries))"
+                    try? await Task.sleep(for: .seconds(2))
+                }
+                let up = WebViewModel(url: writeURL)
+                up.isUploader = true
+                postUploaders[id] = up
+                // 화면에 붙어 있어야 페이지 스크립트가 확실히 돎 (완전 투명, 터치 안 받음)
+                if let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first(where: \.isKeyWindow) {
+                    up.webView.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+                    up.webView.alpha = 0.01      // 완전 투명(0)이면 WebKit이 타이머·렌더링을 줄여 확인·등록이 멈출 수 있어 거의 투명하게
+                    up.webView.isUserInteractionEnabled = false
+                    win.addSubview(up.webView)
+                }
+                let outcome = await up.runBackgroundUpload(payload: payload)
+                up.webView.stopLoading()
+                up.webView.removeFromSuperview()
+                finalOutcome = outcome
+                switch outcome {
+                case .success:
+                    break
+                case .failure(_, let retryable) where retryable && attempt < maxRetries && Date().timeIntervalSince(startedAt) < 90:
+                    continue
+                case .failure:
+                    break
+                }
+                break
+            }
             postUploaders[id] = nil
             if postUploaders.isEmpty { backgroundPostStatus = nil }
             bg.end()
-            switch outcome {
+            switch finalOutcome {
             case .success(let url):
                 DraftStore.shared.removeAuto(galleryID: gid)
                 let section = gid.hasPrefix("mi$") ? "mini" : (gid.hasPrefix("pr$") ? "person" : "board")
                 let target = url ?? URL(string: "https://m.dcinside.com/\(section)/\(DCGalleryID.bare(gid))")!
                 showToast("글이 등록됐어요 · 탭해서 보기", seconds: 7) { [weak self] in self?.load(target) }
-            case .failure(let reason):
+            case .failure(let reason, _):
                 // 임시저장(사진 포함)은 그대로 남아 있음 → 눌러서 이어 쓰기
                 let draft = DraftStore.shared.drafts.first { $0.isAuto && $0.galleryID == gid }
                 let reopen = draft?.writeURL ?? writeURL
@@ -2365,45 +2415,86 @@ final class WebViewModel: NSObject, ObservableObject {
         }
     }
 
-    /// (숨은 화면에서) 글쓰기 페이지가 준비되길 기다렸다가 등록하고, 글 화면이나 목록으로 넘어가는지 확인
-    private func runBackgroundUpload(payload: [String: Any]) async -> BackgroundPostOutcome {
-        var ready = false
-        for _ in 0..<80 {      // 최대 약 40초
-            if let msg = uploaderAlertMessage { return .failure(msg) }
-            try? await Task.sleep(for: .milliseconds(500))
-            if let msg = uploaderAlertMessage { return .failure(msg) }
-            if let u = webView.url, AutoImageStore.writeGalleryID(from: u) == nil, !webView.isLoading {
-                return .failure("글쓰기 페이지가 열리지 않았어요 (로그인이 필요하거나 차단됐을 수 있어요)")
+    /// 정해진 시간 안에 끝나지 않거나 숨은 업로더에 JS alert가 뜨면 즉시 nil 반환.
+    /// callAsyncJavaScript는 취소할 수 없어 영영 안 끝날 수 있으므로, 먼저 오는 쪽(결과·알림·시간 초과)으로 바로 돌아옴
+    private func jsResult(_ body: String, _ args: [String: Any] = [:], timeout: Double) async -> Any? {
+        final class Flag { var done = false }
+        let flag = Flag()
+        return await withCheckedContinuation { (cont: CheckedContinuation<Any?, Never>) in
+            Task { @MainActor in
+                let r = await self.call(body, args)
+                if !flag.done { flag.done = true; cont.resume(returning: r) }
             }
-            ready = (await call("return !!(window.__dcapp && window.__dcapp.nativeSubmit && document.getElementById('subject'));") as? Bool) == true
+            Task { @MainActor in
+                let deadline = Date().addingTimeInterval(timeout)
+                while !flag.done && Date() < deadline {
+                    if self.isUploader && self.uploaderAlertMessage != nil { break }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                if !flag.done { flag.done = true; cont.resume(returning: nil) }
+            }
+        }
+    }
+
+    /// (숨은 화면에서) 글쓰기 페이지가 완전히 준비(DOM + jQuery + summernote 초기화)되길 기다렸다가 등록하고, 글 화면이나 목록으로 넘어가는지 확인.
+    /// 단계마다 상한이 있어 어디서도 영원히 기다리지 않음: 준비 20초 · 등록 호출(사진 있으면 45초, 없으면 20초) · 등록 뒤 확인 20초
+    private func runBackgroundUpload(payload: [String: Any]) async -> BackgroundPostOutcome {
+        func alertFailure() -> BackgroundPostOutcome? {
+            uploaderAlertMessage.map { .failure($0, retryable: Self.isRetryablePostMessage($0)) }
+        }
+        var ready = false
+        let readyDeadline = Date().addingTimeInterval(20)
+        while Date() < readyDeadline {
+            if let f = alertFailure() { return f }
+            try? await Task.sleep(for: .milliseconds(400))
+            if let f = alertFailure() { return f }
+            if let u = webView.url, AutoImageStore.writeGalleryID(from: u) == nil, !webView.isLoading {
+                return .failure("글쓰기 페이지가 열리지 않았어요 (로그인이 필요하거나 차단됐을 수 있어요)", retryable: false)
+            }
+            // 페이지 로딩과 summernote 편집기·#upload 이벤트 바인딩까지 완전히 끝난 뒤에 등록해야 사진 업로드가 동작함
+            if webView.isLoading { continue }
+            ready = (await jsResult(
+                "return document.readyState === 'complete' && !!(window.__dcapp && window.__dcapp.nativeSubmit && document.getElementById('subject') && window.jQuery && (document.querySelector('.note-editable') || document.getElementById('textbox')));",
+                timeout: 4
+            ) as? Bool) == true
             if ready { break }
         }
-        if let msg = uploaderAlertMessage { return .failure(msg) }
-        guard ready else { return .failure("글쓰기 페이지를 불러오지 못했어요") }
-        let r = await call("return await window.__dcapp.nativeSubmit(p);", ["p": payload]) as? String ?? "error"
-        if let msg = uploaderAlertMessage { return .failure(msg) }
+        if let f = alertFailure() { return f }
+        guard ready else { return .failure("글쓰기 페이지를 불러오지 못했어요", retryable: true) }
+        // $(document).ready 핸들러(사진 #upload change 리스너 등) 부착 안정화 대기
+        try? await Task.sleep(for: .milliseconds(400))
+        if let f = alertFailure() { return f }
+        let hasPhotos = ((payload["blocks"] as? [[String: Any]]) ?? []).contains { ($0["t"] as? String) == "image" }
+        // 등록 호출이 시간 안에 안 돌아오면(nil) 올라갔는지 알 수 없으므로 다시 보내지 않고 알림 (단, JS alert가 뜬 경우는 alertFailure로 즉시 반환)
+        let rawResult = await jsResult("return await window.__dcapp.nativeSubmit(p);", ["p": payload], timeout: hasPhotos ? 45 : 20)
+        if let f = alertFailure() { return f }
+        guard let r = rawResult as? String else {
+            return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인해 주세요", retryable: false)
+        }
         switch r {
         case "submitted": break
-        case _ where r.hasPrefix("blocked:"): return .failure(String(r.dropFirst("blocked:".count)))
-        case "needcheck": return .failure("보안 확인(Cloudflare)이 필요해요")
-        case "imgtimeout": return .failure("사진을 올리는 데 실패했어요")
-        case _ where r.hasPrefix("imgmissing"): return .failure("사진이 다 올라가지 않았어요")
-        default: return .failure("등록하지 못했어요 (\(r))")
+        case _ where r.hasPrefix("blocked:"): return .failure(String(r.dropFirst("blocked:".count)), retryable: false)
+        case "needcheck": return .failure("보안 확인(Cloudflare)이 필요해요", retryable: false)
+        case "imgtimeout": return .failure("사진을 올리는 데 실패했어요", retryable: true)       // 등록 전 단계라 다시 해도 안전
+        case _ where r.hasPrefix("imgmissing"): return .failure("사진이 다 올라가지 않았어요", retryable: true)
+        case "notwrite", "nofield", "noinput", "noscript": return .failure("글쓰기 양식을 읽지 못했어요 (\(r))", retryable: true)
+        default: return .failure("등록하지 못했어요 (\(r))", retryable: false)
         }
         // 등록 뒤: 글 화면(또는 목록)으로 넘어가면 성공, 안내 창이 뜨면 그 내용으로 실패
-        for _ in 0..<60 {
-            if let msg = uploaderAlertMessage { return .failure(msg) }
+        let doneDeadline = Date().addingTimeInterval(20)
+        while Date() < doneDeadline {
+            if let f = alertFailure() { return f }
             try? await Task.sleep(for: .seconds(1))
-            if let msg = uploaderAlertMessage { return .failure(msg) }
-            if let u = webView.url, AutoImageStore.writeGalleryID(from: u) == nil, !webView.isLoading {
+            if let f = alertFailure() { return f }
+            if let u = webView.url, AutoImageStore.writeGalleryID(from: u) == nil {
                 if PostKey.from(u) != nil { return .success(u) }
                 if Gallery.parse(u) != nil { return .success(nil) }
             }
-            if let msg = await call("return window.__dcapp && window.__dcapp.submitPopupText ? window.__dcapp.submitPopupText() : '';") as? String, !msg.isEmpty {
-                return .failure(msg)
+            if let msg = await jsResult("return window.__dcapp && window.__dcapp.submitPopupText ? window.__dcapp.submitPopupText() : '';", timeout: 3) as? String, !msg.isEmpty {
+                return .failure(msg, retryable: Self.isRetryablePostMessage(msg))
             }
         }
-        return .failure("등록 응답이 없어요. 글쓰기 제한(통신사 IP 등)이나 연결 상태를 확인해 주세요")
+        return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인하거나 글쓰기 제한(통신사 IP 등)을 확인해 주세요", retryable: false)
     }
 
     /// 등록할 때 디시 imgSize 칸에 넣을 크기: 사진마다 크기가 다를 수 있으니 그중 가장 큰 것
@@ -3125,8 +3216,7 @@ extension WebViewModel: WKScriptMessageHandler {
                 }
                 // 같은 사진이 아니면 (실험적 기능이 켜져 있을 때) 생김새가 비슷한지 확인
                 if !blocked { blocked = await filters.checkSimilarImage(key: key, src: urlString) }
-                guard blocked else { return }
-                await call("if (window.__dcapp) window.__dcapp.markBlockedImageKey(k); return true;", ["k": key])
+                await call("if (window.__dcapp && window.__dcapp.finishImageCheck) window.__dcapp.finishImageCheck(k, b); else if (b && window.__dcapp) window.__dcapp.markBlockedImageKey(k); return true;", ["k": key, "b": blocked])
             }
         case "headfunnel":   // 말머리 줄 깔때기의 자리 (없으면 on = false) → 불러오는 링을 그 위에 그림
             if body["on"] as? Bool == true, let x = body["x"] as? NSNumber, let top = body["top"] as? NSNumber, let dy = body["dy"] as? NSNumber {
@@ -3669,6 +3759,12 @@ extension WebViewModel: WKNavigationDelegate {
         // 앱 글쓰기 화면: 글쓰기 페이지면 덮고, 다른 페이지로 가면(등록 완료 등) 닫음
         var nativeHandled = false
         if let gid = writeGID, Self.nativeWriteEnabled, !isUploader, nativeSkipURL != webView.url {
+            // 네트워크가 바뀐 뒤 처음 여는 글쓰기: 옛 연결·캐시로 받은 양식이 아니라 서버에서 새로 받음 (앱 글쓰기 화면은 이미 떠 있어 이어서 양식을 읽음)
+            if Self.networkChangedSinceWrite {
+                Self.networkChangedSinceWrite = false
+                webView.reloadFromOrigin()
+                return
+            }
             if let s = retrySession, nativeWrite === s {
                 retrySession = nil
                 continueRetry(s)           // 재시도: 같은 화면·내용을 유지한 채 다시 등록

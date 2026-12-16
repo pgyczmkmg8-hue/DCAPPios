@@ -97,6 +97,12 @@ nonisolated enum CommentSender {
         await BackgroundCommentRunner.shared.send(job, dataStore: dataStore, onStatus: onStatus)
     }
 
+    /// 다른 글로 이동한 뒤 댓글 429·오류 재시도 시, 숨은 웹뷰로 원글을 새로 불러와 쿠키와 CSRF 토큰을 갱신
+    @MainActor
+    static func refreshPageAndCSRF(url: URL, dataStore: WKWebsiteDataStore, userAgent: String) async -> String? {
+        await BackgroundCommentRunner.shared.refreshPageAndCSRF(url: url, dataStore: dataStore, userAgent: userAgent)
+    }
+
     /// base: 요청을 보낼 서버 (시험할 때만 바꿈). 쿠키를 고르는 기준은 항상 디시 주소
     /// 429(요청 제한)가 오면 다른 글로 이동해도 끊기지 않도록 Swift 백그라운드에서 직접 재시도
     static func send(_ job: CommentSendJob, cookies: [HTTPCookie], base: URL = origin) async -> CommentSendResult {
@@ -413,8 +419,9 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
         };
         """
 
-        // 429(요청 제한) 시 짧은 간격(1→1→2→2→3→3초 + 지터 100~200ms)으로 빠르게 재시도 (매 시도 새 Block_key 발급)
-        let backoffs: [Int] = [1, 1, 2, 2, 3, 3]
+        // 429(요청 제한)는 몇 초 지나야 풀리므로 점점 늘어나는 간격으로 같은 세션에서 다시 보냄 (매번 새 Block_key 발급).
+        // 간격: 1.5 → 2.5 → 4 → 6 → 8 → 8 → 8 → 8초 (+지터, 서버가 Retry-After를 주면 그 값 이상으로). 연결 실패(0)·5xx는 앞의 3번만
+        let backoffs: [Double] = [1.5, 2.5, 4, 6, 8, 8, 8, 8]
         let args: [String: Any] = [
             "hdrs": filteredHeaders,
             "bodyStr": job.body,
@@ -433,16 +440,18 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             res.blockKey = dict["key"] as? String ?? ""
             res.rejected = dict["rejected"] as? Bool ?? false
             res.retryAfter = (dict["retryAfter"] as? NSNumber)?.intValue ?? 0
-            if res.status == 429 {
-                if attempt < backoffs.count {
-                    let waitSec = backoffs[attempt]
-                    let jitterMs = Int.random(in: 100...200)
-                    onStatus?("잠시 후 다시 시도 중… (\(attempt + 1)/\(backoffs.count))")
-                    try? await Task.sleep(for: .milliseconds(waitSec * 1000 + jitterMs))
+            let transient = res.status == 0 || res.status >= 500
+            if res.status == 429 || transient {
+                let limit = transient ? 3 : backoffs.count
+                if attempt < limit {
+                    let waitSec = max(backoffs[attempt], min(Double(res.retryAfter), 10.0))
+                    let jitterMs = Int.random(in: 100...400)
+                    onStatus?("요청 제한으로 재시도 중… (\(attempt + 1)/\(limit))")
+                    try? await Task.sleep(for: .milliseconds(Int(waitSec * 1000) + jitterMs))
                     if Task.isCancelled { return res }
                     continue
                 }
-                res.exhausted429 = true
+                if res.status == 429 { res.exhausted429 = true }
             }
             return res
         }
@@ -507,6 +516,32 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
         return wv
     }
 
+    /// 숨은 웹뷰로 원글 페이지를 실제 GET 로드해 세션·쿠키·CSRF 토큰을 갱신 (메인 웹뷰를 방해하지 않음)
+    func refreshPageAndCSRF(url: URL, dataStore: WKWebsiteDataStore, userAgent: String) async -> String? {
+        await acquireLock()
+        defer { releaseLock() }
+        let wv = ensureWebView(dataStore: dataStore, userAgent: userAgent)
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            self.loadContinuation = cont
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            wv.load(req)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                if let c = self?.loadContinuation {
+                    self?.loadContinuation = nil
+                    c.resume()
+                }
+            }
+        }
+        originPrepared = true
+        let csrf = (try? await wv.callAsyncJavaScript(
+            "return document.querySelector('meta[name=\"csrf-token\"]')?.getAttribute('content') || '';",
+            arguments: [:], in: nil, contentWorld: .page
+        )) as? String
+        return (csrf?.isEmpty == false) ? csrf : nil
+    }
+
     private func prepareOrigin(_ wv: WKWebView, pageURL: URL) async {
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             self.loadContinuation = cont
@@ -520,6 +555,11 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        loadContinuation?.resume()
+        loadContinuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         loadContinuation?.resume()
         loadContinuation = nil
     }

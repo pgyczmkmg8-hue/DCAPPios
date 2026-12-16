@@ -28,6 +28,7 @@ enum ContentScript {
   var voteLast = 'up';   // 마지막으로 누른 추천(up)·비추천(down) — 코드 확인 버튼·Enter가 이것을 다시 누름
   var voteWait = null;   // 누른 뒤 숫자가 바뀌는지 기다리는 추천·비추천 (성공하면 코드 상자를 접음)
   var runtimeImg = {};   // 사진 생김새(해시)가 차단한 사진과 같다고 알아낸 키 (페이지마다 새로, setConfig에서 비움)
+  var imgPending = {};   // 앱에서 생김새·유사도 검사 중인 키 (검사 완료 전 원본 깜빡임 방지)
   var imgChecked = {};   // 생김새 확인을 이미 앱에 요청한 키
   var IP_RE = /\((\d{1,3}\.\d{1,3})\)/;
   var NOTICE_CLASS_RE = /(^|[-_\s])(toast|noti|notice|alarm|alert|push|popup|pop|layer|banner|float)([-_\s]|$)/i;
@@ -392,6 +393,12 @@ enum ContentScript {
       '.dcapp-imgblk[data-dcapp-blocked="1"]:not([data-dcapp-img-revealed="1"])[data-dcapp-style="gray"]{background:#c7c7cc}',
       '.darkmode .dcapp-imgblk[data-dcapp-blocked="1"]:not([data-dcapp-img-revealed="1"])[data-dcapp-style="gray"]{background:#3a3a3c}',
       '.dcapp-imgblk[data-dcapp-blocked="1"]:not([data-dcapp-img-revealed="1"])[data-dcapp-style="gray"] > img,.dcapp-imgblk[data-dcapp-blocked="1"]:not([data-dcapp-img-revealed="1"])[data-dcapp-style="gray"] > video{visibility:hidden!important}',
+      // 생김새·유사 이미지 판별 중에는 배지 없이 먼저 가려 두어 차단 사진이 순간적으로 비치는 현상 방지
+      '.dcapp-imgblk[data-dcapp-checking="1"]{overflow:hidden;border-radius:8px}',
+      '.dcapp-imgblk[data-dcapp-checking="1"][data-dcapp-style="blur"] > img,.dcapp-imgblk[data-dcapp-checking="1"][data-dcapp-style="blur"] > video{filter:blur(22px) brightness(.88)!important;-webkit-filter:blur(22px) brightness(.88)!important}',
+      '.dcapp-imgblk[data-dcapp-checking="1"][data-dcapp-style="gray"]{background:#c7c7cc}',
+      '.darkmode .dcapp-imgblk[data-dcapp-checking="1"][data-dcapp-style="gray"]{background:#3a3a3c}',
+      '.dcapp-imgblk[data-dcapp-checking="1"][data-dcapp-style="gray"] > img,.dcapp-imgblk[data-dcapp-checking="1"][data-dcapp-style="gray"] > video{visibility:hidden!important}',
       // 경고 칸 아래쪽 안내 (디시 사진에는 '스크롤 해주세요'라고만 적혀 있어서, 눌러야 풀린다는 걸 알려 줌)
       // 스포일러 경고 칸: 디시 경고 그림 대신 앱 스타일 카드 (문구 + 탭하여 보기, 다크모드). 누르면 보이는 동작(revealSpoiler)은 그대로
       '.thum-txtin #spoiler{height:auto!important;min-height:0!important;max-height:none!important;padding:0!important;margin:0 0 10px!important;background:none!important;border:0!important;box-sizing:border-box!important}',
@@ -1865,23 +1872,41 @@ enum ContentScript {
     var url = galleryMediaURL(m);
     return !!url && !isUIIcon(m, url) && m.complete && (m.naturalWidth || m.width || 0) > 40;
   }
+  function startImgCheck(key, url) {
+    if (imgChecked[key]) return;
+    imgChecked[key] = true;
+    imgPending[key] = true;
+    post('checkimg', { key: key, url: url });
+    setTimeout(function () {
+      if (imgPending[key]) { delete imgPending[key]; apply(); }
+    }, 4000);
+  }
   function applyCommentImageBlocks(enabled, listed, style) {
     var on = enabled && !!cfg.imgSimilar;
     Array.prototype.slice.call(document.querySelectorAll('[data-dcapp-unit="comment"] img')).forEach(function (m) {
       var body = articleBody();
       if (body && body.contains(m)) return;
       var wrap = m.parentNode && m.parentNode.classList && m.parentNode.classList.contains('dcapp-imgblk') ? m.parentNode : null;
-      if (!on || !commentPhoto(m)) { if (wrap) unwrapImg(wrap); return; }
+      if (!on || dcconKey(m)) { if (wrap) unwrapImg(wrap); return; }
       var url = galleryMediaURL(m), key = imgBlockKey(url);
-      if (!key) return;
+      if (!key || isUIIcon(m, url)) { if (wrap) unwrapImg(wrap); return; }
       if (listed[key] || runtimeImg[key]) {
+        if (m.complete && (m.naturalWidth || m.width || 0) <= 40) { if (wrap) unwrapImg(wrap); return; }
         if (!wrap) wrap = wrapImg(m);
+        wrap.removeAttribute('data-dcapp-checking');
         wrap.setAttribute('data-dcapp-blocked', '1');
         wrap.setAttribute('data-dcapp-style', style);
         return;
       }
+      if (!imgChecked[key]) startImgCheck(key, url);
+      if (imgPending[key]) {
+        if (!wrap) wrap = wrapImg(m);
+        wrap.removeAttribute('data-dcapp-blocked');
+        wrap.setAttribute('data-dcapp-checking', '1');
+        wrap.setAttribute('data-dcapp-style', style);
+        return;
+      }
       if (wrap) unwrapImg(wrap);
-      if (!imgChecked[key]) { imgChecked[key] = true; post('checkimg', { key: key, url: url }); }
     });
   }
   /// 차단한 사진만 감싸서 가림. 차단이 풀리면 원래대로. 키로 안 걸리는 사진은 (차단한 사진의 생김새 해시가 있거나 유사 이미지 차단이 켜졌을 때) 앱에 한 번 확인 요청
@@ -1903,13 +1928,22 @@ enum ContentScript {
         // 다 받은 작은 사진(40px 이하)은 가리지 않음 — 아직 안 받은 사진은 크기를 몰라도 바로 가림 (원본이 잠깐 보이는 것 방지)
         if (m.tagName === 'IMG' && m.complete && (m.naturalWidth || m.width || 0) <= 40) { if (wrap) unwrapImg(wrap); return; }
         if (!wrap) wrap = wrapImg(m);
+        wrap.removeAttribute('data-dcapp-checking');
         wrap.setAttribute('data-dcapp-blocked', '1');
         wrap.setAttribute('data-dcapp-style', style);
         return;
       }
+      if (needCheck && !isUIIcon(m, url) && !(m.tagName === 'IMG' && m.complete && (m.naturalWidth || m.width || 0) <= 40)) {
+        if (!imgChecked[key]) startImgCheck(key, url);
+        if (imgPending[key]) {
+          if (!wrap) wrap = wrapImg(m);
+          wrap.removeAttribute('data-dcapp-blocked');
+          wrap.setAttribute('data-dcapp-checking', '1');
+          wrap.setAttribute('data-dcapp-style', style);
+          return;
+        }
+      }
       if (wrap) unwrapImg(wrap);
-      if (!imgEligible(m)) return;      // 생김새 확인은 크기를 알고 나서(받은 뒤) 함
-      if (needCheck && !imgChecked[key]) { imgChecked[key] = true; post('checkimg', { key: key, url: url }); }
     });
   }
 
@@ -5633,9 +5667,36 @@ enum ContentScript {
   // 위젯이 다시 그려져 잠깐 대기(pending) 상태가 되어도 체크는 이어지는 것으로 봄 (입력창·가림막을 그 사이에 되돌리지 않게)
   var tsEp = { active: false, done: false, since: 0 }, tsCheckLast = false, checkSignalAt = 0;
   function tsInteractive() { return !!(window.dcTs && dcTs.state === 'interactive'); }
+  /// 눌릴 크기의 체크박스(iframe)가 실제로 그려져 있는지 (칸만 있고 안이 비어 있으면 false)
+  function iframeVisible(root) {
+    try {
+      var f = root && root.querySelector ? root.querySelector('iframe') : null;
+      if (!f) return false;
+      var r = f.getBoundingClientRect();
+      return r.width > 20 && r.height > 20 && getComputedStyle(f).visibility !== 'hidden';
+    } catch (e) { return false; }
+  }
+  /// 사용자가 누를 수 있는 체크박스가 지금 어디에든 있는지 (원래 칸 또는 보조 카드)
+  function tsWidgetVisible() {
+    var h = tsHost();
+    if (h && iframeVisible(h) && tsShown(h) !== 'hidden') return true;
+    return !!(tsAux.el && iframeVisible(tsAux.el.querySelector('.dcapp-tsaux-slot')));
+  }
   function tsCheckActive() {
     if (tsHasToken()) return false;
-    return tsEp.active || (!tsEp.done && tsInteractive());
+    if (!(tsEp.active || (!tsEp.done && tsInteractive()))) return false;
+    // 체크박스가 실제로 보이지 않는데 입력을 막지 않음 (막 시작한 직후 2.5초만 위젯이 뜰 때까지 기다림)
+    return tsWidgetVisible() || Date.now() - (tsEp.since || 0) < 2500;
+  }
+  /// 체크 상태를 완전히 풀어 댓글 입력이 다시 되게 함 (보조 카드 닫기·체크박스가 안 뜸). 위젯이 다시 '대기' 상태가 되기 전까지 다시 막지 않음
+  function abortCheck() {
+    tsEp.active = false; tsEp.done = true;
+    tsAux.closed = true;
+    removeTsAux();
+    hideAllCheck();
+    document.documentElement.classList.remove('dcapp-tscheck', 'dcapp-write-tscheck');
+    document.querySelectorAll('.dcapp-write-tsx').forEach(function (el) { el.classList.remove('dcapp-write-tsx'); });
+    if (tsCheckLast) { tsCheckLast = false; post('tscheck', { on: false }); }
   }
   /// 체크가 필요한 동안 로딩 가림막(.loading-box)을 숨김 (반투명 전체 화면이라 체크박스 위를 덮음). 상태가 바뀔 때만 앱에 알림
   function syncTsCheckClass() {
@@ -5672,12 +5733,22 @@ enum ContentScript {
   setInterval(syncTsCheckClass, 300);
   /// 보조 칸: 체크를 눌러야 하는데 위젯이 화면에서 눌릴 수 없는 자리(숨은 칸·가려짐)에 있으면, 화면 아래쪽 카드에 위젯을 다시 그림
   /// 체크 한 번에 한 번만 띄우고, 닫기 버튼으로 닫으면 그 체크 동안은 다시 띄우지 않음. 토큰이 생기거나 90초가 지나면 없앰
-  var tsAux = { el: null, uses: 0, closed: false };
+  var tsAux = { el: null, uses: 0, closed: false, at: 0 };
   function tsAuxSync() {
     if (!tsEp.active) { removeTsAux(); tsAux.closed = false; return; }
-    if (tsAux.closed || tsAux.el) return;
+    if (tsAux.el) {
+      // 보조 카드를 띄웠는데 5초 안에 체크박스가 안 그려지면 빈 흰 창으로 막지 말고 풀어 줌
+      if (!iframeVisible(tsAux.el.querySelector('.dcapp-tsaux-slot')) && Date.now() - tsAux.at > 5000) abortCheck();
+      return;
+    }
+    if (tsAux.closed) return;
     if (Date.now() - tsEp.since < 800) return;
-    if (tsShown(tsHost()) === 'hidden') ensureTsAux();
+    if (tsShown(tsHost()) === 'hidden' || !iframeVisible(tsHost())) {
+      // 원래 칸이 숨었거나 비어 있음 → 보조 카드에 위젯을 다시 그림. 그릴 함수가 없으면 띄우지 않고 풀어 줌
+      var rd0 = window.__dcappOrigTsRender || window.dcTsRender;
+      if (typeof rd0 !== 'function') { if (Date.now() - tsEp.since > 3000) abortCheck(); return; }
+      ensureTsAux();
+    }
   }
   function ensureTsAux() {
     var box = document.createElement('div');
@@ -5687,8 +5758,8 @@ enum ContentScript {
       '<div class="dc-ts-slot dcapp-tsaux-slot"></div>' +
       '<button type="button" class="dcapp-tsaux-x" aria-label="닫기">×</button>';
     (document.body || document.documentElement).appendChild(box);
-    tsAux.el = box; tsAux.uses++;
-    box.querySelector('.dcapp-tsaux-x').addEventListener('click', function () { tsAux.closed = true; removeTsAux(); });
+    tsAux.el = box; tsAux.uses++; tsAux.at = Date.now();
+    box.querySelector('.dcapp-tsaux-x').addEventListener('click', function () { abortCheck(); });
     try { var rd = window.__dcappOrigTsRender || window.dcTsRender; if (typeof rd === 'function') rd(box.querySelector('.dc-ts-slot')); } catch (e) {}
   }
   function removeTsAux() {
@@ -7018,7 +7089,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v409-bg-vote','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v411-imgblk-noflash','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());
@@ -7316,6 +7387,7 @@ enum ContentScript {
       cfg = c || {};
       syncImgNum();
       runtimeImg = {};
+      imgPending = {};
       imgChecked = {};
       // 탭해서 펼쳐 본 글도 차단 설정이 바뀌면 다시 접히게 (펼친 뒤 다시 차단했을 때 바로 가려지도록)
       document.querySelectorAll('[data-dcapp-revealed]').forEach(function (el) { el.removeAttribute('data-dcapp-revealed'); });
@@ -7331,7 +7403,8 @@ enum ContentScript {
       return true;
     },
     clearSelection: function () { clearSelection(); return true; },
-    markBlockedImageKey: function (key) { if (key) runtimeImg[key] = true; apply(); return true; },
+    markBlockedImageKey: function (key) { if (key) { delete imgPending[key]; runtimeImg[key] = true; } apply(); return true; },
+    finishImageCheck: function (key, blocked) { if (key) { delete imgPending[key]; if (blocked) runtimeImg[key] = true; } apply(); return true; },
     loginState: loginState,
     deferredImage: deferredImage,
     openGalleryInfo: openGalleryInfo,

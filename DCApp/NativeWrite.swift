@@ -838,12 +838,13 @@ struct NativeWriteView: View {
         guard BrowserView.isDuoSizedScreen, !BrowserView.hasSideColumnOnly,
               let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
                 .flatMap(\.windows).first(where: \.isKeyWindow), window.safeAreaInsets.top > 20 else { return nil }
-        return window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right - 200     // 200 = 시계·카메라 자리
+        return window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right - 320     // 320 = 시계·카메라 자리 (다이나믹 아일랜드에 Live Activity가 펼쳐지면 오른쪽 위가 300pt 안팎을 차지함 → 넉넉히 비움)
     }
 
     private func systemBarScreen(_ usable: CGFloat) -> some View {
-        let inline = session.isAnon && usable >= 400          // 닉네임·비밀번호도 상단바에
-        let compact = usable < (inline ? 560 : 300)
+        // 닉네임·비밀번호는 아주 넓을 때만 상단바에 (자리가 모자라면 iOS가 버튼을 전부 '···'로 접어 버림). 평소엔 아래 줄(fieldsRow)
+        let inline = session.isAnon && usable >= 520
+        let compact = usable < (inline ? 640 : 340)
         let fieldWidth = min(max((usable - (compact ? 200 : 300)) / 2, 80), 150)
         return NavigationStack {
             Group {
