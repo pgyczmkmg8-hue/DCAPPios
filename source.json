@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.11.7",
+          "buildVersion": "0",
+          "date": "2026-12-19",
+          "localizedDescription": "HTTP 429 요청 제한 완화(지수 백오프·공통 쿨다운·중복 알림 요청 차단), 백그라운드 글 업로드 자동 재시도 강화, 임시저장/재등록 시 말머리 보존, 스포일러 블러 탭 해제, 제목 따옴표 커서 튐 수정, 통합검색 상단 빈 공간·아이패드 알림 시트 터치 불가 및 &#39; 깨짐 수정, 진단 최근 요청 20건 로그 추가",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.11.7.0/DCApp.0.11.7.0.ipa",
+          "size": 32127871,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.11.6",
           "buildVersion": "2",
           "date": "2026-12-16",
