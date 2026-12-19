@@ -25,6 +25,37 @@ enum ContentScript {
   })();
 
   var cfg = window.__DCAPP_CONFIG__ || {};
+  // 분할 화면 오른쪽(글) 화면: 디시 페이지가 20초마다 보내는 알림 확인(/alarm/notification)을 막음 (왼쪽 화면이 이미 보내므로 요청이 두 배가 되지 않게). 빈 성공 응답을 돌려줌
+  (function () {
+    if (cfg.splitDetail !== true) return;
+    var RE = /\/alarm\/notification/;
+    var EMPTY = '{"result":true,"data":[]}';
+    try {
+      var origFetch = window.fetch;
+      if (typeof origFetch === 'function') {
+        window.fetch = function (input) {
+          var u = typeof input === 'string' ? input : (input && input.url) || '';
+          if (RE.test(u)) return Promise.resolve(new Response(EMPTY, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+          return origFetch.apply(this, arguments);
+        };
+      }
+    } catch (e) {}
+    var hooked = false;
+    function hookJq() {
+      var jq = window.jQuery;
+      if (hooked || !jq || !jq.ajaxTransport) return;
+      hooked = true;
+      jq.ajaxTransport('+*', function (opts) {
+        if (!RE.test(String(opts.url || ''))) return undefined;
+        return {
+          send: function (headers, complete) { complete(200, 'success', { text: EMPTY }); },
+          abort: function () {}
+        };
+      });
+    }
+    hookJq();
+    if (!hooked) { var n = 0, t = setInterval(function () { hookJq(); if (hooked || ++n > 40) clearInterval(t); }, 250); }
+  })();
   var voteLast = 'up';   // 마지막으로 누른 추천(up)·비추천(down) — 코드 확인 버튼·Enter가 이것을 다시 누름
   var voteWait = null;   // 누른 뒤 숫자가 바뀌는지 기다리는 추천·비추천 (성공하면 코드 상자를 접음)
   var runtimeImg = {};   // 사진 생김새(해시)가 차단한 사진과 같다고 알아낸 키 (페이지마다 새로, setConfig에서 비움)
@@ -379,8 +410,9 @@ enum ContentScript {
       '.thum-txt{min-height:300px!important}',
       '.thum-txtin img{max-width:100%!important;height:auto!important}',
       '.thum-txtin video,.thum-txtin iframe{max-width:100%!important}',
-      // 스포일러 글: 경고 칸(#spoiler)을 누르기 전까지 그 아래 본문을 흐리게 (.dcapp-spo-blur = 경고 칸 뒤의 본문을 감싼 칸, spoilerGuard가 만듦)
-      '.thum-txtin > .dcapp-spo-blur{display:block!important;padding:0!important;margin:0!important;filter:blur(22px)!important;-webkit-filter:blur(22px)!important;clip-path:inset(0)!important;pointer-events:none!important;-webkit-user-select:none!important;user-select:none!important}',
+      // 스포일러 글: 경고 칸(#spoiler) 또는 흐려진 본문(.dcapp-spo-blur)을 누르기 전까지 본문을 흐리게 (내부 링크·사진 오동작은 차단, 블러 영역 탭 시 해제)
+      '.thum-txtin > .dcapp-spo-blur{display:block!important;padding:0!important;margin:0!important;filter:blur(22px)!important;-webkit-filter:blur(22px)!important;clip-path:inset(0)!important;pointer-events:auto!important;cursor:pointer!important;-webkit-user-select:none!important;user-select:none!important}',
+      '.thum-txtin > .dcapp-spo-blur *{pointer-events:none!important}',
       '.thum-txtin #spoiler{cursor:pointer}',
       // 본문 사진 길게 누르면 iOS 기본 메뉴(사진 저장 등) 대신 앱 차단 메뉴
       '.thum-txtin img,.thum-txtin video.dc_mv{-webkit-touch-callout:none!important;-webkit-user-select:none!important;user-select:none!important}',
@@ -426,6 +458,10 @@ enum ContentScript {
       'html.darkmode.dcapp-pin .comment-write-btm:not([id^="img_comment_write_div"])::after{color:#9a9ca6;background:#2c2c2e;border-color:#48484c;box-shadow:none}',
       'html.darkmode.dcapp-pin .comment-write-btm:not([id^="img_comment_write_div"]) .comment-write{background:#1c1c1e!important;border-top-color:#2c2c2e!important}',
       'html.dcapp-pin body{padding-bottom:84px!important}',
+      // 통합검색(/search/...): 디시 헤더를 숨겼는데 탭 줄(통합·갤러리·동영상·게시물)이 헤더 높이만큼(46px) 아래에 떠 있어 위가 뚫려 보임 → 맨 위에 붙이고 본문 위 여백도 탭 줄 높이만
+      '.search-wrapping .sch-menu-slider,.search-wrapping .sch-menu-slider.scroll-on{top:0!important;transition:none!important}',
+      '.search-wrapping .container{padding-top:44px!important}',
+      'html.darkmode .search-wrapping .sch-menu-slider{background:#272729!important;border-bottom-color:rgba(255,255,255,.08)!important}',
       // 댓글 등록·재시도 중: 아래 댓글 입력 바 안에 스피너 + 상태 글자를 입력칸 자리에 덮어 그림 (앱이 setCmtBusy로 켜고 끔. 위치·크기는 입력칸을 재서 변수로 받음)
       '.dcapp-cmt-busy{position:relative!important}',
       '.dcapp-cmt-busy::after{content:attr(data-dcapp-busy);position:absolute;z-index:5;left:var(--dcapp-bl,0);top:var(--dcapp-bt,0);width:var(--dcapp-bw,100%);height:var(--dcapp-bh,40px);box-sizing:border-box;display:block;padding:0 14px 0 42px;border-radius:var(--dcapp-br,999px);background:var(--dcapp-bg,#fff);color:#3b4890;font-size:14px;font-weight:600;line-height:var(--dcapp-bh,40px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
@@ -1347,7 +1383,7 @@ enum ContentScript {
   /// 되돌린 뒤 연속 3번 실패하면 자동 부르기를 멈춤 (더보기 버튼은 그대로 사용 가능). list_more가 알림을 띄우면 그때도 멈춤.
   var autoMoreState = { calling: false, stopped: false };
   (function autoMore() {
-    var NEAR = 420, COOL = 2000, STALL = 7000, SPIN_MAX = 4000, MAX_FAILS = 5;
+    var NEAR = 420, COOL = 2000, STALL = 7000, SPIN_MAX = 4000, MAX_FAILS = 3;
     var lastFire = 0, lastFireCount = -1, tick = false;
     var listReq = null, listReqAt = 0, listReqFailed = false, spinSince = 0, fails = 0, okCount = -1;
     var prefilterHooked = false;
@@ -1418,7 +1454,8 @@ enum ContentScript {
         spinSince = 0;
         fails += 1;
         if (fails >= MAX_FAILS) autoMoreState.stopped = true;
-        lastFire = now - COOL + 1200;   // 즉시 재폭주하지 않고 1.2초 뒤 자동 재시도
+        // 실패(대개 429)가 거듭될수록 점점 길게 쉬었다가 다시 부름 (3.2초 → 6.2초 → 12초). 바로 다시 부르면 제한만 길어짐
+        lastFire = now - COOL + Math.min(12000, 1200 + 2000 * Math.pow(2, fails - 1));
         lastFireCount = -1;
       }
     }
@@ -1644,6 +1681,7 @@ enum ContentScript {
       if (!top.nextSibling) return;
       w = document.createElement('div');
       w.className = 'dcapp-spo-blur';
+      w.addEventListener('click', function () {});   // iOS에서 블러 영역 어디를 탭해도 click 이벤트가 발생하도록
       body.insertBefore(w, top.nextSibling);
     }
     while (w.nextSibling) moveNode(w, w.nextSibling, null);   // 경고 칸 뒤의 본문(나중에 붙은 것 포함)을 흐림 칸 안으로
@@ -4467,7 +4505,7 @@ enum ContentScript {
       hiddenBlk.setAttribute('data-dcapp-img-revealed', '1');
       return;
     }
-    // 스포일러 경고 칸(그 안의 '스포일러 주의' 사진 포함)을 누르면 → 사진 보기가 아니라 경고 칸을 치우고 본문 흐림을 풂 (칸 안의 '설정' 링크는 그대로 동작)
+    // 스포일러 경고 칸 또는 흐려진 본문(.dcapp-spo-blur)을 누르면 → 경고 칸을 치우고 본문 흐림을 풂 (경고 칸 안의 '설정' 링크는 그대로 동작)
     var spo = target && target.closest ? target.closest('#spoiler') : null;
     if (spo && spo === spoilerBox()) {
       var spoLink = target.closest('a[href]');
@@ -4476,6 +4514,12 @@ enum ContentScript {
         revealSpoiler();
         return;
       }
+    }
+    var spoBlur = target && target.closest ? target.closest('.dcapp-spo-blur') : null;
+    if (spoBlur && spoilerBox()) {
+      e.preventDefault(); e.stopPropagation();
+      revealSpoiler();
+      return;
     }
     // (닉네임 탭은 디시 원래 동작(답글 등) 그대로 — 앱 차단·메모 메뉴는 길게 누르기로만)
     // 글 속 사진 탭 → 앱 사진 보기 (아래로 쓸어 닫기 / 확대 / 넘기기)
@@ -7089,7 +7133,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v411-imgblk-noflash','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v413-netlog-all','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());
@@ -7173,6 +7217,10 @@ enum ContentScript {
     var alarmRaw = window.__dcappAlarmRaw;
     if (!alarmRaw) { try { alarmRaw = sessionStorage.getItem('dcappAlarmRaw'); } catch (e) {} }
     out.push(alarmRaw || '(아직 없음 — 알림을 하나 받은 뒤 다시 진단해주세요)');
+    out.push('--- 디시로 나간 요청 최근 20건 (시각 방식 상태 주소) ---');
+    var all = window.__dcappNetAll || [];
+    if (!all.length) out.push('(아직 없음)');
+    all.slice(-20).forEach(function (n) { out.push('[' + n.t + '] ' + n.kind + ' ' + n.method + ' ' + n.status + ' ' + n.url); });
     out.push('--- 알림·댓글 등록 요청 (최근) ---');
     var net = window.__dcappNet || [];
     if (!net.length) out.push('(아직 없음 — 로그인 상태에서 알림 종을 누르거나 잠시 기다린 뒤 다시 진단해주세요)');
@@ -7542,8 +7590,23 @@ enum ContentScript {
         ' focus_ms=' + (q.get('ts_focus_ms') || '') + ' token_ms=' + (q.get('ts_token_ms') || '') + ' err=' + (q.get('ts_err') || '') + '>';
     } catch (e) { return ''; }
   }
+  // 디시로 나간 모든 요청의 최근 기록 (429 원인 추적용: 어떤 요청이 몰리는지). 본문은 남기지 않고 시각·방식·주소(쿼리 제외)·상태만
+  var allLog = window.__dcappNetAll = [];
+  function addAll(kind, method, url, status) {
+    try {
+      var u = new URL(String(url), location.href);
+      if (!/(^|\.)dcinside\.com$/.test(u.hostname)) return;
+      allLog.push({ t: new Date().toISOString().slice(11, 19), kind: kind, method: String(method || 'GET').toUpperCase(), url: u.host + u.pathname, status: status });
+      if (allLog.length > 20) allLog.shift();
+    } catch (e) {}
+  }
+  try {   // 이 페이지 자체를 받은 기록
+    var nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+    addAll('page', 'GET', location.href, nav && nav.responseStatus ? nav.responseStatus : 0);
+  } catch (e) {}
   function add(kind, method, url, status, body) {
     try {
+      addAll(kind, method, url, status);
       if (!RE.test(String(url))) return;
       log.push({ t: new Date().toISOString().slice(11, 19), kind: kind, method: method, url: String(url).slice(0, 300),
                  status: status, body: String(body || '').replace(/\s+/g, ' ').slice(0, 400) });
@@ -7559,6 +7622,24 @@ enum ContentScript {
   };
   XMLHttpRequest.prototype.send = function (b) {
     var x = this, info = x.__dcapp || {};
+    // 분할 화면 오른쪽(글) 창: 알림 확인(/alarm/notification)은 왼쪽 창이 이미 보내므로 서버로 보내지 않고 빈 성공 응답을 돌려줌
+    if (window.__dcappSplitDetail === true && /\/alarm\/notification/.test(String(info.u))) {
+      var body0 = '{"result":true,"data":[]}';
+      try {
+        Object.defineProperties(x, {
+          readyState: { value: 4, configurable: true }, status: { value: 200, configurable: true }, statusText: { value: 'OK', configurable: true },
+          responseText: { value: body0, configurable: true }, response: { value: body0, configurable: true }, responseURL: { value: String(info.u), configurable: true }
+        });
+        x.getResponseHeader = function (n) { return /content-type/i.test(n) ? 'application/json' : null; };
+        x.getAllResponseHeaders = function () { return 'content-type: application/json\r\n'; };
+        setTimeout(function () {
+          ['readystatechange', 'load', 'loadend'].forEach(function (t) { try { x.dispatchEvent(new Event(t)); } catch (e) {} });
+          try { if (typeof x.onreadystatechange === 'function') x.onreadystatechange(); } catch (e) {}
+          try { if (typeof x.onload === 'function') x.onload(); } catch (e) {}
+        }, 0);
+        return;
+      } catch (e) {}
+    }
     var reqBody = typeof b === 'string' ? b : '';
     x.addEventListener('loadend', function () {
       var text = '';

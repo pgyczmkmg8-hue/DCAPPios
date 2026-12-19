@@ -113,7 +113,7 @@ final class IdPostSearcher: ObservableObject {
 
     private func runPages(gallery: Gallery, key: String, pages: Int) async {
         var page = 1
-        let chunk = 4
+        let chunk = 2      // 한꺼번에 많이 받으면 요청 제한(429)에 걸려 다른 화면까지 막힘
         var reachedEnd = false
         while page <= pages, !Task.isCancelled, !reachedEnd {
             let range = page..<min(page + chunk, pages + 1)
@@ -127,7 +127,7 @@ final class IdPostSearcher: ObservableObject {
             }
             hits.sort { $0.no > $1.no }
             page = range.upperBound
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(DCRateLimit.active ? 4000 : 600))
         }
         finish(reachedEnd: reachedEnd)
     }
@@ -187,7 +187,7 @@ final class IdPostSearcher: ObservableObject {
         let cap = 3000
         var done = 0
         while !Task.isCancelled, !stopped, done < cap {
-            let range = page..<(page + 4)
+            let range = page..<(page + 2)
             // 이미 받아 둔 쪽은 다시 받지 않음
             let need = range.filter { cache[$0] == nil }
             if let lo = need.first, let hi = need.last {
@@ -208,7 +208,7 @@ final class IdPostSearcher: ObservableObject {
             hits.sort { $0.no > $1.no }
             if hits.count >= Self.hitCap { stopped = true }
             page = range.upperBound
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(DCRateLimit.active ? 4000 : 600))
         }
         finish(reachedEnd: reachedEnd, cappedPages: !stopped && done >= cap)
     }
@@ -295,7 +295,8 @@ final class IdPostSearcher: ObservableObject {
                 if http.statusCode == 200, !html.contains("너무 많은 요청으로") { return parse(html, gallery: gallery) }
                 if http.statusCode != 429, !html.contains("너무 많은 요청으로") { return nil }
             }
-            try? await Task.sleep(for: .milliseconds(900 * (attempt + 1)))
+            DCRateLimit.cooldown(seconds: 30)
+            try? await Task.sleep(for: .milliseconds(3000 * (attempt + 1)))
         }
         return nil
     }

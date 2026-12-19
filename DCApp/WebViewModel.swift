@@ -1362,7 +1362,7 @@ final class WebViewModel: NSObject, ObservableObject {
         // 본문이 앱 스타일 없이 잠깐 보이는 것 막기 (문서 맨 처음에 본문을 가려 두고, 스타일이 붙으면 풂)
         controller.addUserScript(WKUserScript(source: ContentScript.preload, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // 알림 주소 찾기용 네트워크 기록 (페이지 맨 처음에 넣어야 처음부터 기록됨)
-        controller.addUserScript(WKUserScript(source: ContentScript.netLog, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: "window.__dcappSplitDetail = \(isDetailPane);\n" + ContentScript.netLog, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         // 웹페이지가 화면 옆 안전 영역(듀오의 시계·카메라 줄)을 비워두지 않고 끝까지 쓰도록
         controller.addUserScript(WKUserScript(source: Self.viewportFitCover, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -1920,17 +1920,22 @@ final class WebViewModel: NSObject, ObservableObject {
                 tooManyTries = 0
                 isRateLimited = false
                 rateLimitTries = 0
+                DCRateLimit.clear()
                 return
             }
             tooManyTries += 1
             isRateLimited = true
             rateLimitTries = tooManyTries
-            guard tooManyTries <= 300 else {
+            guard tooManyTries <= 40 else {
                 showToast("요청 제한이 계속돼서 자동 새로고침을 멈췄어요")
                 tooManyTries = 0
                 return
             }
-            try? await Task.sleep(for: .milliseconds(600))
+            // 429가 풀리길 점점 길게 기다림 (3 → 5 → 8 → 12 → 18 → 25초 + 지터). 0.6초마다 연타하면 디시의 제한 시간이 계속 늘어남
+            let steps: [Double] = [3, 5, 8, 12, 18, 25]
+            let wait = steps[min(tooManyTries - 1, steps.count - 1)] + Double.random(in: 0...1.5)
+            DCRateLimit.cooldown(seconds: wait + 20)      // 이 사이에는 알림 확인 같은 백그라운드 요청도 쉼
+            try? await Task.sleep(for: .seconds(wait))
             // 그 사이에 다른 페이지로 옮겼으면 멈춤
             guard webView.url == url, !webView.isLoading else { return }
             if let u = url { webView.load(URLRequest(url: u)) } else { webView.reload() }
@@ -2105,7 +2110,7 @@ final class WebViewModel: NSObject, ObservableObject {
                 last = sig
                 DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
                                            preview: String(s.body.prefix(200)), isHTML: false, writeURL: webView.url,
-                                           parts: s.draftParts())
+                                           parts: s.draftParts(), head: s.head.isEmpty ? nil : s.head)
             }
         }
     }
@@ -2194,7 +2199,7 @@ final class WebViewModel: NSObject, ObservableObject {
         guard s.hasText || s.hasUserImages else { showToast("저장할 내용이 없어요"); return }
         DraftStore.shared.addManual(galleryID: s.galleryID, title: s.title, body: s.body,
                                     preview: String(s.body.prefix(200)), isHTML: false, writeURL: webView.url,
-                                    parts: s.draftParts())
+                                    parts: s.draftParts(), head: s.head.isEmpty ? nil : s.head)
         showToast(s.images.isEmpty ? "임시저장했어요" : "임시저장했어요 (사진 \(s.images.count)장 포함)")
     }
 
@@ -2222,7 +2227,7 @@ final class WebViewModel: NSObject, ObservableObject {
         // 쓰던 내용은 혹시 몰라 자동 저장에도
         DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
                                    preview: String(s.body.prefix(200)), isHTML: false, writeURL: webView.url,
-                                   parts: s.draftParts())
+                                   parts: s.draftParts(), head: s.head.isEmpty ? nil : s.head)
         s.submitting = true
         let token = UUID()
         s.submitToken = token
@@ -2276,8 +2281,10 @@ final class WebViewModel: NSObject, ObservableObject {
             "blocks": bodyBlocks,
             "youtube": youtubeIDs,   // 본문에서 찾은 유튜브 영상 ID (등록할 때 영상으로 붙임)
         ]
-        // 새 글(수정·코드 입력·퀵 제외): 숨은 웹뷰가 올리게 하고 글쓰기 화면은 바로 닫음
-        if Self.backgroundPostEnabled, s.modifyPostURL == nil, !s.hasCaptcha, !s.quick, !isDetailPane,
+        // 새 글(수정·코드 입력·퀵·투표/동영상 등 웹 양식 첨부 제외): 숨은 웹뷰가 올리게 하고 글쓰기 화면은 바로 닫음
+        // 투표·동영상 등은 메인 웹뷰의 글쓰기 폼(hidden input 등)에 등록 상태가 묶여 있으므로 메인 웹뷰에서 바로 제출해야 유지됨
+        let hasWebInsert = s.images.contains { $0.rawHTML != nil }
+        if Self.backgroundPostEnabled, s.modifyPostURL == nil, !s.hasCaptcha, !s.quick, !isDetailPane, !hasWebInsert,
            let writeURL = webView.url, AutoImageStore.writeGalleryID(from: writeURL) != nil {
             s.submitting = false
             startBackgroundPost(s, title: title, payload: payload, writeURL: writeURL)
@@ -2341,14 +2348,16 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 디시 안내 문구가 일시적 오류(429·다시 시도 등)로 자동 재시도해 볼 만한지 판별 (차단·금칙어·도배·보안코드 등은 제외)
     private static func isRetryablePostMessage(_ msg: String) -> Bool {
+        // 429/일시적 재시도 문구는 "제한" 단어보다 먼저 허용
+        let retryable = ["너무 많은 요청", "다시 시도", "잠시 후", "잠시 뒤", "429", "일시적", "네트워크", "접속"]
+        if retryable.contains(where: { msg.contains($0) }) && !msg.contains("통신사") && !msg.contains("차단") { return true }
         if looksLikeBan(msg) { return false }
         let nonRetryable = ["차단", "권한", "로그인", "금칙어", "금지어", "도배", "연속", "코드", "비밀번호", "제목", "내용", "말머리", "통신사", "제한", "글쓰기 불가"]
         if nonRetryable.contains(where: { msg.contains($0) }) { return false }
-        let retryable = ["다시 시도", "잠시 후", "잠시 뒤", "429", "일시적", "네트워크", "접속"]
-        return retryable.contains(where: { msg.contains($0) })
+        return false
     }
 
-    /// 쓰던 글을 숨은 웹뷰에 넘겨 올리고 글쓰기 화면은 바로 닫음. 일시적 실패 시 최대 2회 자동 재시도. 성공하면 "눌러서 보기" 토스트, 실패하면 임시저장에 둔 채 "눌러서 다시 열기" 토스트
+    /// 쓰던 글을 숨은 웹뷰에 넘겨 올리고 글쓰기 화면은 바로 닫음. 일시적 실패(429·사진 실패·양식 로딩 실패 등) 시 최대 3회 자동 재시도. 성공하면 "눌러서 보기" 토스트, 실패하면 임시저장에 둔 채 "눌러서 다시 열기" 토스트
     private func startBackgroundPost(_ s: NativeWriteSession, title: String, payload: [String: Any], writeURL: URL) {
         let gid = s.galleryID
         let id = UUID()
@@ -2362,12 +2371,14 @@ final class WebViewModel: NSObject, ObservableObject {
                 if let u = webView.url, AutoImageStore.writeGalleryID(from: u) != nil { try? await Task.sleep(for: .milliseconds(250)) } else { break }
             }
             let startedAt = Date()
-            let maxRetries = 1      // 등록 전에 실패한 경우만 한 번 더 (등록 뒤의 불확실한 실패는 다시 보내면 글이 두 번 올라가므로 하지 않음)
+            let maxRetries = 3
+            let retryDelays = [3, 6, 10]
             var finalOutcome: BackgroundPostOutcome = .failure("등록하지 못했어요", retryable: false)
             for attempt in 0...maxRetries {
                 if attempt > 0 {
-                    backgroundPostStatus = "글 올리는 중… (재시도 \(attempt)/\(maxRetries))"
-                    try? await Task.sleep(for: .seconds(2))
+                    let wait = retryDelays[min(attempt - 1, retryDelays.count - 1)]
+                    backgroundPostStatus = "글 다시 올리는 중… (\(attempt)/\(maxRetries))"
+                    try? await Task.sleep(for: .seconds(wait))
                 }
                 let up = WebViewModel(url: writeURL)
                 up.isUploader = true
@@ -2386,7 +2397,7 @@ final class WebViewModel: NSObject, ObservableObject {
                 switch outcome {
                 case .success:
                     break
-                case .failure(_, let retryable) where retryable && attempt < maxRetries && Date().timeIntervalSince(startedAt) < 90:
+                case .failure(_, let retryable) where retryable && attempt < maxRetries && Date().timeIntervalSince(startedAt) < 150:
                     continue
                 case .failure:
                     break
@@ -2453,6 +2464,13 @@ final class WebViewModel: NSObject, ObservableObject {
             }
             // 페이지 로딩과 summernote 편집기·#upload 이벤트 바인딩까지 완전히 끝난 뒤에 등록해야 사진 업로드가 동작함
             if webView.isLoading { continue }
+            if let is429 = await jsResult(
+                "var t = (document.body && document.body.innerText) || ''; return t.length < 600 && t.indexOf('너무 많은 요청으로') >= 0 && t.indexOf('이용하실 수 없습니다') >= 0;",
+                timeout: 3
+            ) as? Bool, is429 {
+                DCRateLimit.cooldown(seconds: 15)
+                return .failure("요청이 몰려 잠시 후 다시 시도해요 (429)", retryable: true)
+            }
             ready = (await jsResult(
                 "return document.readyState === 'complete' && !!(window.__dcapp && window.__dcapp.nativeSubmit && document.getElementById('subject') && window.jQuery && (document.querySelector('.note-editable') || document.getElementById('textbox')));",
                 timeout: 4
@@ -2724,7 +2742,7 @@ final class WebViewModel: NSObject, ObservableObject {
         }
         DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
                                    preview: String(s.body.prefix(200)), isHTML: false, writeURL: u,
-                                   parts: s.draftParts())
+                                   parts: s.draftParts(), head: s.head.isEmpty ? nil : s.head)
         retrySession = s
         s.loaded = false
         s.submitToken = UUID()      // 진행 중이던 등록 호출이 페이지가 바뀌며 '오류'로 끝나도 결과를 무시하게
@@ -2776,7 +2794,7 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.stopLoading()
         DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
                                    preview: String(s.body.prefix(200)), isHTML: false, writeURL: webView.url,
-                                   parts: s.draftParts())
+                                   parts: s.draftParts(), head: s.head.isEmpty ? nil : s.head)
         s.submitting = false
         nativeWrite = nil
         if !quiet { showToast("글쓰기를 취소했어요. 쓰던 내용은 임시저장에 있어요") }
@@ -2797,7 +2815,7 @@ final class WebViewModel: NSObject, ObservableObject {
         if !silent, s.hasText || s.hasUserImages {
             DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
                                        preview: String(s.body.prefix(200)), isHTML: false, writeURL: webView.url,
-                                       parts: s.draftParts())
+                                       parts: s.draftParts(), head: s.head.isEmpty ? nil : s.head)
             showToast("쓰던 글을 자동 임시저장했어요")
         }
         // 바로 닫으면 뒤의 웹뷰가 아직 /write 페이지라 디시 원본 글쓰기가 잠깐 비침 → 가림막을 덮어 두고 목록으로 옮긴 뒤 닫음
@@ -3006,6 +3024,9 @@ final class WebViewModel: NSObject, ObservableObject {
             var keep: [AlarmItem] = [], skip: [AlarmItem] = []
             for item in cands {
                 guard let cno = item.commentNo, !FilterStore.shared.settings.users.isEmpty else { keep.append(item); continue }
+                // 알림마다 글 한 쪽씩 받으므로 요청 제한 중에는 건너뛰고(그냥 보여 줌), 평소에도 간격을 둠
+                if DCRateLimit.active { keep.append(item); continue }
+                try? await Task.sleep(for: .milliseconds(1200))
                 let a = await call("return window.__dcapp ? await window.__dcapp.alarmAuthor(g, n, c) : null;",
                                    ["g": item.galleryID, "n": item.postNo, "c": cno]) as? [String: Any]
                 let nick = a?["nick"] as? String ?? "", ip = a?["ip"] as? String ?? "", id = a?["id"] as? String ?? ""

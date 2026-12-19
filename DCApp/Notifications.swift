@@ -65,6 +65,7 @@ enum DCNotify {
 
     /// 알림 목록을 받아 새것만 띄움. 결과를 글로 돌려줌 (설정의 '지금 확인'에 표시)
     static func check() async -> String {
+        if DCRateLimit.active { return "요청 제한(429) 중이라 잠시 쉬어요" }      // 제한 중에 요청을 더 보내면 제한이 길어짐
         do {
             let items = try await fetchItems()
             let defaults = Profile.defaults
@@ -151,6 +152,7 @@ enum DCNotify {
     private static func decodeEntities(_ s: String) -> String {
         s.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#039;", with: "'")
+            .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&#x27;", with: "'")
             .replacingOccurrences(of: "&amp;", with: "&")
     }
 

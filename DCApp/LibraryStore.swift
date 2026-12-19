@@ -184,6 +184,8 @@ struct Draft: Codable, Identifiable, Hashable {
     var writeURL: URL?        // 저장할 때의 글쓰기 화면 주소 (불러올 때 이 화면을 다시 엶)
     /// 앱 글쓰기 본문을 칸 순서대로 (글자 / 사진). 사진 파일은 DraftImageStore에 따로 보관. 예전 글은 nil
     var parts: [DraftPart]? = nil
+    /// 고른 말머리 번호 (예전 임시저장은 nil → 불러와도 말머리는 비어 있음)
+    var head: String? = nil
 
     var imageCount: Int { parts?.filter { $0.text == nil }.count ?? 0 }
 }
@@ -274,18 +276,18 @@ final class DraftStore: ObservableObject {
 
     /// 직접 저장 → 새 항목
     func addManual(galleryID: String, title: String, body: String, preview: String, isHTML: Bool, writeURL: URL?,
-                   parts: [DraftPart]? = nil) {
+                   parts: [DraftPart]? = nil, head: String? = nil) {
         drafts.insert(Draft(id: UUID(), galleryID: galleryID, title: title, body: body, preview: preview,
-                            isHTML: isHTML, isAuto: false, updatedAt: Date(), writeURL: writeURL, parts: parts), at: 0)
+                            isHTML: isHTML, isAuto: false, updatedAt: Date(), writeURL: writeURL, parts: parts, head: head), at: 0)
         save()
     }
 
     /// 자동 저장 → 갤러리별 자동 저장 칸 하나를 덮어씀
     func autosave(galleryID: String, title: String, body: String, preview: String, isHTML: Bool, writeURL: URL?,
-                  parts: [DraftPart]? = nil) {
+                  parts: [DraftPart]? = nil, head: String? = nil) {
         drafts.removeAll { $0.isAuto && $0.galleryID == galleryID }
         drafts.insert(Draft(id: UUID(), galleryID: galleryID, title: title, body: body, preview: preview,
-                            isHTML: isHTML, isAuto: true, updatedAt: Date(), writeURL: writeURL, parts: parts), at: 0)
+                            isHTML: isHTML, isAuto: true, updatedAt: Date(), writeURL: writeURL, parts: parts, head: head), at: 0)
         save()
     }
 

@@ -224,6 +224,8 @@ struct AlarmsScreen: View {
 
     var body: some View {
         AlarmsList()
+            // 갤러리 창에서 '편집'을 켜 둔 채 종 버튼으로 들어오면 편집 모드가 이어져 항목이 눌리지 않고 삭제 선택만 됨 → 이 화면은 항상 편집 끔
+            .environment(\.editMode, .constant(.inactive))
             .navigationTitle("알림")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

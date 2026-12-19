@@ -89,6 +89,7 @@ final class AlarmStore: ObservableObject {
             let subject = (d["subject"] as? String ?? "")
                 .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
                 .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#039;", with: "'")
+                .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&#x27;", with: "'")
                 .replacingOccurrences(of: "&amp;", with: "&")
             let item = AlarmItem(galleryID: gid, postNo: no, commentNo: int(d["comment_no"]),
                                  type: d["type"] as? String ?? "", subject: subject, receivedAt: Date())
@@ -160,8 +161,11 @@ struct AlarmsList: View {
                                 .font(fonts.styleFont(.caption))
                                 .foregroundStyle(.secondary)
                         }
+                        Spacer(minLength: 0)
                     }
+                    .contentShape(Rectangle())      // 글자가 없는 오른쪽 빈 곳도 눌리게
                 }
+                .buttonStyle(.plain)                // 시트 안에서 버튼 글자가 전부 파란 링크색으로 칠해지지 않게
             }
             .onDelete { store.remove(at: $0) }
         }

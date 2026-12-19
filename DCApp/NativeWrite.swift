@@ -491,6 +491,7 @@ final class NativeWriteSession: ObservableObject {
     /// HTML로 저장된 글(디시 화면에서 저장)·예전 글은 글자만)
     func apply(_ d: Draft) {
         title = d.title
+        if let h = d.head, !h.isEmpty { head = h }      // 말머리 복원 (양식을 읽을 때 목록에 있는 번호면 그대로 유지)
         if let parts = d.parts, parts.contains(where: { $0.text == nil || $0.runs != nil }) {
             // 글자만 있는 글은 예전처럼 지금 넣어 둔 사진은 남기고 글자 칸만 바꿈
             let keep = parts.allSatisfy { $0.text != nil } ? blocks.filter { $0.image != nil } : []
@@ -1029,13 +1030,39 @@ struct NativeWriteView: View {
                     .tint(DCTheme.accent)
                     .focused($focus, equals: .title)
                     .submitLabel(.next)
+                    .onChangeCompat(of: focus) { _, f in
+                        if f == .title {
+                            DispatchQueue.main.async {
+                                NativeTextSelect.focusedTextField()?.smartQuotesType = .no
+                            }
+                        }
+                    }
                     .onChangeCompat(of: session.title) { _, v in
+                        let tf = NativeTextSelect.focusedTextField()
+                        if tf?.smartQuotesType != .no { tf?.smartQuotesType = .no }
                         let clean = v
                             .replacingOccurrences(of: "\u{2018}", with: "'")
                             .replacingOccurrences(of: "\u{2019}", with: "'")
                             .replacingOccurrences(of: "\u{201C}", with: "\"")
                             .replacingOccurrences(of: "\u{201D}", with: "\"")
-                        if clean != v { session.title = clean }
+                        if clean != v {
+                            var savedOffsets: (Int, Int)?
+                            if let tf, let r = tf.selectedTextRange {
+                                savedOffsets = (
+                                    tf.offset(from: tf.beginningOfDocument, to: r.start),
+                                    tf.offset(from: tf.beginningOfDocument, to: r.end)
+                                )
+                            }
+                            session.title = clean
+                            if let (sOff, eOff) = savedOffsets {
+                                DispatchQueue.main.async {
+                                    guard let tf = NativeTextSelect.focusedTextField(),
+                                          let sp = tf.position(from: tf.beginningOfDocument, offset: sOff),
+                                          let ep = tf.position(from: tf.beginningOfDocument, offset: eOff) else { return }
+                                    tf.selectedTextRange = tf.textRange(from: sp, to: ep)
+                                }
+                            }
+                        }
                     }
                     .onSubmit { focus = nil; session.focusFirstText() }
                     // 하드웨어 키보드 Tab: 제목 → 본문

@@ -441,6 +441,7 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             res.rejected = dict["rejected"] as? Bool ?? false
             res.retryAfter = (dict["retryAfter"] as? NSNumber)?.intValue ?? 0
             let transient = res.status == 0 || res.status >= 500
+            if res.status == 429 { DCRateLimit.cooldown(seconds: 30) }
             if res.status == 429 || transient {
                 let limit = transient ? 3 : backoffs.count
                 if attempt < limit {
@@ -490,6 +491,7 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             res.status = (dict["status"] as? NSNumber)?.intValue ?? 0
             res.text = dict["text"] as? String ?? ""
             last = res
+            if res.status == 429 { DCRateLimit.cooldown(seconds: 30) }
             guard res.retryable else { return res }
             if attempt >= backoffs.count { res.gaveUp429 = true; return res }
             onStatus?("\(job.kind == "nonrecommend_join" ? "비추천" : "추천") 다시 시도 중… (\(attempt + 1)/\(backoffs.count))")
@@ -687,4 +689,13 @@ private struct TurnstileChallengeWebView: UIViewRepresentable {
             }
         }
     }
+}
+
+
+/// 디시 요청 제한(429) 쿨다운: 이 시간 동안은 알림 확인 같은 백그라운드 요청을 보내지 않음
+enum DCRateLimit {
+    private(set) static var until = Date.distantPast
+    static var active: Bool { Date() < until }
+    static func cooldown(seconds: Double) { until = max(until, Date().addingTimeInterval(seconds)) }
+    static func clear() { until = .distantPast }
 }
