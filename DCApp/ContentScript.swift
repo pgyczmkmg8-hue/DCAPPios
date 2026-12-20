@@ -5481,7 +5481,12 @@ enum ContentScript {
       nickLocked: !!(nick && (nick.disabled || nick.readOnly)), code: codeOn, codeImg: img, codePh: code ? (code.getAttribute('placeholder') || '') : ''
     };
   }
+  /// 사용자가 댓글을 쓰려 하거나 등록을 시도한 시각 (이때만 보조 체크 카드를 띄움. 그냥 글을 읽는 중 디시가 Turnstile을 미리 불러와 interactive가 돼도 띄우지 않음)
+  var cmtIntentAt = 0;
+  function markCmtIntent() { cmtIntentAt = Date.now(); }
+  function cmtIntentRecent() { return Date.now() - cmtIntentAt < 120000 || Object.keys(cmtJobs).length > 0; }
   function composeFor(ta) {
+    markCmtIntent();
     // 체크박스를 눌러야 하는 동안에는 입력창을 열지 않음 (입력창이 체크박스를 가림). 대신 안내만 다시 띄움
     if (tsCheckActive()) { post('cmtcheckhint', {}); return; }      // 안내만 (쓰던 입력창은 건드리지 않음)
     composeTarget = ta;
@@ -5786,6 +5791,7 @@ enum ContentScript {
       return;
     }
     if (tsAux.closed) return;
+    if (!cmtIntentRecent()) return;      // 댓글을 쓰려는 게 아니면 보조 카드를 띄우지 않음
     if (Date.now() - tsEp.since < 800) return;
     if (tsShown(tsHost()) === 'hidden' || !iframeVisible(tsHost())) {
       // 원래 칸이 숨었거나 비어 있음 → 보조 카드에 위젯을 다시 그림. 그릴 함수가 없으면 띄우지 않고 풀어 줌
@@ -5919,6 +5925,7 @@ enum ContentScript {
     }
   }
   async function tsGate(form) {
+    markCmtIntent();
     var r = await waitTurnstileReady(50000);
     if (r === 'ready' || r === 'none') return null;   // 바로 등록해도 됨
     if (r === 'check') return revealCheck(form);     // 체크박스를 띄워 사용자가 누르게 함
@@ -7133,7 +7140,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v413-netlog-all','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v414-tsaux-intent','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());

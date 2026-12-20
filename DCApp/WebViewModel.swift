@@ -304,6 +304,9 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.uiDelegate = self
         // 페이지가 그려지기 전·끝까지 스크롤했을 때 비치는 바탕을 다크모드 페이지색에 맞춤 (순검정 방지)
         webView.underPageBackgroundColor = .dcPage
+        // 당겨서 새로고침으로 내려오는 맨 위 빈 자리는 웹뷰·스크롤 뷰 자신의 바탕이 드러남 → 다크모드 바탕색(동적 색이라 라이트·다크 전환을 따라감)
+        webView.backgroundColor = .dcPage
+        webView.scrollView.backgroundColor = .dcPage
         // 왼쪽 1/4 스와이프를 쓰면 웹뷰 기본(가장자리) 제스처는 끔 → 한 번 쓸었는데 두 번 뒤로 가는 문제 방지
         webView.allowsBackForwardNavigationGestures = !Self.customSwipeEnabled
         webView.allowsLinkPreview = false   // 길게 누르기를 차단 메뉴에 사용
@@ -331,6 +334,7 @@ final class WebViewModel: NSObject, ObservableObject {
 
         let refresh = UIRefreshControl()
         refresh.addTarget(self, action: #selector(refreshControlPulled), for: .valueChanged)
+        refresh.backgroundColor = .clear
         webView.scrollView.refreshControl = refresh
         // 기본 새로고침은 한참 끌어야 걸림 → 손가락을 대고 일정 거리(pullTrigger)만 끌어도 바로 새로고침
         pullObserver = webView.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
@@ -2346,15 +2350,15 @@ final class WebViewModel: NSObject, ObservableObject {
 
     private enum BackgroundPostOutcome { case success(URL?), failure(String, retryable: Bool) }
 
-    /// 디시 안내 문구가 일시적 오류(429·다시 시도 등)로 자동 재시도해 볼 만한지 판별 (차단·금칙어·도배·보안코드 등은 제외)
+    /// 명확히 재시도해도 소용없는 실패(차단·통신사 IP·로그인·금칙어·도배·보안코드·입력 누락)만 제외하고 나머지는 모두 자동 재시도 허용
     private static func isRetryablePostMessage(_ msg: String) -> Bool {
-        // 429/일시적 재시도 문구는 "제한" 단어보다 먼저 허용
-        let retryable = ["너무 많은 요청", "다시 시도", "잠시 후", "잠시 뒤", "429", "일시적", "네트워크", "접속"]
-        if retryable.contains(where: { msg.contains($0) }) && !msg.contains("통신사") && !msg.contains("차단") { return true }
+        // 429·일시적 오류는 "제한" 단어보다 우선해 재시도 허용
+        let forceRetryable = ["너무 많은 요청", "다시 시도", "잠시 후", "잠시 뒤", "429", "일시적", "네트워크", "접속"]
+        if forceRetryable.contains(where: { msg.contains($0) }) && !msg.contains("통신사") && !msg.contains("차단") { return true }
         if looksLikeBan(msg) { return false }
-        let nonRetryable = ["차단", "권한", "로그인", "금칙어", "금지어", "도배", "연속", "코드", "비밀번호", "제목", "내용", "말머리", "통신사", "제한", "글쓰기 불가"]
+        let nonRetryable = ["차단", "권한", "로그인", "금칙어", "금지어", "도배", "연속", "코드", "비밀번호", "제목", "내용", "말머리", "통신사", "글쓰기 불가", "비회원 제한"]
         if nonRetryable.contains(where: { msg.contains($0) }) { return false }
-        return false
+        return true
     }
 
     /// 쓰던 글을 숨은 웹뷰에 넘겨 올리고 글쓰기 화면은 바로 닫음. 일시적 실패(429·사진 실패·양식 로딩 실패 등) 시 최대 3회 자동 재시도. 성공하면 "눌러서 보기" 토스트, 실패하면 임시저장에 둔 채 "눌러서 다시 열기" 토스트
@@ -2487,16 +2491,18 @@ final class WebViewModel: NSObject, ObservableObject {
         let rawResult = await jsResult("return await window.__dcapp.nativeSubmit(p);", ["p": payload], timeout: hasPhotos ? 45 : 20)
         if let f = alertFailure() { return f }
         guard let r = rawResult as? String else {
-            return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인해 주세요", retryable: false)
+            return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인해 주세요", retryable: true)
         }
         switch r {
         case "submitted": break
-        case _ where r.hasPrefix("blocked:"): return .failure(String(r.dropFirst("blocked:".count)), retryable: false)
+        case _ where r.hasPrefix("blocked:"):
+            let msg = String(r.dropFirst("blocked:".count))
+            return .failure(msg, retryable: Self.isRetryablePostMessage(msg))
         case "needcheck": return .failure("보안 확인(Cloudflare)이 필요해요", retryable: false)
-        case "imgtimeout": return .failure("사진을 올리는 데 실패했어요", retryable: true)       // 등록 전 단계라 다시 해도 안전
+        case "imgtimeout": return .failure("사진을 올리는 데 실패했어요", retryable: true)
         case _ where r.hasPrefix("imgmissing"): return .failure("사진이 다 올라가지 않았어요", retryable: true)
         case "notwrite", "nofield", "noinput", "noscript": return .failure("글쓰기 양식을 읽지 못했어요 (\(r))", retryable: true)
-        default: return .failure("등록하지 못했어요 (\(r))", retryable: false)
+        default: return .failure("등록하지 못했어요 (\(r))", retryable: true)
         }
         // 등록 뒤: 글 화면(또는 목록)으로 넘어가면 성공, 안내 창이 뜨면 그 내용으로 실패
         let doneDeadline = Date().addingTimeInterval(20)
@@ -2512,7 +2518,7 @@ final class WebViewModel: NSObject, ObservableObject {
                 return .failure(msg, retryable: Self.isRetryablePostMessage(msg))
             }
         }
-        return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인하거나 글쓰기 제한(통신사 IP 등)을 확인해 주세요", retryable: false)
+        return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인하거나 글쓰기 제한(통신사 IP 등)을 확인해 주세요", retryable: true)
     }
 
     /// 등록할 때 디시 imgSize 칸에 넣을 크기: 사진마다 크기가 다를 수 있으니 그중 가장 큰 것
