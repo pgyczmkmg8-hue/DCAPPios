@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.11.8",
+          "buildVersion": "0",
+          "date": "2026-12-21",
+          "localizedDescription": "백그라운드 글 등록 실패 시 자동 재시도 범위 확대(일시 오류·응답 없음 등 최대 3회), 다크모드 당겨서 새로고침 시 상단 흰 배경 노출 수정, 게시글 읽기 중 Cloudflare 확인 흰 창 자동 팝업 차단(댓글 입력/등록 시에만 표시)",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.11.8.0/DCApp.0.11.8.0.ipa",
+          "size": 32127840,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.11.7",
           "buildVersion": "0",
           "date": "2026-12-19",
