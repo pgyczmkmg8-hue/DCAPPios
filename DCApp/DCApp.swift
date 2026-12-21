@@ -166,8 +166,10 @@ final class AppRouter: ObservableObject {
             .sink { [weak self] url in
                 guard let self else { return }
                 let wasGallog = self.isGallogFullScreen
-                // 갤로그(/gallog/)와 통합검색(/search/)은 분할 화면에서도 전체 화면으로 표시
-                let nowGallog = url?.path.contains("/gallog") == true || url?.path.hasPrefix("/search") == true
+                // 갤로그(/gallog/)와 통합검색(/search/, search.dcinside.com)은 분할 화면에서도 전체 화면으로 표시
+                let nowGallog = url?.path.contains("/gallog") == true
+                    || url?.path.hasPrefix("/search") == true
+                    || url?.host?.hasPrefix("search.") == true
                 self.isGallogFullScreen = nowGallog
                 self.mainBrowser.isSplitListPane = self.splitActive && !nowGallog && !self.homeFullWidth
                 if wasGallog != nowGallog {
@@ -338,6 +340,7 @@ struct DCApp: App {
                 .task { await AppLock.shared.startup() }    // 잠금이 켜져 있으면 켜자마자 인증
                 // 광고차단 원격 자료(디시 필터·NamuLink)는 백그라운드로 받아 캐시 (시작을 기다리지 않음, 6시간 간격)
                 .task { AdFilterUpdater.refreshIfNeeded() }
+                .task { AppTunnelManager.shared.startObserving() }
                 // 백그라운드로 갈 때 알림 확인 예약 → iOS가 깨우면 디시 알림 확인
                 .onChangeCompat(of: scenePhase) { _, phase in
                     if phase == .background { DCNotify.schedule() }

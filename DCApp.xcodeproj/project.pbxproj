@@ -7,6 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A10000020000000000000001 /* ATNCore.mm in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000001 /* ATNCore.mm */; };
+		A10000020000000000000002 /* ATNDebugLog.mm in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000002 /* ATNDebugLog.mm */; };
+		A10000020000000000000003 /* ATNUpdate.mm in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000003 /* ATNUpdate.mm */; };
+		A10000020000000000000004 /* ATNVersion.c in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000004 /* ATNVersion.c */; };
+		A10000020000000000000005 /* ATNSocketHooks.mm in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000005 /* ATNSocketHooks.mm */; };
+		A10000020000000000000006 /* ATNSocketPolicy.c in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000006 /* ATNSocketPolicy.c */; };
+		A10000020000000000000007 /* ATNTriggerManager.mm in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000007 /* ATNTriggerManager.mm */; };
+		A10000020000000000000008 /* ATNVolumeSequence.c in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000008 /* ATNVolumeSequence.c */; };
+		A10000020000000000000009 /* ATNSettingsViewController.mm in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000009 /* ATNSettingsViewController.mm */; };
+		A1000002000000000000000A /* libapptunnel_engine.a in Frameworks */ = {isa = PBXBuildFile; fileRef = A1000001000000000000000A /* libapptunnel_engine.a */; };
 		D2A10002308AF76B00F2B1DA /* DCAppSafariExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = D2A10001308AF76B00F2B1DA /* DCAppSafariExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -33,6 +43,16 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A10000010000000000000001 /* ATNCore.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ATNCore.mm; path = AppTunnel/src/ATNCore.mm; sourceTree = SOURCE_ROOT; };
+		A10000010000000000000002 /* ATNDebugLog.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ATNDebugLog.mm; path = AppTunnel/src/ATNDebugLog.mm; sourceTree = SOURCE_ROOT; };
+		A10000010000000000000003 /* ATNUpdate.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ATNUpdate.mm; path = AppTunnel/src/ATNUpdate.mm; sourceTree = SOURCE_ROOT; };
+		A10000010000000000000004 /* ATNVersion.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ATNVersion.c; path = AppTunnel/src/ATNVersion.c; sourceTree = SOURCE_ROOT; };
+		A10000010000000000000005 /* ATNSocketHooks.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ATNSocketHooks.mm; path = AppTunnel/src/ATNSocketHooks.mm; sourceTree = SOURCE_ROOT; };
+		A10000010000000000000006 /* ATNSocketPolicy.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ATNSocketPolicy.c; path = AppTunnel/src/ATNSocketPolicy.c; sourceTree = SOURCE_ROOT; };
+		A10000010000000000000007 /* ATNTriggerManager.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ATNTriggerManager.mm; path = AppTunnel/src/ATNTriggerManager.mm; sourceTree = SOURCE_ROOT; };
+		A10000010000000000000008 /* ATNVolumeSequence.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ATNVolumeSequence.c; path = AppTunnel/src/ATNVolumeSequence.c; sourceTree = SOURCE_ROOT; };
+		A10000010000000000000009 /* ATNSettingsViewController.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ATNSettingsViewController.mm; path = AppTunnel/src/ATNSettingsViewController.mm; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000000A /* libapptunnel_engine.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; name = libapptunnel_engine.a; path = AppTunnel/engine/build/libapptunnel_engine.a; sourceTree = SOURCE_ROOT; };
 		C2C2D1B8308AF76B00F2B1DA /* DCApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DCApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D2A10001308AF76B00F2B1DA /* DCAppSafariExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DCAppSafariExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -77,6 +97,7 @@
 		C2C2D1B5308AF76B00F2B1DA /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
+				A1000002000000000000000A /* libapptunnel_engine.a in Frameworks */,
 			);
 		};
 		D2A10006308AF76B00F2B1DA /* Frameworks */ = {
@@ -201,6 +222,15 @@
 		C2C2D1B4308AF76B00F2B1DA /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			files = (
+				A10000020000000000000001 /* ATNCore.mm in Sources */,
+				A10000020000000000000002 /* ATNDebugLog.mm in Sources */,
+				A10000020000000000000003 /* ATNUpdate.mm in Sources */,
+				A10000020000000000000004 /* ATNVersion.c in Sources */,
+				A10000020000000000000005 /* ATNSocketHooks.mm in Sources */,
+				A10000020000000000000006 /* ATNSocketPolicy.c in Sources */,
+				A10000020000000000000007 /* ATNTriggerManager.mm in Sources */,
+				A10000020000000000000008 /* ATNVolumeSequence.c in Sources */,
+				A10000020000000000000009 /* ATNSettingsViewController.mm in Sources */,
 			);
 		};
 		D2A10005308AF76B00F2B1DA /* Sources */ = {
@@ -374,14 +404,46 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.11.8;
+				MARKETING_VERSION = 0.12.0;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"ATN_VERSION_RAW=1.2.1",
+					"ATN_COMMIT_RAW=embedded",
+				);
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AppTunnel/src",
+					"$(SRCROOT)/AppTunnel/engine/build",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AppTunnel/engine/build",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lresolv",
+					"-framework",
+					Network,
+					"-framework",
+					CFNetwork,
+					"-framework",
+					Security,
+					"-framework",
+					AVFoundation,
+					"-framework",
+					UniformTypeIdentifiers,
+					"-framework",
+					QuartzCore,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp;
+				SWIFT_OBJC_BRIDGING_HEADER = "DCApp/DCApp-Bridging-Header.h";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_OBJC_BRIDGING_HEADER = "";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
@@ -419,14 +481,46 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.11.8;
+				MARKETING_VERSION = 0.12.0;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"ATN_VERSION_RAW=1.2.1",
+					"ATN_COMMIT_RAW=embedded",
+				);
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AppTunnel/src",
+					"$(SRCROOT)/AppTunnel/engine/build",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AppTunnel/engine/build",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lresolv",
+					"-framework",
+					Network,
+					"-framework",
+					CFNetwork,
+					"-framework",
+					Security,
+					"-framework",
+					AVFoundation,
+					"-framework",
+					UniformTypeIdentifiers,
+					"-framework",
+					QuartzCore,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp;
+				SWIFT_OBJC_BRIDGING_HEADER = "DCApp/DCApp-Bridging-Header.h";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_OBJC_BRIDGING_HEADER = "";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -447,7 +541,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.11.8;
+				MARKETING_VERSION = 0.12.0;
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp.SafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -471,7 +565,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.11.8;
+				MARKETING_VERSION = 0.12.0;
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp.SafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

@@ -63,7 +63,6 @@ struct SearchView: View {
                     SearchRouting.run(query) { router.open($0) }
                     query = ""
                 }
-                .onAppear { focusSearch() }
                 .navigationTitle("검색")
                 .toolbarBackground(.hidden, for: .navigationBar)
                 .toolbar {
@@ -75,13 +74,6 @@ struct SearchView: View {
         .presentationBackgroundCompat(Color(uiColor: .systemGroupedBackground))
     }
 
-    /// 탭 전환 애니메이션이 끝난 뒤 검색창에 포커스 → 키보드 표시
-    private func focusSearch() {
-        Task {
-            try? await Task.sleep(for: .milliseconds(80))   // 시트 애니메이션을 기다리지 않고 바로 키보드를 올림
-            searchFocused = true
-        }
-    }
 }
 
 /// 검색 내용 (즐겨찾기 갤러리 · 디시 갤러리 실시간 결과 · 통합검색 · 최근 검색어).

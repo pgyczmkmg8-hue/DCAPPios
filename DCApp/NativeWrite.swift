@@ -1562,7 +1562,7 @@ struct NativeWriteView: View {
             .animation(.easeOut(duration: 0.2), value: showSubmitCancel)
             .task {
                 showSubmitCancel = false
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: .seconds(4))
                 if !Task.isCancelled { showSubmitCancel = true }
             }
             .onDisappear { showSubmitCancel = false }

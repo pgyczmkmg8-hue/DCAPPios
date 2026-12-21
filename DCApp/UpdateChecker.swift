@@ -48,12 +48,17 @@ enum UpdateChecker {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
     }
 
-    /// 테스트 빌드: 빌드 번호가 1000 이상 (3002 = 정식 빌드 3을 바탕으로 만든 시험판)
+    /// 테스트 빌드: 빌드 번호가 1000 이상
+    /// - 1001~1099: 정식 빌드 0 기반 시험판
+    /// - 1101~1199: 정식 빌드 1 기반 시험판
+    /// - 2001~, 3001~...: 정식 빌드 2, 3... 기반 시험판
     static var isTestBuild: Bool { (Int(currentBuild) ?? 0) >= 1000 }
 
-    /// 비교에 쓰는 빌드 번호: 테스트 빌드면 1000으로 나눈 몫 (3002 → 3, 4001 → 4), 아니면 그대로
+    /// 비교에 쓰는 빌드 번호: 1000~1099 → 0, 1100~1999 → 1, 2000 이상 → 1000으로 나눈 몫
     nonisolated static func baseBuild(_ build: String) -> String {
         guard let n = Int(build), n >= 1000 else { return build }
+        if n < 1100 { return "0" }
+        if n < 2000 { return "1" }
         return String(n / 1000)
     }
 

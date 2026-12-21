@@ -458,6 +458,13 @@ enum ContentScript {
       'html.darkmode.dcapp-pin .comment-write-btm:not([id^="img_comment_write_div"])::after{color:#9a9ca6;background:#2c2c2e;border-color:#48484c;box-shadow:none}',
       'html.darkmode.dcapp-pin .comment-write-btm:not([id^="img_comment_write_div"]) .comment-write{background:#1c1c1e!important;border-top-color:#2c2c2e!important}',
       'html.dcapp-pin body{padding-bottom:84px!important}',
+      // 평소(댓글 등록을 시도해 체크가 필요해지기 전)에는 댓글 밑 Cloudflare 확인 상자를 보이지 않게: display:none은 Turnstile이 멈추므로 높이 0 + 잘라내기로 숨김 (자동 통과는 그대로 진행)
+      'html.dcapp-nc:not(.dcapp-ts-show) .cf-turnstile,html.dcapp-nc:not(.dcapp-ts-show) #dc-turnstile,html.dcapp-nc:not(.dcapp-ts-show) .dc-ts-slot,html.dcapp-nc:not(.dcapp-ts-show) .dc-ts-wait{height:0!important;min-height:0!important;max-height:0!important;overflow:hidden!important;margin:0!important;padding:0!important;border:0!important;opacity:0!important;pointer-events:none!important}',
+      // 글 내용 찾기 하이라이트 (찾은 글자 / 지금 고른 글자)
+      'mark.dcapp-find{background:#ffe27a!important;color:#111!important;border-radius:2px;padding:0!important}',
+      'mark.dcapp-find.dcapp-find-cur{background:#ff9f1a!important;color:#000!important;outline:2px solid #ff7a00;outline-offset:0}',
+      'html.darkmode mark.dcapp-find{background:#8a6d00!important;color:#fff!important}',
+      'html.darkmode mark.dcapp-find.dcapp-find-cur{background:#e08400!important;color:#fff!important;outline-color:#ffb347}',
       // 통합검색(/search/...): 디시 헤더를 숨겼는데 탭 줄(통합·갤러리·동영상·게시물)이 헤더 높이만큼(46px) 아래에 떠 있어 위가 뚫려 보임 → 맨 위에 붙이고 본문 위 여백도 탭 줄 높이만
       '.search-wrapping .sch-menu-slider,.search-wrapping .sch-menu-slider.scroll-on{top:0!important;transition:none!important}',
       '.search-wrapping .container{padding-top:44px!important}',
@@ -474,12 +481,6 @@ enum ContentScript {
       // Cloudflare 체크가 필요해 드러난 답글 칸: 칸은 보이되, 닉네임·입력칸·버튼 줄은 .dcapp-tsx로 숨겨 체크박스만 남김
       'html.dcapp-nc [id^="comment_addDiv"][data-dcapp-show]{height:auto!important;overflow:visible!important;visibility:visible!important;min-height:0!important}',
       '.dcapp-tsx{display:none!important}',
-      '#dcapp-tsaux{position:fixed!important;left:50%!important;bottom:calc(env(safe-area-inset-bottom) + 112px)!important;transform:translateX(-50%)!important;width:min(340px,calc(100vw - 32px))!important;box-sizing:border-box!important;padding:14px 14px 12px!important;border-radius:16px!important;background:#fff!important;color:#222!important;box-shadow:0 8px 28px rgba(0,0,0,.25)!important;text-align:center!important;z-index:2147483000!important;font-size:14px!important;line-height:1.4!important;margin:0!important}',
-      'html.darkmode #dcapp-tsaux{background:#2c2c2e!important;color:#eee!important}',
-      '#dcapp-tsaux .dcapp-tsaux-tit{font-size:15px!important;font-weight:700!important;margin:0 0 2px!important;padding:0!important}',
-      '#dcapp-tsaux .dcapp-tsaux-sub{font-size:13px!important;opacity:.75!important;margin:0 0 8px!important;padding:0!important}',
-      '#dcapp-tsaux .dcapp-tsaux-slot{min-height:65px!important;display:flex!important;justify-content:center!important;align-items:center!important;margin:0!important;padding:0!important}',
-      '#dcapp-tsaux .dcapp-tsaux-x{position:absolute!important;top:4px!important;right:6px!important;width:32px!important;height:32px!important;border:0!important;background:transparent!important;color:inherit!important;font-size:22px!important;line-height:1!important;opacity:.6!important;padding:0!important;margin:0!important}',
       '[data-dcapp-unclip]{overflow:visible!important;height:auto!important;max-height:none!important;min-height:0!important;visibility:visible!important}',
       'html.dcapp-nc #comment_write #comment_memo.comment-caption{height:44px!important;min-height:44px!important;border:1px solid #d6d8e2!important;border-radius:22px!important;background:#f2f3f8!important;padding:11px 18px!important;font-size:15px!important;line-height:20px!important;overflow:hidden!important;box-shadow:none!important}',
       'html.darkmode.dcapp-nc #comment_write #comment_memo.comment-caption{background:#2c2c2e!important;border-color:#3d3d40!important}',
@@ -5151,6 +5152,7 @@ enum ContentScript {
   }, true);
   function stopCmtRetry() {
     var wasOn = cmtRetry.on;
+    clearCmtIntent();
     cmtRetry.on = false; cmtRetry.tries = 0; cmtRetry.refreshed = false; cmtRetry.waitingList = false; cmtRetry.tsWaitAt = 0;
     clearTimeout(cmtRetry.timer); clearTimeout(cmtRetry.watchdog);
     cmtRetry.timer = cmtRetry.watchdog = null;
@@ -5235,6 +5237,7 @@ enum ContentScript {
   });
   window.addEventListener('dcapp-cmtwrite', function (ev) {
     var d = ev.detail || {};
+    if (d.status === 200) clearCmtIntent();      // 등록이 끝남
     hideAllCheck();      // 등록 요청에 응답이 왔으니 체크로 드러났던 답글 칸은 다시 숨김 (확인 토큰은 한 번만 쓰임)
     if (d.status === 429) {
       // 앱 백그라운드 전송(BackgroundCommentRunner)이 이미 429 백오프 재시도를 모두 소진한 경우 JS 중첩 재시도 금지
@@ -5292,6 +5295,7 @@ enum ContentScript {
       if (!cmtRetry.askedCheck) {
         cmtRetry.askedCheck = true; cmtRetry.checkAt = nowC; cmtRetry.revealAt = nowC;
         try { revealCheck(f); } catch (e) {}
+        markCmtIntent();
         post('cmtretry', { state: 'check' });
       } else if (nowC - cmtRetry.checkAt < CHECK_LIMIT_MS && nowC - cmtRetry.revealAt >= 1000 && tsShown(tsHost()) === 'hidden') {
         // 체크박스가 가려졌거나 다른 칸으로 옮겨졌으면 다시 찾아 드러냄 (처음 체크를 요청한 뒤 90초 안에서만)
@@ -5422,6 +5426,7 @@ enum ContentScript {
     var job = p && cmtJobs[p.id];
     if (!job) return false;
     delete cmtJobs[p.id];
+    if (p.status === 200 || p.late) clearCmtIntent();
     var jq = window.jQuery;
     if (p.key && jq) { try { jq('#con_key').attr('value', p.key); } catch (e) {} }
     var failed = true;
@@ -5483,10 +5488,13 @@ enum ContentScript {
   }
   /// 사용자가 댓글을 쓰려 하거나 등록을 시도한 시각 (이때만 보조 체크 카드를 띄움. 그냥 글을 읽는 중 디시가 Turnstile을 미리 불러와 interactive가 돼도 띄우지 않음)
   var cmtIntentAt = 0;
+  /// 등록 버튼을 눌러 전송·재시도가 대기 중일 때만 true (입력창을 연 것만으로는 아님). 등록이 끝나면 clearCmtIntent
   function markCmtIntent() { cmtIntentAt = Date.now(); }
-  function cmtIntentRecent() { return Date.now() - cmtIntentAt < 120000 || Object.keys(cmtJobs).length > 0; }
+  function clearCmtIntent() {
+    cmtIntentAt = 0;
+  }
+  function cmtIntentRecent() { return cmtIntentAt > 0 && Date.now() - cmtIntentAt < 120000; }
   function composeFor(ta) {
-    markCmtIntent();
     // 체크박스를 눌러야 하는 동안에는 입력창을 열지 않음 (입력창이 체크박스를 가림). 대신 안내만 다시 띄움
     if (tsCheckActive()) { post('cmtcheckhint', {}); return; }      // 안내만 (쓰던 입력창은 건드리지 않음)
     composeTarget = ta;
@@ -5701,6 +5709,7 @@ enum ContentScript {
   }
   /// 드러낸 답글 칸과 풀어 둔 조상을 모두 되돌림 (체크가 끝났거나, 댓글이 응답됐거나, 재시도를 멈췄을 때)
   function hideAllCheck() {
+    document.documentElement.classList.remove('dcapp-ts-show');
     document.querySelectorAll('[id^="comment_addDiv"][data-dcapp-show]').forEach(unmarkCheckPath);
     document.querySelectorAll('[data-dcapp-unclip]').forEach(function (n) { n.removeAttribute('data-dcapp-unclip'); });
   }
@@ -5728,8 +5737,7 @@ enum ContentScript {
   /// 사용자가 누를 수 있는 체크박스가 지금 어디에든 있는지 (원래 칸 또는 보조 카드)
   function tsWidgetVisible() {
     var h = tsHost();
-    if (h && iframeVisible(h) && tsShown(h) !== 'hidden') return true;
-    return !!(tsAux.el && iframeVisible(tsAux.el.querySelector('.dcapp-tsaux-slot')));
+    return !!(h && iframeVisible(h) && tsShown(h) !== 'hidden');
   }
   function tsCheckActive() {
     if (tsHasToken()) return false;
@@ -5740,8 +5748,6 @@ enum ContentScript {
   /// 체크 상태를 완전히 풀어 댓글 입력이 다시 되게 함 (보조 카드 닫기·체크박스가 안 뜸). 위젯이 다시 '대기' 상태가 되기 전까지 다시 막지 않음
   function abortCheck() {
     tsEp.active = false; tsEp.done = true;
-    tsAux.closed = true;
-    removeTsAux();
     hideAllCheck();
     document.documentElement.classList.remove('dcapp-tscheck', 'dcapp-write-tscheck');
     document.querySelectorAll('.dcapp-write-tsx').forEach(function (el) { el.classList.remove('dcapp-write-tsx'); });
@@ -5756,6 +5762,8 @@ enum ContentScript {
       if (tsEp.done && !tsInteractive()) tsEp.done = false;
     }
     var on = tsEp.active;
+    // 댓글 등록을 시도했고 체크가 필요한 동안에만 숨겨 둔 확인 상자를 드러냄 (토큰이 생기거나 등록이 끝나면 다시 숨김)
+    document.documentElement.classList.toggle('dcapp-ts-show', on && !tsHasToken() && cmtIntentRecent());
     document.documentElement.classList.toggle('dcapp-tscheck', on);
     var isWrite = /\/write\b|\/writemini\b|\/writepr\b|\/modify\b/i.test(location.pathname);
     var writeTs = on && isWrite;
@@ -5768,7 +5776,7 @@ enum ContentScript {
           var p = node.parentElement;
           if (!p) break;
           Array.prototype.forEach.call(p.children, function (c) {
-            if (c !== node && c.id !== 'dcapp-tsaux') c.classList.add('dcapp-write-tsx');
+            if (c !== node) c.classList.add('dcapp-write-tsx');
           });
           node = p;
         }
@@ -5777,53 +5785,16 @@ enum ContentScript {
       document.querySelectorAll('.dcapp-write-tsx').forEach(function (el) { el.classList.remove('dcapp-write-tsx'); });
     }
     if (on !== tsCheckLast) { tsCheckLast = on; post('tscheck', { on: on }); }
-    tsAuxSync();
   }
-  setInterval(syncTsCheckClass, 300);
-  /// 보조 칸: 체크를 눌러야 하는데 위젯이 화면에서 눌릴 수 없는 자리(숨은 칸·가려짐)에 있으면, 화면 아래쪽 카드에 위젯을 다시 그림
-  /// 체크 한 번에 한 번만 띄우고, 닫기 버튼으로 닫으면 그 체크 동안은 다시 띄우지 않음. 토큰이 생기거나 90초가 지나면 없앰
-  var tsAux = { el: null, uses: 0, closed: false, at: 0 };
-  function tsAuxSync() {
-    if (!tsEp.active) { removeTsAux(); tsAux.closed = false; return; }
-    if (tsAux.el) {
-      // 보조 카드를 띄웠는데 5초 안에 체크박스가 안 그려지면 빈 흰 창으로 막지 말고 풀어 줌
-      if (!iframeVisible(tsAux.el.querySelector('.dcapp-tsaux-slot')) && Date.now() - tsAux.at > 5000) abortCheck();
-      return;
-    }
-    if (tsAux.closed) return;
-    if (!cmtIntentRecent()) return;      // 댓글을 쓰려는 게 아니면 보조 카드를 띄우지 않음
-    if (Date.now() - tsEp.since < 800) return;
-    if (tsShown(tsHost()) === 'hidden' || !iframeVisible(tsHost())) {
-      // 원래 칸이 숨었거나 비어 있음 → 보조 카드에 위젯을 다시 그림. 그릴 함수가 없으면 띄우지 않고 풀어 줌
-      var rd0 = window.__dcappOrigTsRender || window.dcTsRender;
-      if (typeof rd0 !== 'function') { if (Date.now() - tsEp.since > 3000) abortCheck(); return; }
-      ensureTsAux();
-    }
-  }
-  function ensureTsAux() {
-    var box = document.createElement('div');
-    box.id = 'dcapp-tsaux';
-    box.innerHTML = '<div class="dcapp-tsaux-tit">Cloudflare 확인</div>' +
-      '<div class="dcapp-tsaux-sub">체크박스를 누르면 이어서 등록해요</div>' +
-      '<div class="dc-ts-slot dcapp-tsaux-slot"></div>' +
-      '<button type="button" class="dcapp-tsaux-x" aria-label="닫기">×</button>';
-    (document.body || document.documentElement).appendChild(box);
-    tsAux.el = box; tsAux.uses++; tsAux.at = Date.now();
-    box.querySelector('.dcapp-tsaux-x').addEventListener('click', function () { abortCheck(); });
-    try { var rd = window.__dcappOrigTsRender || window.dcTsRender; if (typeof rd === 'function') rd(box.querySelector('.dc-ts-slot')); } catch (e) {}
-  }
-  function removeTsAux() {
-    if (!tsAux.el) return;
-    if (tsAux.el.parentNode) tsAux.el.parentNode.removeChild(tsAux.el);
-    tsAux.el = null;
-  }
+  setInterval(function () { syncTsCheckClass(); try { resumeCommentAfterCheck(); } catch (e) {} }, 300);
   function tsAuxDiag() {
     var age = checkSignalAt ? Math.round((Date.now() - checkSignalAt) / 1000) : -1;
     return ' 체크중=' + (tsCheckActive() ? 'Y' : 'N') + ' 체크신호=' + (age < 0 ? '없음' : age + '초 전') +
-      ' 보조칸=' + (tsAux.el ? '떠 있음' : (tsAux.closed ? '닫음' : '없음')) + '(' + tsAux.uses + '회)';
+      ' 보조칸=없음(제거됨)';
   }
   /// 체크박스를 드러냄. 반환 'check'는 앱이 '체크해 주세요' 안내를 띄울 때 쓰는 신호
   function revealCheck(form) {
+    document.documentElement.classList.add('dcapp-ts-show');      // 체크가 필요하니 숨겨 둔 확인 상자를 드러냄
     syncTsCheckClass();
     var h = tsHost();
     // 위젯이 숨은 칸(다른 답글 칸 등)에 있으면 제출하는 양식의 확인 칸으로 옮김 — 토큰이 아직 없을 때만, 화면에 보이는 칸은 옮기지 않음
@@ -5961,12 +5932,34 @@ enum ContentScript {
     var form = composeFill(p);
     if (!form) return 'gone';
     cmtRetry.form = form;
-    var gate = await tsGate(form); if (gate) return gate;          // Cloudflare 체크박스가 떠 있으면 사용자가 체크한 뒤 디시 등록을 누르게
+    var gate = await tsGate(form);
+    if (gate) {
+      // Cloudflare 체크박스가 떠 있음 → 사용자가 체크하면(토큰이 생기면) 이어서 자동으로 등록 (다시 '등록'을 누르지 않아도 됨)
+      if (gate === 'check') cmtResume = { form: form, at: Date.now() };
+      return gate;
+    }
+    return clickCommentSubmit(form);
+  }
+  /// 체크 대기 중이던 등록: 토큰이 생기면 한 번만 이어서 누름 (양식이 아직 있고 2분 안일 때)
+  var cmtResume = null;
+  function clickCommentSubmit(form) {
     var btn = form.querySelector('button.btn-comment-write, button[type="submit"]');
     if (btn) btn.click();
     else if (form.requestSubmit) form.requestSubmit();
     else return 'nobtn';
     return 'sent';
+  }
+  function resumeCommentAfterCheck() {
+    var r = cmtResume;
+    if (!r) return;
+    if (Date.now() - r.at > 120000 || !document.body.contains(r.form)) { cmtResume = null; return; }
+    if (!tsHasToken()) return;
+    cmtResume = null;
+    cmtIntentAt = 0;      // 이어서 등록하므로 확인 상자는 다시 숨김
+    document.documentElement.classList.remove('dcapp-ts-show');
+    var ta = r.form.querySelector('textarea[name^="comment_memo"]');
+    if (ta && !String(ta.value || '').trim()) return;      // 내용이 비었으면 보내지 않음
+    clickCommentSubmit(r.form);
   }
   // 글자콘 댓글: 디시의 글자콘 창을 화면 밖에서 열어 두고, 앱 화면이 입력·색을 그 창에 넣어 줌
   function txtconInfo() {
@@ -7138,9 +7131,78 @@ enum ContentScript {
     return '';
   }
 
+  // ---------- 글 내용 찾기 (페이지에서 찾기) ----------
+  var findState = { marks: [], cur: -1 };
+  function findClear() {
+    findState.marks.forEach(function (m) {
+      var p = m.parentNode;
+      if (!p) return;
+      p.replaceChild(document.createTextNode(m.textContent), m);
+      p.normalize();
+    });
+    findState.marks = []; findState.cur = -1;
+    return true;
+  }
+  function findVisible(n) {
+    var el = n.parentElement;
+    if (!el || el.closest('script,style,noscript,template,textarea,input,select,mark.dcapp-find,.dcapp-hide,#dcapp-style,#dcapp-headbar,#dcapp-pager')) return false;
+    if (el.getClientRects().length === 0) return false;
+    var cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none';
+  }
+  /// 검색어(대소문자 무시)를 본문·댓글에서 찾아 <mark class="dcapp-find">로 감쌈. 첫 결과를 고르고 {count, index}를 돌려줌
+  function findInPage(query) {
+    findClear();
+    var q = String(query || '');
+    if (!q.trim()) return { count: 0, index: 0 };
+    var lq = q.toLowerCase();
+    var roots = Array.prototype.slice.call(document.querySelectorAll('.gallview-tit-box, .thum-txt, #comment_box'));
+    if (!roots.length) roots = [document.body];
+    var nodes = [];
+    roots.forEach(function (r) {
+      var w = document.createTreeWalker(r, NodeFilter.SHOW_TEXT, null);
+      var n;
+      while ((n = w.nextNode())) {
+        if (n.nodeValue && n.nodeValue.toLowerCase().indexOf(lq) >= 0 && findVisible(n)) nodes.push(n);
+      }
+    });
+    var total = 0, MAX = 1000;
+    nodes.forEach(function (n) {
+      if (total >= MAX) return;
+      var text = n.nodeValue, low = text.toLowerCase(), from = 0, idxs = [], i;
+      while ((i = low.indexOf(lq, from)) >= 0 && total + idxs.length < MAX) { idxs.push(i); from = i + lq.length; }
+      var node = n, base = 0;
+      idxs.forEach(function (pos) {
+        var mid = node.splitText(pos - base);
+        var rest = mid.splitText(lq.length);
+        var mk = document.createElement('mark');
+        mk.className = 'dcapp-find';
+        mid.parentNode.replaceChild(mk, mid);
+        mk.appendChild(mid);
+        findState.marks.push(mk);
+        node = rest; base = pos + lq.length;
+      });
+      total += idxs.length;
+    });
+    findState.cur = -1;
+    if (findState.marks.length) return findStep(1);
+    return { count: 0, index: 0 };
+  }
+  /// 다음(+1)·이전(-1) 결과로 이동해 화면 가운데로 스크롤
+  function findStep(delta) {
+    var n = findState.marks.length;
+    if (!n) return { count: 0, index: 0 };
+    if (findState.cur >= 0 && findState.marks[findState.cur]) findState.marks[findState.cur].classList.remove('dcapp-find-cur');
+    findState.cur = findState.cur < 0 ? (delta < 0 ? n - 1 : 0) : (findState.cur + delta + n) % n;
+    var m = findState.marks[findState.cur];
+    m.classList.add('dcapp-find-cur');
+    try { m.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { m.scrollIntoView(); }
+    return { count: n, index: findState.cur + 1 };
+  }
+
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v414-tsaux-intent','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v419-hide-idle-ts','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());
@@ -7533,6 +7595,9 @@ enum ContentScript {
     scrollToComments: scrollToComments,
     prepareCapture: prepareCapture,
     diagnose: diagnose,
+    findInPage: findInPage,
+    findStep: findStep,
+    findClear: findClear,
     setCmtBusy: setCmtBusy,
     _identity: function (el) { return identity({ el: el, kind: el.getAttribute('data-dcapp-unit') }); }
   };

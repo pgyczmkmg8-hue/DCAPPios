@@ -239,8 +239,28 @@ nonisolated enum CommentSender {
         ])
     }
 
-    /// comment-write 본문에 cf-turnstile-response 토큰을 교체하거나 추가
+    /// 본문의 필드 하나를 교체하거나 추가 (값은 이미 퍼센트 인코딩된 것)
+    private static func settingField(_ body: String, name: String, encodedValue: String) -> String {
+        let pattern = "(^|&)\(NSRegularExpression.escapedPattern(for: name))=[^&]*"
+        if let rx = try? NSRegularExpression(pattern: pattern),
+           rx.firstMatch(in: body, range: NSRange(body.startIndex..., in: body)) != nil {
+            return rx.stringByReplacingMatches(in: body, range: NSRange(body.startIndex..., in: body),
+                                               withTemplate: "$1\(name)=\(encodedValue)")
+        }
+        return body.isEmpty ? "\(name)=\(encodedValue)" : "\(body)&\(name)=\(encodedValue)"
+    }
+
+    /// comment-write 본문에 cf-turnstile-response 토큰을 교체하거나 추가.
+    /// 디시 서버는 토큰과 함께 보내는 확인 상태(ts_state·ts_err)도 보므로, 체크를 통과했다는 값(okclick)으로 맞춤
+    /// (페이지가 만든 본문에는 확인 전의 interactive·error 상태가 그대로 남아 있어서 새 토큰을 넣어도 거절될 수 있음)
     static func replacingTurnstileToken(_ body: String, token: String) -> String {
+        var out = replacingTurnstileTokenOnly(body, token: token)
+        out = settingField(out, name: "ts_state", encodedValue: "okclick")
+        out = settingField(out, name: "ts_err", encodedValue: "")
+        return out
+    }
+
+    private static func replacingTurnstileTokenOnly(_ body: String, token: String) -> String {
         let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)?
             .replacingOccurrences(of: "+", with: "%2B")
             .replacingOccurrences(of: "&", with: "%26")
@@ -696,6 +716,10 @@ private struct TurnstileChallengeWebView: UIViewRepresentable {
 enum DCRateLimit {
     private(set) static var until = Date.distantPast
     static var active: Bool { Date() < until }
-    static func cooldown(seconds: Double) { until = max(until, Date().addingTimeInterval(seconds)) }
+    static func cooldown(seconds: Double) {
+        until = max(until, Date().addingTimeInterval(seconds))
+        // 429가 걸렸으니 설정에 따라 AppTunnel을 1분간 자동으로 켬 (페이지·댓글·추천·글쓰기 모든 429 경로가 여기로 옴)
+        Task { @MainActor in AppTunnelManager.shared.triggerOn429() }
+    }
     static func clear() { until = .distantPast }
 }

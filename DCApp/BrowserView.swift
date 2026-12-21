@@ -176,6 +176,7 @@ struct GallerySearchSheet: View {
     let gallery: Gallery
     var heads: [HeadTab] = []
     let onSearch: (URL) -> Void
+    var onFindInPage: ((String) -> Void)? = nil
     @State private var head: HeadTab?
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var favorites: FavoritesStore
@@ -191,7 +192,7 @@ struct GallerySearchSheet: View {
     @FocusState private var focused: Bool
 
     /// 상단 세그먼트
-    private enum SearchTab: String { case gallery, all, id }
+    private enum SearchTab: String { case gallery, all, id, inPage }
     @State private var tab: SearchTab = .gallery
 
     private var type: GallerySearchType { GallerySearchType(rawValue: typeRaw) ?? .subjectMemo }
@@ -213,6 +214,7 @@ struct GallerySearchSheet: View {
         case .gallery: return galleryPlaceholder
         case .all: return "갤러리 & 통합검색"
         case .id: return "식별코드 또는 IP"
+        case .inPage: return "현재 글 내용에서 찾기"
         }
     }
 
@@ -220,9 +222,10 @@ struct GallerySearchSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("검색 종류", selection: $tab) {
-                    Text("갤러리 내 글 검색").tag(SearchTab.gallery)
+                    Text("갤러리 내").tag(SearchTab.gallery)
                     Text("통합검색").tag(SearchTab.all)
-                    Text("식별코드·IP").tag(SearchTab.id)
+                    Text("식별·IP").tag(SearchTab.id)
+                    Text("글 내 검색").tag(SearchTab.inPage)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
@@ -239,6 +242,8 @@ struct GallerySearchSheet: View {
                         }
                     case .id:
                         idForm
+                    case .inPage:
+                        inPageForm
                     }
                 }
             }
@@ -258,12 +263,9 @@ struct GallerySearchSheet: View {
             .onChangeCompat(of: keyword) { _, _ in
                 if tab == .id { idSearch.code = trimmedKeyword }   // 식별코드 탭에서는 이 칸이 식별코드 칸
             }
-            .onAppear {
-                Task { try? await Task.sleep(for: .milliseconds(80)); focused = true }
-            }
         }
         .presentationBackgroundCompat(Color(uiColor: .systemGroupedBackground))
-        .sheetUnderBlueBar(medium: true)
+        .sheetUnderBlueBar()
     }
 
     /// '갤러리 내 글 검색' 탭 내용 (말머리 · 검색 범위 · 개념글 · 최근 검색어)
@@ -345,8 +347,56 @@ struct GallerySearchSheet: View {
         idSearch.code = trimmedKeyword
     }
 
+    /// '글 내 검색' 탭 내용 (더블탭 팁 안내 + 바로 열기 버튼)
+    @ViewBuilder
+    private var inPageForm: some View {
+        Form {
+            Section {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "hand.tap.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(DCTheme.accent)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("빠른 실행 팁")
+                            .font(fonts.styleFont(.subheadline).weight(.semibold))
+                            .foregroundStyle(DCTheme.accent)
+                        Text("컨트롤바의 검색 버튼을 빠르게 두 번 탭하면 글 내 검색을 바로 열 수 있어요")
+                            .font(fonts.styleFont(.subheadline))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DCTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                .listRowBackground(Color.clear)
+            }
+            Section {
+                Button {
+                    let q = trimmedKeyword
+                    dismiss()
+                    onFindInPage?(q)
+                } label: {
+                    Label(trimmedKeyword.isEmpty ? "글 내 검색 열기" : "'\(trimmedKeyword)' 글 내 검색 열기",
+                          systemImage: "doc.text.magnifyingglass")
+                        .font(fonts.styleFont(.body).weight(.semibold))
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .foregroundStyle(DCTheme.accent)
+            }
+        }
+    }
+
     /// 엔터: 지금 탭에 맞는 검색
     private func submit() {
+        if tab == .inPage {
+            let q = trimmedKeyword
+            dismiss()
+            onFindInPage?(q)
+            return
+        }
         guard !keywordEmpty else { return }
         switch tab {
         case .gallery:
@@ -359,6 +409,8 @@ struct GallerySearchSheet: View {
             keyword = ""
         case .id:
             startIdSearch()
+        case .inPage:
+            break
         }
     }
 
@@ -1404,7 +1456,14 @@ struct BrowserView: View {
         AnyView(layer5)
             .sheet(isPresented: $showGallerySearch) {
                 if let g = gallery {
-                    GallerySearchSheet(gallery: g, heads: galleryHeads, onSearch: { url in model.load(url) })
+                    GallerySearchSheet(gallery: g, heads: galleryHeads, onSearch: { url in model.load(url) }, onFindInPage: { query in
+                        let target = (router.splitActive && router.detailBrowser.url.flatMap(SavedPostStore.postInfo) != nil) ? router.detailBrowser : model
+                        target.findCount = 0
+                        target.findIndex = 0
+                        target.findQuery = query
+                        target.findOpen = true
+                        if !query.isEmpty { target.runFind() }
+                    })
                 }
             }
             .sheet(isPresented: $showListFilter) {
@@ -1537,6 +1596,14 @@ struct BrowserView: View {
                 .padding(.top, 8)
             }
             // 댓글 입력 바 안에 상태를 못 그린 화면(댓글칸이 없는 화면 등)에서만 위쪽 안내로 대신 보임
+            if model.findOpen {
+                let sideW = model.isDetailPane ? router.barOverlayWidth : ((usesSideBar && !barCollapsed) ? barCoverWidth : 0)
+                let sideLeft = model.isDetailPane ? router.barOverlayLeft : barMirrored
+                FindInPageBar(model: model)
+                    .padding(.leading, sideLeft ? sideW : 0)
+                    .padding(.trailing, sideLeft ? 0 : sideW)
+                    .padding(.top, 6)
+            }
             if let status = model.backgroundPostStatus {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -2062,6 +2129,7 @@ struct BrowserView: View {
     @State private var namuTarget: NamuTarget?
     /// 글쓰기 버튼 한 번 탭을 기다리는 중인 작업 (기다리는 동안 두 번째 탭이 오면 퀵 글쓰기)
     @State private var writeTapTask: Task<Void, Never>?
+    @State private var searchTapTask: Task<Void, Never>?
     @State private var barMenuChangedAt = Date.distantPast
     @State private var barMenuIdleSince = Date.distantPast
     @State private var galleryBarWidth: CGFloat = 0
@@ -2490,14 +2558,7 @@ struct BrowserView: View {
             }
         case .search:
             barItem("magnifyingglass", "magnifyingglass", "검색", selected: section == .search) {
-                if g != nil {
-                    Task {
-                        galleryHeads = await model.headTabs()   // 지금 페이지의 말머리 읽기
-                        showGallerySearch = true
-                    }
-                } else {
-                    router.sheet = .search
-                }
+                searchTapped(g)
             }
         case .write:
             barItem("square.and.pencil", "square.and.pencil", "글쓰기", selected: section == .write, enabled: g != nil) {
@@ -2534,6 +2595,28 @@ struct BrowserView: View {
     }
 
     /// 글쓰기 버튼: 한 번 탭하면 0.3초 기다렸다가 일반 글쓰기, 그 안에 한 번 더 탭하면 퀵 글쓰기 (글쓰기 화면 없이 바로 등록)
+    /// 검색 버튼: 한 번 = 기존 검색 시트, 빠르게 두 번 = 글 내용 찾기 바 (분할 화면이면 오른쪽 글, 아니면 지금 화면)
+    private func searchTapped(_ g: Gallery?) {
+        if let pending = searchTapTask {
+            pending.cancel()
+            searchTapTask = nil
+            let target = (router.splitActive && router.detailBrowser.url.flatMap(SavedPostStore.postInfo) != nil) ? router.detailBrowser : model
+            if target.findOpen { target.findOpen = false } else { target.findQuery = ""; target.findCount = 0; target.findIndex = 0; target.findOpen = true }
+            return
+        }
+        searchTapTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled else { return }
+            searchTapTask = nil
+            if g != nil {
+                galleryHeads = await model.headTabs()   // 지금 페이지의 말머리 읽기
+                showGallerySearch = true
+            } else {
+                router.sheet = .search
+            }
+        }
+    }
+
     private func writeTapped(_ g: Gallery) {
         if let pending = writeTapTask {
             pending.cancel()
@@ -3562,12 +3645,12 @@ private struct PageProblemOverlay: View {
             if failure.coversPage {
                 LoadFailureOverlayView(failure: failure,
                                        onRetry: { model.retryFailedLoad() },
-                                       onVPN: { model.runVPNShortcut() },
+                                       onVPN: { model.enableAppTunnelAndRetry() },
                                        onClose: { model.dismissLoadFailure() })
             } else {
                 LoadNoticeBanner(failure: failure,
                                  onRetry: { model.retryFailedLoad() },
-                                 onVPN: { model.runVPNShortcut() },
+                                 onVPN: { model.enableAppTunnelAndRetry() },
                                  onClose: { model.dismissLoadFailure() })
             }
         } else if model.isRateLimited {
@@ -3576,7 +3659,7 @@ private struct PageProblemOverlay: View {
     }
 }
 
-/// 페이지를 열지 못했을 때: 다시 시도 / VPN 켜기(iOS 단축어) / 닫기(보던 화면이 남아 있을 때)
+/// 페이지를 열지 못했을 때: 다시 시도 / VPN 켜기(AppTunnel) / 닫기(보던 화면이 남아 있을 때)
 private struct LoadFailureOverlayView: View {
     let failure: PageLoadFailure
     let onRetry: () -> Void
@@ -3734,6 +3817,71 @@ private struct RateLimitOverlayView: View {
                     .padding(.top, 4)
             }
             .padding(.horizontal, 28)
+        }
+    }
+}
+
+
+// MARK: - 글 내용 찾기 바 (컨트롤바 검색 버튼 두 번 탭)
+
+/// Safari '페이지에서 찾기'처럼 한 줄: 입력칸 · 3 / 12 · 이전 · 다음 · 닫기. 열리면 바로 키보드
+struct FindInPageBar: View {
+    @ObservedObject var model: WebViewModel
+    @ObservedObject private var fonts = FontStore.shared
+    @FocusState private var focused: Bool
+    @State private var hadFocus = false
+    @State private var submittingNext = false
+
+    private func closeBar() {
+        model.findOpen = false
+        model.findQuery = ""
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("글 내용에서 찾기", text: $model.findQuery)
+                .focused($focused)
+                .submitLabel(.next)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit {
+                    submittingNext = true
+                    model.findStep(1)
+                    focused = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { submittingNext = false }
+                }
+                .onChangeCompat(of: model.findQuery) { _, _ in model.runFind() }
+            if !model.findQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text(model.findCount > 0 ? "\(model.findIndex) / \(model.findCount)" : "0")
+                    .font(fonts.styleFont(.footnote).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Button { model.findStep(-1) } label: { Image(systemName: "chevron.up").frame(width: 28, height: 32) }
+                .disabled(model.findCount == 0)
+            Button { model.findStep(1) } label: { Image(systemName: "chevron.down").frame(width: 28, height: 32) }
+                .disabled(model.findCount == 0)
+            Button { closeBar() } label: { Image(systemName: "xmark").frame(width: 28, height: 32) }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 15, weight: .semibold))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        .padding(.horizontal, 12)
+        .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { focused = true } }      // 열리면 바로 입력
+        .onChangeCompat(of: focused) { _, isFocused in
+            if isFocused {
+                hadFocus = true
+            } else if hadFocus && !submittingNext {
+                DispatchQueue.main.async {
+                    if !focused && !submittingNext { closeBar() }
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            if hadFocus && !submittingNext { closeBar() }
         }
     }
 }
