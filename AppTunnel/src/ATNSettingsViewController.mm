@@ -470,7 +470,7 @@ static void ATNSetSharedAccessory(UITableViewCell *cell, UIView *view) {
         return [NSString stringWithFormat:@"%@ 트래픽이 외부 %@ 프록시로 라우팅됩니다.\n세션 %@개 · WebView %@개 적용됨",
             appName, ATNModeTitle(ATNActiveMode()), c[@"sessions"] ?: @0, c[@"webviews"] ?: @0];
     }
-    return [NSString stringWithFormat:@"시스템 VPN 없이 '%@' 앱 내부 트래픽만 독립적으로 라우팅합니다. (볼륨 업·다운·업·다운으로 열기)", appName];
+    return [NSString stringWithFormat:@"시스템 VPN 없이 '%@' 앱 내부 트래픽만 독립적으로 라우팅합니다.", appName];
 }
 
 #pragma mark - Actions
@@ -1066,8 +1066,7 @@ static void ATNSetSharedAccessory(UITableViewCell *cell, UIView *view) {
                @"• 푸시 알림, iCloud 같은 시스템 프로세스의 통신은 앱 단위로 터널링할 수 없습니다.";
     }
     if (section == ATNSectionAbout) {
-        return @"자동 업데이트 확인을 켜면 AppTunnel이 켜진 앱에서 하루 한 번 GitHub의 최신 버전 번호만 확인하고, 새 버전이 있으면 한 번 알려 줍니다.\n\n"
-               @"어느 화면에서든 볼륨 업 → 다운 → 업 → 다운을 누르면 이 설정을 열 수 있습니다.";
+        return @"자동 업데이트 확인을 켜면 AppTunnel이 켜진 앱에서 하루 한 번 GitHub의 최신 버전 번호만 확인하고, 새 버전이 있으면 한 번 알려 줍니다.";
     }
     if (section == ATNSectionProfiles) return [self profilesFooter];
     if (section == ATNSectionProfileOrServer) {
