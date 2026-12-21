@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.12.0",
+          "buildVersion": "0",
+          "date": "2026-12-21",
+          "localizedDescription": "디시인사이드 '너무 많은 요청으로 이용하실 수 없습니다'(429 요청 제한) 우회를 위한 앱 전용 VPN/프록시(AppTunnel) 공식 내장(재시작 없는 즉시 전환·인증 외부 프록시 중계·요청 제한 시 1분간 자동 켜기 및 프로필 랜덤 선택·로딩 오류 화면 직접 연동), 글 내용에서 찾기(Ctrl+F) 및 검색 시트 '글 내 검색' 탭 추가, 검색 결과 뒤로가기 및 검색 시트 높이 개선, 글 등록 Cloudflare 인라인 체크 시트·댓글 Cloudflare 개선·글쓰기 중 백그라운드 복귀 보호",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.12.0.0/DCApp.0.12.0.0.ipa",
+          "size": 36390979,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.11.8",
           "buildVersion": "0",
           "date": "2026-12-21",
