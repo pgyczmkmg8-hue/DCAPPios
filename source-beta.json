@@ -1,0 +1,31 @@
+{
+  "name": "DCAPP Beta",
+  "identifier": "MACHU.DCApp.source.beta",
+  "subtitle": "디시인사이드 PC 웹 기반 베타",
+  "sourceURL": "https://raw.githubusercontent.com/pgyczmkmg8-hue/DCAPPios/beta/source-beta.json",
+  "iconURL": "https://raw.githubusercontent.com/pgyczmkmg8-hue/DCAPPios/main/icon/source-icon.png",
+  "tintColor": "#3B4890",
+  "apps": [
+    {
+      "name": "DCAPP Beta",
+      "bundleIdentifier": "MACHU.DCApp",
+      "developerName": "DCApp",
+      "subtitle": "429 회피 베타",
+      "localizedDescription": "디시인사이드 PC 웹을 모바일 화면처럼 보여 주는 베타예요. 정식 버전과 같은 앱으로 덮어 설치되니 설치 전에 백업해 주세요.",
+      "iconURL": "https://raw.githubusercontent.com/pgyczmkmg8-hue/DCAPPios/main/icon/source-icon.png",
+      "tintColor": "#3B4890",
+      "category": "social",
+      "versions": [
+        {
+          "version": "0.13.0-beta.2",
+          "buildVersion": "0",
+          "date": "2026-12-23",
+          "localizedDescription": "디시 PC 웹을 모바일 화면처럼 보여 주는 베타. 댓글·글 보기는 PC 웹, 새 글 작성은 모바일 방식",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/beta-0.13.0-beta.2/DCApp.0.13.0-beta.2.0.ipa",
+          "size": 20073205,
+          "minOSVersion": "16.0"
+        }
+      ]
+    }
+  ]
+}
