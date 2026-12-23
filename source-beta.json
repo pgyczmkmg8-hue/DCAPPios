@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.1.2",
+          "buildVersion": "0",
+          "date": "2026-12-24",
+          "localizedDescription": "글 아래 수정·삭제 버튼 복원, 투표 카드 어디를 눌러도 선택, 댓글이 안내 없이 안 달리던 문제, 듀오 옆 여백, PC 글쓰기(실험) 추가",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/beta-0.1.2/DCAppPC.0.1.2.0.ipa",
+          "size": 20139269,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.1.1",
           "buildVersion": "0",
           "date": "2026-12-23",
