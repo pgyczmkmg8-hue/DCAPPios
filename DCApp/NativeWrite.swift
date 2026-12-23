@@ -1684,11 +1684,11 @@ enum DcconOrderStore {
         let hiddenSet = hidden
         var rank: [String: Int] = [:]
         for (i, id) in saved.enumerated() where rank[id] == nil { rank[id] = i }
-        let ordered = tabs.enumerated().sorted { a, b in
-            let ra = rank[a.element.id] ?? (Int.max / 2 + a.offset)
-            let rb = rank[b.element.id] ?? (Int.max / 2 + b.offset)
-            return ra < rb
-        }.map(\.element)
+        var ordered = tabs.filter { rank[$0.id] != nil }.sorted { rank[$0.id]! < rank[$1.id]! }
+        // 순서를 저장한 뒤 새로 생긴 디시콘(구매한 것 등)은 디시가 준 순서 그대로 맨 앞('최근' 다음)에. 맨 끝에 붙이면 없는 것처럼 보임
+        let fresh = tabs.filter { rank[$0.id] == nil }
+        if ordered.isEmpty { ordered = fresh }
+        else { ordered.insert(contentsOf: fresh, at: ordered.first?.idx == "0" ? 1 : 0) }
         return includeHidden ? ordered : ordered.filter { !hiddenSet.contains($0.id) }
     }
 

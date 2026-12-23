@@ -330,6 +330,44 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
     private var isSending = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(forName: AppTunnelManager.webKitProxyChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.resetWebView() }
+        }
+    }
+
+    private func resetWebView() {
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView = nil
+        currentStoreID = nil
+        originPrepared = false
+        if let c = loadContinuation {
+            loadContinuation = nil
+            c.resume()
+        }
+    }
+
+    private func callJSWithTimeout(_ wv: WKWebView, js: String, args: [String: Any], timeout: Double) async -> Any? {
+        final class Once { var done = false }
+        let once = Once()
+        return await withCheckedContinuation { (cont: CheckedContinuation<Any?, Never>) in
+            Task { @MainActor in
+                let res = try? await wv.callAsyncJavaScript(js, arguments: args, contentWorld: .page)
+                if !once.done { once.done = true; cont.resume(returning: res) }
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(timeout))
+                if !once.done {
+                    once.done = true
+                    self?.resetWebView()
+                    cont.resume(returning: nil)
+                }
+            }
+        }
+    }
+
     private func acquireLock() async {
         if !isSending {
             isSending = true
@@ -379,6 +417,13 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             return Number.isFinite(n) && n > 0 ? Math.min(n, 8) : 0;
           } catch (e) { return 0; }
         };
+        const fetchT = async (u, opts, ms) => {
+          const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const tid = ac ? setTimeout(() => { try { ac.abort(); } catch (e) {} }, ms) : 0;
+          try {
+            return await fetch(u, ac ? Object.assign({}, opts, { signal: ac.signal }) : opts);
+          } finally { if (tid) clearTimeout(tid); }
+        };
         const baseHeaders = Object.assign({
           'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
           'Accept': '*/*',
@@ -386,12 +431,12 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
         }, hdrs || {});
         let r1, t1;
         try {
-          r1 = await fetch('/ajax/access', {
+          r1 = await fetchT('/ajax/access', {
             method: 'POST',
             credentials: 'include',
             headers: baseHeaders,
             body: 'token_verify=com_submit'
-          });
+          }, 12000);
           t1 = await r1.text();
         } catch (e) {
           return { status: 0, text: '', contentType: '', key: '', rejected: false, retryAfter: 0 };
@@ -414,12 +459,12 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
         const finalBody = String(bodyStr).split(placeholder).join(key);
         let r2, t2;
         try {
-          r2 = await fetch('/ajax/comment-write', {
+          r2 = await fetchT('/ajax/comment-write', {
             method: 'POST',
             credentials: 'include',
             headers: baseHeaders,
             body: finalBody
-          });
+          }, 12000);
           t2 = await r2.text();
         } catch (e) {
           return { status: 0, text: '', contentType: '', key: key, rejected: false, retryAfter: 0 };
@@ -450,16 +495,19 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             "targetPath": targetPath
         ]
         for attempt in 0...backoffs.count {
-            guard let dict = (try? await wv.callAsyncJavaScript(js, arguments: args, contentWorld: .page)) as? [String: Any] else {
-                return CommentSendResult()
+            let curWV = ensureWebView(dataStore: dataStore, userAgent: job.userAgent)
+            if !originPrepared || curWV.url?.host != job.pageURL.host {
+                await prepareOrigin(curWV, pageURL: job.pageURL)
+                originPrepared = true
             }
+            let dict = (await callJSWithTimeout(curWV, js: js, args: args, timeout: 15)) as? [String: Any]
             var res = CommentSendResult()
-            res.status = (dict["status"] as? NSNumber)?.intValue ?? 0
-            res.text = dict["text"] as? String ?? ""
-            res.contentType = dict["contentType"] as? String ?? "application/json"
-            res.blockKey = dict["key"] as? String ?? ""
-            res.rejected = dict["rejected"] as? Bool ?? false
-            res.retryAfter = (dict["retryAfter"] as? NSNumber)?.intValue ?? 0
+            res.status = (dict?["status"] as? NSNumber)?.intValue ?? 0
+            res.text = dict?["text"] as? String ?? ""
+            res.contentType = dict?["contentType"] as? String ?? "application/json"
+            res.blockKey = dict?["key"] as? String ?? ""
+            res.rejected = dict?["rejected"] as? Bool ?? false
+            res.retryAfter = (dict?["retryAfter"] as? NSNumber)?.intValue ?? 0
             let transient = res.status == 0 || res.status >= 500
             if res.status == 429 { DCRateLimit.cooldown(seconds: 30) }
             if res.status == 429 || transient {
@@ -495,9 +543,14 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
           try { history.replaceState(null, '', targetPath); } catch (e) {}
         }
         try {
-          const r = await fetch(url, { method: 'POST', credentials: 'include', headers: {
-            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'Accept': 'application/json, text/javascript, */*; q=0.01',
-            'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-TOKEN': csrf }, body: bodyStr });
+          const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const tid = ac ? setTimeout(() => { try { ac.abort(); } catch (e) {} }, 12000) : 0;
+          let r;
+          try {
+            r = await fetch(url, { method: 'POST', credentials: 'include', signal: ac ? ac.signal : undefined, headers: {
+              'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'Accept': 'application/json, text/javascript, */*; q=0.01',
+              'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-TOKEN': csrf }, body: bodyStr });
+          } finally { if (tid) clearTimeout(tid); }
           return { status: r.status, text: await r.text() };
         } catch (e) { return { status: 0, text: '' }; }
         """
@@ -506,7 +559,12 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
         let backoffs: [Double] = [0.8, 1.5, 2.5, 4, 6, 8, 8, 8]
         var last = VoteSendResult()
         for attempt in 0...backoffs.count {
-            guard let dict = (try? await wv.callAsyncJavaScript(js, arguments: args, contentWorld: .page)) as? [String: Any] else { return last }
+            let curWV = ensureWebView(dataStore: dataStore, userAgent: job.userAgent)
+            if !originPrepared || curWV.url?.host != job.pageURL.host {
+                await prepareOrigin(curWV, pageURL: job.pageURL)
+                originPrepared = true
+            }
+            guard let dict = (await callJSWithTimeout(curWV, js: js, args: args, timeout: 15)) as? [String: Any] else { return last }
             var res = VoteSendResult()
             res.status = (dict["status"] as? NSNumber)?.intValue ?? 0
             res.text = dict["text"] as? String ?? ""
@@ -557,9 +615,11 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             }
         }
         originPrepared = true
-        let csrf = (try? await wv.callAsyncJavaScript(
-            "return document.querySelector('meta[name=\"csrf-token\"]')?.getAttribute('content') || '';",
-            arguments: [:], in: nil, contentWorld: .page
+        let csrf = (await callJSWithTimeout(
+            wv,
+            js: "return document.querySelector('meta[name=\"csrf-token\"]')?.getAttribute('content') || '';",
+            args: [:],
+            timeout: 5
         )) as? String
         return (csrf?.isEmpty == false) ? csrf : nil
     }
@@ -568,6 +628,21 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             self.loadContinuation = cont
             wv.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: pageURL)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                if let c = self?.loadContinuation {
+                    self?.loadContinuation = nil
+                    c.resume()
+                }
+            }
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        originPrepared = false
+        if let c = loadContinuation {
+            loadContinuation = nil
+            c.resume()
         }
     }
 
@@ -587,139 +662,12 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
     }
 }
 
-// MARK: - 백그라운드 댓글 보안 확인(Turnstile) 시트
-
-struct CommentTurnstileChallenge: Identifiable {
-    let id = UUID()
-    let pageURL: URL
-    let userAgent: String
-    let dataStore: WKWebsiteDataStore
-    let onToken: (String) -> Void
-    let onCancel: () -> Void
-}
-
-struct CommentTurnstileSheet: View {
-    let challenge: CommentTurnstileChallenge
-    @Environment(\.dismiss) private var dismiss
-    @State private var finished = false
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.shield")
-                        .foregroundStyle(DCTheme.navy)
-                    Text("보안 확인을 완료하면 댓글이 자동으로 등록됩니다.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(Color(uiColor: .secondarySystemBackground))
-
-                TurnstileChallengeWebView(
-                    url: challenge.pageURL,
-                    userAgent: challenge.userAgent,
-                    dataStore: challenge.dataStore
-                ) { token in
-                    guard !finished else { return }
-                    finished = true
-                    challenge.onToken(token)
-                    dismiss()
-                }
-            }
-            .navigationTitle("보안 확인")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("취소") {
-                        if !finished {
-                            finished = true
-                            challenge.onCancel()
-                        }
-                        dismiss()
-                    }
-                }
-            }
-        }
-        .sheetUnderBlueBar()
-        .onDisappear {
-            if !finished {
-                finished = true
-                challenge.onCancel()
-            }
-        }
-    }
-}
-
-private struct TurnstileChallengeWebView: UIViewRepresentable {
-    let url: URL
-    let userAgent: String
-    let dataStore: WKWebsiteDataStore
-    let onToken: (String) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(onToken: onToken) }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = dataStore
-        cfg.userContentController.add(context.coordinator, name: "dcappTurnstile")
-        let script = """
-        (function(){
-          var sent = false;
-          function focusWidget(){
-            var el = document.querySelector('.cf-turnstile, #cf-turnstile, iframe[src*="challenges.cloudflare.com"], #comment_write, .comment-write');
-            if (el && el.scrollIntoView) { try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (e) {} }
-          }
-          setTimeout(focusWidget, 400);
-          setTimeout(focusWidget, 1400);
-          var timer = setInterval(function(){
-            if (sent) { clearInterval(timer); return; }
-            var inp = document.querySelector('input[name="cf-turnstile-response"], textarea[name="g-recaptcha-response"]');
-            var val = inp && inp.value ? String(inp.value).trim() : '';
-            if (val.length > 10) {
-              sent = true;
-              clearInterval(timer);
-              try { window.webkit.messageHandlers.dcappTurnstile.postMessage({ token: val }); } catch (e) {}
-            }
-          }, 300);
-        })();
-        """
-        cfg.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
-        let wv = WKWebView(frame: .zero, configuration: cfg)
-        if !userAgent.isEmpty { wv.customUserAgent = userAgent }
-        wv.load(URLRequest(url: url))
-        return wv
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-
-    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "dcappTurnstile")
-    }
-
-    final class Coordinator: NSObject, WKScriptMessageHandler {
-        let onToken: (String) -> Void
-        init(onToken: @escaping (String) -> Void) { self.onToken = onToken }
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            if let dict = message.body as? [String: Any], let token = dict["token"] as? String, !token.isEmpty {
-                DispatchQueue.main.async { self.onToken(token) }
-            }
-        }
-    }
-}
-
-
 /// 디시 요청 제한(429) 쿨다운: 이 시간 동안은 알림 확인 같은 백그라운드 요청을 보내지 않음
 enum DCRateLimit {
     private(set) static var until = Date.distantPast
     static var active: Bool { Date() < until }
     static func cooldown(seconds: Double) {
         until = max(until, Date().addingTimeInterval(seconds))
-        // 429가 걸렸으니 설정에 따라 AppTunnel을 1분간 자동으로 켬 (페이지·댓글·추천·글쓰기 모든 429 경로가 여기로 옴)
-        Task { @MainActor in AppTunnelManager.shared.triggerOn429() }
     }
     static func clear() { until = .distantPast }
 }

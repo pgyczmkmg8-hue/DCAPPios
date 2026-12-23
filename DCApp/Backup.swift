@@ -18,14 +18,51 @@ struct BackupFile: Codable {
     var memos: [UserMemo]? = nil                 // 유저 메모 (예전 백업에는 없음)
     var recentSearches: [String]
     var visited: [VisitedGallery]? = nil
+    var settings: Data? = nil                    // 그 밖의 설정 (property list, 예전 백업에는 없음)
+    var readPosts: [ReadPost]? = nil             // 읽은 글 기록 (예전 백업에는 없음)
 }
 
 @MainActor
 enum BackupManager {
     /// 앱 설정 스위치들 (UserDefaults)
-    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "compactTopBar", "showIdCode"]
+    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "compactTopBar", "showIdCode", "controlBarVerticalLandscape", "controlBarVerticalPortrait", "controlBarAutoHide", "controlBarCollapsed", "controlBarMirrored"]
     /// 문자열 설정들 (UserDefaults)
-    static let stringPrefKeys = ["appTheme"]
+    static let stringPrefKeys = ["appTheme", "controlBarOrder", "controlBarAutoHideStyle"]
+
+    /// 그 밖의 설정 (숫자·문자·목록 등). `settings`에 한 덩어리로 담음. 로그인 정보·비밀번호는 넣지 않음
+    static let settingKeys = [
+        // 화면·글꼴·다크모드
+        "textSizeTitle", "textSizeBody", "textSizeComment", "textSizeList", "selectedFontID",
+        "darkMode", "darkModeFollowSystem", "appThemeCustomHex", "barGlassTint", "compactTopRatio", "sideBarOffsetY",
+        // 읽기·조작
+        "swipeSensitivity", "gallerySwipeOpensList", "showImgNumber", "showImgNumberOnAt", "hideImgCommentButton",
+        "deferPostImages", "mixAudioWithOthers", "gallerySearchType",
+        // 글쓰기
+        "nativeWrite", "bgPost", "writeImageSize", "footerEnabled", "footerRules", "anonNick", "anonNickByGallery",
+        "dcconTabOrder", "dcconTabHidden", "recentDccon",
+        // 메모·알림·잠금·저장·업데이트
+        "autoMemo", "autoMemoMode", "autoMemoAllGalleries", "autoMemoGalleries",
+        "notifyEnabled", "appLockGraceMinutes", "photoSaveAskAlbum",
+        "installerApp", "updateAutoCheck", "updateCheckFrequency",
+    ]
+
+    private static func packSettings() -> Data? {
+        var dict: [String: Any] = [:]
+        for k in settingKeys { if let v = Profile.defaults.object(forKey: k) { dict[k] = v } }
+        return try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
+    }
+
+    private static func unpackSettings(_ data: Data) {
+        guard let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { return }
+        for k in settingKeys { if let v = dict[k] { Profile.defaults.set(v, forKey: k) } }
+        // 켤 때 한 번만 읽는 저장소는 바로 다시 맞춤
+        if let d = dict["footerRules"] as? Data, let rules = try? JSONDecoder().decode([FooterRule].self, from: d) {
+            FooterStore.shared.rules = rules
+        }
+        if let id = dict["selectedFontID"] as? String { FontStore.shared.select(id) }   // 받아 둔 글꼴일 때만 바뀜
+        DarkMode.apply()
+        NotificationCenter.default.post(name: DcconOrderStore.changed, object: nil)
+    }
 
     static func makeBackup(favorites: FavoritesStore, includeArchives: Bool, includeImages: Bool) throws -> URL {
         let posts = SavedPostStore.shared
@@ -72,7 +109,9 @@ enum BackupManager {
             }),
             memos: MemoStore.shared.memos,
             recentSearches: Profile.defaults.stringArray(forKey: "recentSearches") ?? [],
-            visited: VisitedStore.shared.items
+            visited: VisitedStore.shared.items,
+            settings: packSettings(),
+            readPosts: ReadPostStore.shared.items
         )
 
         let encoder = JSONEncoder()
@@ -144,9 +183,11 @@ enum BackupManager {
 
         for (k, v) in b.prefs { Profile.defaults.set(v, forKey: k) }
         for (k, v) in b.stringPrefs ?? [:] { Profile.defaults.set(v, forKey: k) }
+        if let data = b.settings { unpackSettings(data) }
         Profile.defaults.set(b.recentSearches, forKey: "recentSearches")
         if let v = b.visited { VisitedStore.shared.replaceAll(v) }
         if let m = b.memos { MemoStore.shared.replaceAll(m) }
+        if let rp = b.readPosts { ReadPostStore.shared.replaceAll(rp) }
 
         NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
     }
@@ -188,7 +229,7 @@ struct BackupView: View {
             } header: {
                 Text("백업")
             } footer: {
-                Text("즐겨찾는 갤러리, 보관한 글과 폴더, 임시저장, 차단 목록, 숨긴 요소, 자짤, 앱 설정이 파일 하나에 담겨요. '저장 / 공유'에서 '파일에 저장'을 고르면 iCloud Drive 등에 보관할 수 있어요.\n계정 비밀번호는 보안을 위해 포함하지 않아요.")
+                Text("즐겨찾는 갤러리, 보관한 글과 폴더, 임시저장, 차단 목록, 숨긴 요소, 자짤, 앱 설정이 파일 하나에 담겨요. '저장 / 공유'에서 '파일에 저장'을 고르면 iCloud Drive 등에 보관할 수 있어요.\n글꼴 파일과 디시 로그인은 담기지 않아요(글꼴은 선택만 기억). 계정 비밀번호는 보안을 위해 포함하지 않아요.")
             }
 
             Section {

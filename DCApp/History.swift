@@ -111,6 +111,12 @@ final class ReadPostStore: ObservableObject {
 
     func clearAll() { items = []; keys = []; scheduleSave() }
 
+    func replaceAll(_ list: [ReadPost]) {
+        items = Array(list.prefix(Self.limit))
+        keys = Set(items.map(\.key))
+        scheduleSave()
+    }
+
     func clear(gallery: String) {
         let prefix = gallery + "/"
         let gone = Set(items.filter { $0.key.hasPrefix(prefix) }.map(\.key))

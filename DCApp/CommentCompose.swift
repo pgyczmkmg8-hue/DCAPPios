@@ -349,9 +349,15 @@ private struct CommentDcconPanel: View {
     @State private var loading = true
     @State private var failed = false
     @State private var picking: String?
+    @State private var doubleOn = false
+    @State private var firstPick: DcconItem?      // 더블콘: 먼저 고른 것
+    @State private var bigOn = false
+    @State private var bigMessage: String?
+    @State private var bigChecking = false
 
     var body: some View {
         VStack(spacing: 6) {
+            optionRow
             ScrollView {
                 if loading {
                     ProgressView().padding(40)
@@ -406,6 +412,11 @@ private struct CommentDcconPanel: View {
                 }
             }
         }
+        .alert("대왕콘", isPresented: Binding(get: { bigMessage != nil }, set: { if !$0 { bigMessage = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(bigMessage ?? "")
+        }
         .sheet(isPresented: $showOrder) {
             DcconOrderSheet(rawTabs: rawTabs)
         }
@@ -450,13 +461,96 @@ private struct CommentDcconPanel: View {
         }
     }
 
+    /// 더블콘(두 개를 한 댓글에)·대왕콘(크게) 고르기
+    private var optionRow: some View {
+        HStack(spacing: 8) {
+            chip("더블콘", on: doubleOn) {
+                doubleOn.toggle()
+                firstPick = nil
+            }
+            chip("대왕콘", on: bigOn) { toggleBig() }
+            if bigChecking { ProgressView().controlSize(.small) }
+            if let first = firstPick {
+                DcconThumb(url: first.src, animated: true).frame(width: 28, height: 28)
+                Text("두 번째를 고르면 등록돼요").font(fonts.styleFont(.footnote)).foregroundStyle(.secondary).lineLimit(1)
+                Button { firstPick = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("첫 번째 선택 취소")
+            } else if doubleOn {
+                Text("첫 번째를 골라 주세요").font(fonts.styleFont(.footnote)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: on ? "checkmark.circle.fill" : "circle")
+                .font(fonts.styleFont(.footnote, weight: .semibold))
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(on ? DCTheme.accent.opacity(0.18) : Color(uiColor: .secondarySystemBackground), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleBig() {
+        if bigOn { bigOn = false; return }
+        guard !bigChecking else { return }
+        bigChecking = true
+        Task {
+            let s = await model.dcconBigStatus()
+            bigChecking = false
+            if let s, s.enabled {
+                bigOn = true
+                model.showToast("\(s.issued ? "대왕콘 사용권을 받았어요" : "대왕콘 사용 가능") (\(DcconBigStatus.date(s.expire))까지)")
+            } else {
+                bigMessage = s?.message ?? "대왕콘 상태를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요"
+            }
+        }
+    }
+
     private func pick(_ it: DcconItem) {
+        if doubleOn && firstPick == nil {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            firstPick = it
+            return
+        }
         picking = it.id
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let first = doubleOn ? firstPick : nil
         Task {
-            _ = await model.sendCommentDccon(it)
+            if await model.sendCommentDccon(it, first: first, big: bigOn) { firstPick = nil }
             picking = nil
         }
+    }
+}
+
+/// 대왕콘 사용권 상태 (디시: 식별 코드 기준 당일 글·댓글 수를 채우면 사용)
+struct DcconBigStatus {
+    let loggedIn: Bool
+    let issued: Bool       // 이번 확인에서 디시가 사용권을 새로 발급함 (조건을 채우면 확인만으로 발급)
+    let ok: Bool
+    let expire: Int
+    let cause: String
+    let articles: Int
+    let comments: Int
+    let articleLimit: Int
+    let commentLimit: Int
+    let days: Int
+
+    var enabled: Bool { ok && TimeInterval(expire) > Date().timeIntervalSince1970 }
+
+    var message: String {
+        if !loggedIn { return "대왕콘은 로그인한 식별 코드(고정닉)만 쓸 수 있어요." }
+        if !ok { return cause.isEmpty ? "이 계정에서는 대왕콘을 쓸 수 없어요." : cause }
+        return "당일 글 \(articleLimit)개, 댓글 \(commentLimit)개를 쓰면 \(days)일간 대왕콘을 쓸 수 있어요.\n지금 글 \(articles)개, 댓글 \(comments)개를 썼어요."
+    }
+
+    static func date(_ seconds: Int) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ko_KR")
+        f.dateFormat = "M월 d일 HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
     }
 }
 

@@ -7,6 +7,7 @@ nonisolated struct AppRelease: Identifiable, Sendable {
     let notes: String
     let pageURL: URL         // 릴리스 페이지
     let ipaURL: URL?         // 첨부한 ipa 파일 (있으면)
+    var build: String? = nil // 빌드 번호 (source-beta.json에만 있음)
     var id: String { version }
     /// 릴리스 글의 '필수 업데이트' 기준 (있으면 이 빌드 이하는 건너뛰기와 상관없이 무조건 알림)
     var requiredUpTo: String? { UpdateChecker.requiredUpTo(notes) }
@@ -110,8 +111,12 @@ enum UpdateChecker {
         Profile.defaults.set(version, forKey: skippedKey)
     }
 
-    /// GitLab과 GitHub를 같이 확인해서 더 새 릴리스를 돌려줌 (한쪽이 막혀 있으면 되는 쪽만, 같으면 GitLab)
-    nonisolated static func fetchLatest() async -> AppRelease? {
+    /// 이 앱(정식)의 업데이트 확인 대상
+    nonisolated static func fetchLatest() async -> AppRelease? { await fetchOfficial() }
+
+    /// 정식 릴리즈: GitLab과 GitHub를 같이 확인해서 더 새 것을 돌려줌 (한쪽이 막혀 있으면 되는 쪽만, 같으면 GitLab).
+    /// 베타(Pre-release)는 빠짐
+    nonisolated static func fetchOfficial() async -> AppRelease? {
         async let gl = fetchGitLab()
         async let gh = fetchGitHub()
         let (a, b) = await (gl, gh)
@@ -142,14 +147,14 @@ enum UpdateChecker {
     }
 
     nonisolated static func fetchGitLab() async -> AppRelease? {
-        // GitLab: 가장 최근에 올린 릴리스 1개 (released_at 내림차순)
+        // GitLab에는 Pre-release 표시가 없어서 태그에 beta가 든 것은 건너뜀 (released_at 내림차순)
         let path = repo.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? repo
-        guard let url = URL(string: "https://gitlab.com/api/v4/projects/\(path)/releases?per_page=1") else { return nil }
+        guard let url = URL(string: "https://gitlab.com/api/v4/projects/\(path)/releases?per_page=20") else { return nil }
         let req = URLRequest(url: url, timeoutInterval: 15)
         guard let res = try? await URLSession.shared.data(for: req),
               (res.1 as? HTTPURLResponse)?.statusCode == 200,
               let list = try? JSONSerialization.jsonObject(with: res.0) as? [[String: Any]],
-              let obj = list.first,
+              let obj = list.first(where: { !(($0["tag_name"] as? String)?.lowercased().contains("beta") ?? true) }),
               let tag = obj["tag_name"] as? String else { return nil }
         let links = obj["_links"] as? [String: Any]
         let page = (links?["self"] as? String).flatMap(URL.init(string:))

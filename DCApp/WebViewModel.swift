@@ -130,6 +130,7 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 댓글 링크를 눌렀을 때 물어볼 주소 (대댓글 달기 / 링크로 이동)
     @Published var commentLink: URL?
+    var commentLinkChoices: [URL] = []
     /// 앱 댓글 입력창 (댓글·대댓글 칸을 누르면 뜸)
     @Published var commentCompose: CommentComposeSession?
     /// 쓰다 닫은 댓글 내용 (다른 댓글을 눌러 새 입력창이 열리면 옮겨 줌)
@@ -149,7 +150,6 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var imageViewer: ImageViewerItem?
     /// 투표 보기 썸네일을 누른 사진 (디시 전체 화면 대신 적당한 크기의 앱 창으로)
     @Published var votePreview: VotePreviewItem?
-    @Published var turnstileChallenge: CommentTurnstileChallenge?
     /// 글 등록을 숨은 웹뷰가 올리는 중일 때의 상태 글 (nil이면 없음)
     @Published var backgroundPostStatus: String? = nil
     /// 숨은 웹뷰로 글을 올리는 작업들 (끝날 때까지 붙잡아 둠)
@@ -302,6 +302,7 @@ final class WebViewModel: NSObject, ObservableObject {
         config.userContentController.add(WeakScriptMessageHandler(self), name: "dcapp")
         config.userContentController.addScriptMessageHandler(WebFontMessageHandler.shared, contentWorld: .page, name: "dcappFont")
         installUserScript()
+        observePosted()
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -397,6 +398,10 @@ final class WebViewModel: NSObject, ObservableObject {
             }
             .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { _ in Task { @MainActor in await SessionKeeper.shared.save() } }
+            .store(in: &cancellables)
+
         NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)
             .sink { [weak self] _ in Task { @MainActor in self?.keyboardUp = true } }
             .store(in: &cancellables)
@@ -465,7 +470,15 @@ final class WebViewModel: NSObject, ObservableObject {
             .sink { [weak self] _ in self?.scrollMoved() }
             .store(in: &cancellables)
 
-        webView.load(URLRequest(url: url))
+        if SessionKeeper.shared.ready {
+            webView.load(URLRequest(url: url))
+        } else {
+            // 켠 직후: 로그인 쿠키를 되살린 뒤에 첫 페이지를 엶 (그 사이에 다른 주소를 열었으면 그대로 둠)
+            Task {
+                await SessionKeeper.shared.restore()
+                if webView.url == nil, !webView.isLoading { webView.load(URLRequest(url: url)) }
+            }
+        }
     }
 
     /// 아래로 24pt 스크롤하면 컨트롤바를 숨기고, 위로 24pt 올리면 다시 보임 (멈춰도 그대로)
@@ -656,6 +669,7 @@ final class WebViewModel: NSObject, ObservableObject {
             if s.nick.trimmingCharacters(in: .whitespaces).isEmpty { showToast("닉네임을 입력해 주세요"); return }
             if s.pw.isEmpty { showToast("비밀번호를 입력해 주세요"); return }
             AnonStore.update(gallery: currentGalleryID, nick: s.nickLocked ? nil : s.nick, password: s.pw)
+            applyFilters()
         }
         if s.hasCode && s.code.trimmingCharacters(in: .whitespaces).isEmpty { showToast("코드를 입력해 주세요"); return }
         s.sending = true
@@ -788,40 +802,6 @@ final class WebViewModel: NSObject, ObservableObject {
         sendingComments.remove(id)
         if sendingComments.isEmpty { backgroundCommentStatus = nil }
         if composer?.jobID == id { composer?.jobID = nil }
-        if !result.succeeded && result.needsTurnstile && !(info["turnstileRetried"] as? Bool ?? false) {
-            let store = webView.configuration.websiteDataStore
-            turnstileChallenge = CommentTurnstileChallenge(
-                pageURL: job.pageURL,
-                userAgent: job.userAgent,
-                dataStore: store,
-                onToken: { [weak self] token in
-                    guard let self else { return }
-                    self.turnstileChallenge = nil
-                    var updatedJob = job
-                    updatedJob.body = CommentSender.replacingTurnstileToken(job.body, token: token)
-                    var updatedInfo = info
-                    updatedInfo["turnstileRetried"] = true
-                    // 번호는 처음 것을 그대로 씀 — 페이지가 이 번호로 기다리고 있어야 '등록 중' 화면이 걷히고 쓴 글이 지워짐
-                    self.sendingComments.insert(id)
-                    composer?.jobID = id
-                    let bg = BackgroundTaskBox("dcapp.comment.ts")
-                    Task {
-                        let retryResult = await CommentSender.send(updatedJob, dataStore: store)
-                        await self.finishComment(id, job: updatedJob, result: retryResult, info: updatedInfo, composer: composer, account: account)
-                        bg.end()
-                    }
-                },
-                onCancel: { [weak self] in
-                    guard let self else { return }
-                    self.turnstileChallenge = nil
-                    if let composer, self.commentCompose === composer { composer.sending = false }
-                    // 페이지의 '등록 중' 화면을 걷음 (안내창·재시도 없이 화면만 정리)
-                    Task { _ = await self.deliverCommentResult(id, result, late: true) }
-                    self.showToast("보안 확인을 취소했어요")
-                }
-            )
-            return
-        }
         if result.rejected {      // 앱이 보내는 방식이 막힘 → 다음부터는 예전처럼 페이지가 보냄
             BackgroundComment.rejected = true
             NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
@@ -960,6 +940,7 @@ final class WebViewModel: NSObject, ObservableObject {
             if s.nick.trimmingCharacters(in: .whitespaces).isEmpty { showToast("닉네임을 입력해 주세요"); return false }
             if s.pw.isEmpty { showToast("비밀번호를 입력해 주세요"); return false }
             AnonStore.update(gallery: currentGalleryID, nick: s.nickLocked ? nil : s.nick, password: s.pw)
+            applyFilters()
         }
         if s.hasCode && s.code.trimmingCharacters(in: .whitespaces).isEmpty { showToast("코드를 입력해 주세요"); return false }
         return true
@@ -1021,15 +1002,29 @@ final class WebViewModel: NSObject, ObservableObject {
         return false
     }
 
+    /// 대왕콘 사용권 상태 (조건을 채웠으면 디시가 이 조회에서 바로 발급). 확인 실패면 nil
+    func dcconBigStatus() async -> DcconBigStatus? {
+        guard let d = await call("return window.__dcapp ? await window.__dcapp.dcconBigStatus() : null;") as? [String: Any] else { return nil }
+        func int(_ k: String) -> Int { (d[k] as? NSNumber)?.intValue ?? 0 }
+        return DcconBigStatus(loggedIn: d["loggedIn"] as? Bool ?? false, issued: d["issued"] as? Bool ?? false, ok: d["ok"] as? Bool ?? false,
+                              expire: int("expire"), cause: d["cause"] as? String ?? "",
+                              articles: int("articles"), comments: int("comments"),
+                              articleLimit: int("articleLimit"), commentLimit: int("commentLimit"), days: int("days"))
+    }
+
     /// 앱 입력창에서 고른 디시콘을 바로 댓글로 등록 (디시콘 댓글은 글자 없이 디시콘만 올라감)
-    func sendCommentDccon(_ item: DcconItem) async -> Bool {
+    /// `first`가 있으면 더블콘(두 개를 한 댓글에), `big`이면 대왕콘
+    func sendCommentDccon(_ item: DcconItem, first: DcconItem? = nil, big: Bool = false) async -> Bool {
         guard let s = commentCompose, !s.sending, commentIdentityOK(s) else { return false }
         s.sending = true
         await reattachCompose(s)
         if s.leftPage { return false }
-        let args: [String: Any] = ["p": ["nick": s.nick, "pw": s.pw, "code": s.code], "k": item.pkg, "d": item.detail]
-        let r = await call("return window.__dcapp ? window.__dcapp.composeDcconSend(p, k, d) : 'none';", args) as? String ?? "none"
+        var opt: [String: Any] = ["big": big]
+        if let first { opt["first"] = ["pkg": first.pkg, "detail": first.detail] }
+        let args: [String: Any] = ["p": ["nick": s.nick, "pw": s.pw, "code": s.code], "k": item.pkg, "d": item.detail, "o": opt]
+        let r = await call("return window.__dcapp ? window.__dcapp.composeDcconSend(p, k, d, o) : 'none';", args) as? String ?? "none"
         if s.leftPage { return false }
+        if r == "sent" { RecentDccon.add([first, item].compactMap { $0 }) }
         switch r {
         case "sent":
             Task {
@@ -1059,8 +1054,19 @@ final class WebViewModel: NSObject, ObservableObject {
         Task { _ = await call("return window.__dcapp ? window.__dcapp.focusCommentInput() : false;") }
     }
 
+    /// 여러 링크 중 하나를 고름 → 창이 닫힌 뒤 그 링크의 선택 창을 다시 띄움
+    func chooseCommentLink(_ url: URL) {
+        commentLinkChoices = []
+        commentLink = nil
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            commentLink = url
+        }
+    }
+
     func replyToPendingComment() {
         commentLink = nil
+        commentLinkChoices = []
         Task { _ = await call("return window.__dcapp ? window.__dcapp.replyPending() : false;") }
     }
     /// 뒤로가기: 지나온 페이지를 거꾸로 짚어서 '돌아갈 만한' 가장 최근 페이지로 바로 감
@@ -1280,6 +1286,19 @@ final class WebViewModel: NSObject, ObservableObject {
         return c.url
     }
 
+    /// 가려는 목록이 방금 지나온 화면이면 새로 열지 않고 그 화면으로 되돌아감 (새로 열면 보던 위치를 잃고 맨 위가 됨)
+    private func openListGoingBack(_ url: URL) {
+        /// 같은 목록인지: 갤러리와, 목록을 가르는 값(개념글·말머리·검색·페이지)만 비교 (주소의 /mgallery 여부·순서는 무시)
+        func key(_ u: URL) -> String? {
+            guard let g = Gallery.parse(u), SavedPostStore.postInfo(u) == nil, AutoImageStore.writeGalleryID(from: u) == nil else { return nil }
+            let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func v(_ n: String) -> String { q.first { $0.name == n }?.value ?? "" }
+            let page = v("page").isEmpty ? "1" : v("page")
+            return "\(g.id)|\(g.kind)|\((u.query?.contains("recommend=1") == true))|\(v("headid"))\(v("search_head"))|\(v("serval"))\(v("s_keyword"))|\(page)"
+        }
+        if let target = backTarget(), let a = key(target.url), a == key(url) { goBack() } else { load(url) }
+    }
+
     /// 지금 '뒤로' 할 수 있는 게 있는지
     var canSwipeBack: Bool {
         loadFailure?.backReturnsBelow == true || recommendPrevPageURL != nil || allHeadURLOnBack != nil || opensGalleriesOnBack || postGalleryOnBack != nil || backTarget() != nil
@@ -1287,31 +1306,50 @@ final class WebViewModel: NSObject, ObservableObject {
 
     private var lastSwipeBackAt: Date = .distantPast
 
+    /// 글 안의 링크(시리즈 등)를 눌러 넘어간 글들 → 뒤로 가면 목록이 아니라 링크를 누른 글로
+    private var linkedPosts = Set<String>()
+
+    private func noteLinkBetweenPosts(_ action: WKNavigationAction) {
+        guard action.navigationType == .linkActivated, let to = action.request.url,
+              let toKey = PostKey.from(to), let fromKey = webView.url.flatMap(PostKey.from), fromKey != toKey else { return }
+        linkedPosts.insert(toKey)
+    }
+
+    /// 지금 글이 링크를 타고 온 글이고, 바로 뒤가 글이면 그 글로 돌아감
+    private func backAlongPostLink() -> Bool {
+        guard let key = webView.url.flatMap(PostKey.from), linkedPosts.contains(key),
+              let target = backTarget(), PostKey.from(target.url) != nil else { return false }
+        _ = webView.go(to: target)
+        return true
+    }
+
     func swipeBack() {
         // 스와이프·뒤로 버튼이 짧은 시간(0.35초) 안에 두 번 연달아 실행되어 이전 갤러리까지 한꺼번에 밀리는 현상 방지
         let now = Date()
         guard now.timeIntervalSince(lastSwipeBackAt) >= 0.35 else { return }
         lastSwipeBackAt = now
         if backToPageBelow() { return }
+        if backAlongPostLink() { return }
         if let handler = backToListHandler, webView.url.flatMap({ PostKey.from($0) }) != nil, handler() { return }
         if isDetailPane {
             if webView.canGoBack { webView.goBack() }
             return
         }
         if let prev = recommendPrevPageURL {
-            load(prev)        // 개념글 2페이지 이상 → 그 전 페이지 (전체글로 가지 않음)
+            openListGoingBack(prev)        // 개념글 2페이지 이상 → 그 전 페이지 (전체글로 가지 않음)
         } else if let url = webView.url, url.query?.contains("recommend=1") == true,
            let g = Gallery.parse(url), SavedPostStore.postInfo(url) == nil {
             // 개념글 목록에서 → 같은 갤러리의 전체글로
-            load(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
+            openListGoingBack(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
         } else if let all = allHeadURLOnBack {
-            load(all)         // 다른 말머리 → '전체' 말머리로
+            openListGoingBack(all)         // 다른 말머리 → '전체' 말머리로
         } else if opensGalleriesOnBack {
             onGallerySwipe?()
         } else if let g = postGalleryOnBack {
             if let target = backTarget() {
                 let targetG = Gallery.parse(target.url)
-                let isSameGallery = targetG?.id == g.id
+                // targetG.id는 갤러리 아이디만, g.id는 "종류:아이디" → 아이디와 종류를 따로 비교
+                let isSameGallery = targetG?.id == g.galleryID && targetG?.kind == g.kind
                 let targetQuery = target.url.query ?? ""
                 let isSearchQuery = targetQuery.contains("serval=")
                     || targetQuery.contains("s_keyword=")
@@ -1739,14 +1777,68 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 앱 글쓰기 양식이 끝내 안 열릴 때 화면을 닫는 타이머 (다시 불러올 때 취소하고 새로 맞춤)
     private var nativeLoadTimeout: Task<Void, Never>?
 
-    private static func galleryListURL(for galleryID: String) -> URL {
-        let section = galleryID.hasPrefix("mi$") ? "mini" : (galleryID.hasPrefix("pr$") ? "person" : "board")
+    /// 미니·인물 글쓰기 주소면 "mini"·"person" (글쓰기 화면의 갤러리 ID에는 mi$·pr$가 없어 주소로 구분)
+    nonisolated static func writeSection(_ url: URL?) -> String? {
+        guard let url, AutoImageStore.writeGalleryID(from: url) != nil else { return nil }
+        let p = url.pathComponents.filter { $0 != "/" }
+        if p.first == "mini" || p.first == "writemini" { return "mini" }
+        if p.first == "person" || p.first == "writepr" { return "person" }
+        return nil
+    }
+
+    /// 미니·인물 갤러리에서 글을 쓴 뒤 일반 갤러리(/board/) 주소로 가려 하면 같은 ID의 미니·인물 주소로 바로잡음
+    nonisolated static func fixSection(_ url: URL, from writeURL: URL?) -> URL {
+        guard let section = writeSection(writeURL), let wid = writeURL.flatMap(AutoImageStore.writeGalleryID),
+              var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        let id = DCGalleryID.bare(wid)
+        var parts = url.pathComponents.filter { $0 != "/" }
+        if url.host?.lowercased() == "m.dcinside.com" {
+            guard parts.count >= 2, parts[0] == "board", DCGalleryID.bare(parts[1]) == id else { return url }
+            parts[0] = section; parts[1] = id
+            c.path = "/" + parts.joined(separator: "/")
+        } else if url.host?.lowercased() == "gall.dcinside.com" {
+            guard parts.first == "board" || parts.first == "mgallery",
+                  let qid = c.queryItems?.first(where: { $0.name == "id" })?.value, DCGalleryID.bare(qid) == id else { return url }
+            if parts.first == "mgallery" { parts.removeFirst() }
+            c.path = "/" + section + "/" + parts.joined(separator: "/") + "/"
+            c.queryItems = c.queryItems?.map { $0.name == "id" ? URLQueryItem(name: "id", value: id) : $0 }
+        } else { return url }
+        return c.url ?? url
+    }
+
+    // MARK: - 글이 등록되면 보고 있는 그 갤러리 목록에 새 글 넣기
+
+    static let postedNotification = Notification.Name("DCAppPosted")
+    private var postedObserver: AnyCancellable?
+
+    private func observePosted() {
+        postedObserver = NotificationCenter.default.publisher(for: Self.postedNotification).sink { [weak self] note in
+            guard let self, let id = note.userInfo?["id"] as? String, let section = note.userInfo?["section"] as? String else { return }
+            Task { @MainActor in await self.insertPosted(id: id, section: section) }
+        }
+    }
+
+    private func insertPosted(id: String, section: String) async {
+        guard let url = webView.url, url.host == "m.dcinside.com", SavedPostStore.postInfo(url) == nil,
+              AutoImageStore.writeGalleryID(from: url) == nil, let g = Gallery.parse(url), DCGalleryID.bare(g.id) == id,
+              (g.kind == .mini ? "mini" : (g.kind == .person ? "person" : "board")) == section else { return }
+        // 디시 목록에 바로 안 보일 수 있어 두 번까지 다시 확인
+        for wait in [0, 2, 4] {
+            try? await Task.sleep(for: .seconds(wait))
+            guard webView.url?.path == url.path else { return }
+            let n = await call("return window.__dcapp && window.__dcapp.refreshList ? await window.__dcapp.refreshList() : 0;") as? Int ?? 0
+            if n > 0 { return }
+        }
+    }
+
+    private static func galleryListURL(for galleryID: String, writeURL: URL? = nil) -> URL {
+        let section = writeSection(writeURL) ?? (galleryID.hasPrefix("mi$") ? "mini" : (galleryID.hasPrefix("pr$") ? "person" : "board"))
         return URL(string: "https://m.dcinside.com/\(section)/\(DCGalleryID.bare(galleryID))")!
     }
 
     private static func writeRequest(for url: URL, galleryID: String) -> URLRequest {
         var req = URLRequest(url: url)
-        req.setValue(galleryListURL(for: galleryID).absoluteString, forHTTPHeaderField: "Referer")
+        req.setValue(galleryListURL(for: galleryID, writeURL: url).absoluteString, forHTTPHeaderField: "Referer")
         return req
     }
 
@@ -2022,6 +2114,10 @@ final class WebViewModel: NSObject, ObservableObject {
             let steps: [Double] = [3, 5, 8, 12, 18, 25]
             let wait = steps[min(tooManyTries - 1, steps.count - 1)] + Double.random(in: 0...1.5)
             DCRateLimit.cooldown(seconds: wait + 20)      // 이 사이에는 알림 확인 같은 백그라운드 요청도 쉼
+            // 글·목록 등 열람 페이지 자체가 429로 안 열릴 때만 AppTunnel 자동 켜기 (글쓰기·댓글·추천 429는 VPN 차단 갤러리가 많아 제외)
+            if !isUploader, url.flatMap(AutoImageStore.writeGalleryID) == nil {
+                AppTunnelManager.shared.triggerOn429()
+            }
             try? await Task.sleep(for: .seconds(wait))
             // 그 사이에 다른 페이지로 옮겼으면 멈춤
             guard webView.url == url, !webView.isLoading else { return }
@@ -2498,8 +2594,10 @@ final class WebViewModel: NSObject, ObservableObject {
             case .success(let url):
                 DraftStore.shared.removeAuto(galleryID: gid)
                 let section = gid.hasPrefix("mi$") ? "mini" : (gid.hasPrefix("pr$") ? "person" : "board")
-                let target = url ?? URL(string: "https://m.dcinside.com/\(section)/\(DCGalleryID.bare(gid))")!
+                let target = url.map { Self.fixSection($0, from: writeURL) } ?? Self.galleryListURL(for: gid, writeURL: writeURL)
                 showToast("글이 등록됐어요 · 탭해서 보기", seconds: 7) { [weak self] in self?.load(target) }
+                NotificationCenter.default.post(name: Self.postedNotification, object: nil,
+                                                userInfo: ["id": DCGalleryID.bare(gid), "section": Self.writeSection(writeURL) ?? section])
             case .failure(let reason, _):
                 // 임시저장(사진 포함)은 그대로 남아 있음 → 눌러서 이어 쓰기
                 let draft = DraftStore.shared.drafts.first { $0.isAuto && $0.galleryID == gid }
@@ -2825,12 +2923,20 @@ final class WebViewModel: NSObject, ObservableObject {
             DcconTab(idx: t["idx"] as? String ?? "", folder: t["folder"] as? String ?? "",
                      name: t["name"] as? String ?? "", thumb: (t["thumb"] as? String).flatMap(URL.init(string:)))
         }
-        return (tabs, r["current"] as? String ?? "", Self.dcconItems(r["items"]))
+        let current = r["current"] as? String ?? ""
+        var items = Self.dcconItems(r["items"])
+        var all = tabs
+        if !RecentDccon.load().isEmpty {
+            if !all.contains(where: { $0.idx == "0" }) { all.insert(DcconTab(idx: "0", folder: "", name: "최근", thumb: nil), at: 0) }
+            if current == "0" { items = RecentDccon.merged(with: items) }
+        }
+        return (all, current, items)
     }
 
     func dcconItems(_ tab: DcconTab) async -> [DcconItem] {
-        Self.dcconItems(await call("return window.__dcapp ? await window.__dcapp.dcconItems(i, f) : [];",
-                                   ["i": tab.idx, "f": tab.folder]))
+        let list = Self.dcconItems(await call("return window.__dcapp ? await window.__dcapp.dcconItems(i, f) : [];",
+                                              ["i": tab.idx, "f": tab.folder]))
+        return tab.idx == "0" ? RecentDccon.merged(with: list) : list
     }
 
     private static func dcconItems(_ any: Any?) -> [DcconItem] {
@@ -2853,6 +2959,7 @@ final class WebViewModel: NSObject, ObservableObject {
         guard !blocks.isEmpty else { showToast("디시콘을 넣지 못했어요"); return false }
         if let preview, blocks.count == 1 { blocks[0].image?.preview = preview }
         appendBlocks(blocks, to: s)
+        RecentDccon.add([item])
         return true
     }
 
@@ -3010,7 +3117,7 @@ final class WebViewModel: NSObject, ObservableObject {
                DCGalleryID.bare(tg.id) == bareGID {
                 swipeBack()
             } else {
-                load(Self.galleryListURL(for: galleryID))
+                load(Self.galleryListURL(for: galleryID, writeURL: webView.url))
             }
             return
         }
@@ -3686,7 +3793,11 @@ extension WebViewModel: WKScriptMessageHandler {
                                    range: s.index(s.startIndex, offsetBy: min(8, s.count))..<s.endIndex) {
                     s = String(s[..<r.lowerBound])
                 }
-                if let u = URL(string: s) { commentLink = u }
+                if let u = URL(string: s) {
+                    let all = (body["links"] as? [String] ?? []).compactMap(URL.init(string:))
+                    commentLinkChoices = all.count > 1 ? all : []
+                    commentLink = u
+                }
             }
         case "wantfocus":   // 댓글을 눌러 답글 칸이 열림 → 키보드 띄우기 (스크립트 focus 허용)
             FocusUnlock.allow(for: 1.5)
@@ -3804,6 +3915,15 @@ struct PageLoadFailure: Equatable {
 extension WebViewModel: WKNavigationDelegate {
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        noteLinkBetweenPosts(navigationAction)
+        // 미니·인물 갤러리에서 등록한 뒤 /board/ 로 옮겨 가면 다른 갤러리가 열림 → 미니·인물 주소로
+        if navigationAction.targetFrame?.isMainFrame ?? true, let from = webView.url, let to = navigationAction.request.url {
+            let fixed = Self.fixSection(to, from: from)
+            if fixed != to {
+                webView.load(URLRequest(url: fixed))
+                return .cancel
+            }
+        }
         // 뒤로·앞으로 간 페이지는 예전에 연 화면이라 메모 설정이 옛날 것일 수 있음 → 열린 뒤 설정을 다시 넣음
         if navigationAction.navigationType == .backForward {
             // 캐시에서 되살아난 페이지는 didFinish가 안 올 수 있어서, 잠깐 뒤에 설정을 넣음
@@ -4540,5 +4660,34 @@ extension WebViewModel: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         true
+    }
+}
+
+/// 앱에서 쓴 디시콘 (껐다 켜도 남게 프로필별로 저장)
+enum RecentDccon {
+    static let key = "recentDccon"
+
+    static func load() -> [DcconItem] {
+        (Profile.defaults.array(forKey: key) as? [[String: String]] ?? []).compactMap { d in
+            guard let pkg = d["pkg"], let detail = d["detail"], let src = d["src"].flatMap(URL.init(string:)) else { return nil }
+            return DcconItem(pkg: pkg, detail: detail, alt: d["alt"] ?? "", src: src)
+        }
+    }
+
+    static func add(_ used: [DcconItem]) {
+        var list = load()
+        for item in used where item.src != nil {
+            list.removeAll { $0.id == item.id }
+            list.insert(item, at: 0)
+        }
+        Profile.defaults.set(list.prefix(24).map { ["pkg": $0.pkg, "detail": $0.detail, "alt": $0.alt, "src": $0.src?.absoluteString ?? ""] },
+                             forKey: key)
+    }
+
+    /// 앱에 저장한 것 먼저, 그 뒤에 디시가 준 최근 목록(겹치는 것 제외)
+    static func merged(with server: [DcconItem]) -> [DcconItem] {
+        let mine = load()
+        let seen = Set(mine.map(\.id))
+        return Array((mine + server.filter { !seen.contains($0.id) }).prefix(24))
     }
 }

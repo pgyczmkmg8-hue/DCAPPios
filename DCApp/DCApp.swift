@@ -169,6 +169,7 @@ final class AppRouter: ObservableObject {
                 // 갤로그(/gallog/)와 통합검색(/search/, search.dcinside.com)은 분할 화면에서도 전체 화면으로 표시
                 let nowGallog = url?.path.contains("/gallog") == true
                     || url?.path.hasPrefix("/search") == true
+                    || url?.path.hasPrefix("/managehistory") == true
                     || url?.host?.hasPrefix("search.") == true
                 self.isGallogFullScreen = nowGallog
                 self.mainBrowser.isSplitListPane = self.splitActive && !nowGallog && !self.homeFullWidth
@@ -192,7 +193,8 @@ final class AppRouter: ObservableObject {
         detailBrowser.$url
             .receive(on: DispatchQueue.main)
             .sink { [weak self] url in
-                guard let self, self.splitActive, let url, url.path.contains("/gallog") else { return }
+                guard let self, self.splitActive, let url,
+                      url.path.contains("/gallog") || url.path.hasPrefix("/managehistory") else { return }
                 self.mainBrowser.load(url)
                 if self.detailBrowser.canGoBack { self.detailBrowser.goBack() }
             }
@@ -370,6 +372,7 @@ struct RootView: View {
     /// 처음 켰을 때 기능 소개 (한 번 보면 다시 안 뜸)
     @AppStorage(Tutorial.seenKey, store: Profile.defaults) private var tutorialSeen = false
     @State private var showTutorial = false
+    @State private var launchCheckDone = false     // 첫 업데이트 확인이 끝났는지 (베타 안내는 그 뒤에)
     /// 튜토리얼을 '시작하기'로 끝내면 버전 정보/업데이트 화면을 연다 (끝난 뒤 onDismiss에서)
     @State private var aboutAfterTutorial = false
     @State private var showAboutAfterTutorial = false
@@ -474,7 +477,7 @@ struct RootView: View {
                         .allowsHitTesting(!router.homeFullWidth)
                         // 위층: 왼쪽(목록) 화면을 창 전체 폭으로 (내비게이션 바 없이 SwiftUI로만) — 목록 폭 밖은 비어 있어 글 화면이 눌리고,
                         // 컨트롤바는 창 오른쪽 끝에서 글 위에 떠 있음
-                        BrowserView(model: router.mainBrowser, fallbackTitle: "홈", showsMenuButton: true, splitListWidth: router.homeFullWidth ? nil : list, detailPane: router.detailBrowser)
+                        BrowserView(model: router.mainBrowser, fallbackTitle: "홈", showsMenuButton: true, splitListWidth: router.homeFullWidth ? nil : list, detailPane: router.detailBrowser, fullWidthSplitBar: router.homeFullWidth)
                             .safeAreaPaddingBottomCompat(Self.windowBottomSafe)   // 내비게이션 스택이 없어진 만큼 아래 안전 영역(홈 바)을 되돌려 컨트롤바 높이를 한 화면일 때와 같게
                             .id(themeRaw)
                             .frame(width: total, height: geo.size.height, alignment: .topLeading)
@@ -608,6 +611,7 @@ struct RootView: View {
             let r = await UpdateChecker.checkIfDue()
             while showTutorial { try? await Task.sleep(for: .milliseconds(400)) }
             if let r { availableUpdate = r }
+            launchCheckDone = true
         }
         .fullScreenCover(isPresented: $showTutorial, onDismiss: {
             if aboutAfterTutorial {
@@ -648,6 +652,8 @@ struct RootView: View {
                 UpdateCard(release: r) { availableUpdate = nil }
             }
         }
+        .modifier(BetaNoticeModifier(busy: !launchCheckDone || showTutorial || aboutAfterTutorial || showAboutAfterTutorial
+                                     || showIconPicker || availableUpdate != nil || router.sheet != nil))
         .onReceive(NotificationCenter.default.publisher(for: DCNotify.openURL)) { note in
             if let url = note.object as? URL { DCNotify.pendingURL = nil; router.open(url) }
         }

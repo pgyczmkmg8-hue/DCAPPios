@@ -20,6 +20,8 @@ struct SettingsView: View {
     @EnvironmentObject private var router: AppRouter
     @State private var path: [SettingsPage] = []
     @State private var showTutorial = false
+    @State private var showChannelInstall = false
+    @EnvironmentObject private var favorites: FavoritesStore
     /// 튜토리얼을 '시작하기'로 끝내면 버전 정보/업데이트 화면을 연다
     @State private var aboutAfterTutorial = false
     @State private var showAboutAfterTutorial = false
@@ -34,6 +36,17 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             Form {
+                // 베타 설치 (맨 위)
+                Section {
+                    Button { showChannelInstall = true } label: {
+                        Label {
+                            Text("베타 설치하기").foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "arrow.down.app")
+                        }
+                    }
+                }
+
                 // 계정 / 테마
                 Section {
                     NavigationLink(value: SettingsPage.account) {
@@ -222,6 +235,9 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showAboutAfterTutorial) {
                 TutorialAboutSheet()
+            }
+            .sheet(isPresented: $showChannelInstall) {
+                ChannelInstallSheet(target: .beta, favorites: favorites)
             }
             .navigationDestination(for: SettingsPage.self) { page in
                 switch page {

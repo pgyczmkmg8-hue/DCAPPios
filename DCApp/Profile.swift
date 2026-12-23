@@ -89,7 +89,7 @@ nonisolated enum Profile {
         UserDefaults(suiteName: "DCApp.profile.\(id)")?.removePersistentDomain(forName: "DCApp.profile.\(id)")
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.removeItem(at: base.appendingPathComponent("Profiles/\(id)", isDirectory: true))
-        for service in ["DCApp.dcinside.accounts.\(id)", "DCApp.dcinside.anon.\(id)"] {
+        for service in ["DCApp.dcinside.accounts.\(id)", "DCApp.dcinside.anon.\(id)", "DCApp.dcinside.session.\(id)"] {
             SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
         }
         if #available(iOS 17.0, *), let u = UUID(uuidString: id) { try? await WKWebsiteDataStore.remove(forIdentifier: u) }

@@ -517,6 +517,8 @@ struct BrowserView: View {
     /// 분할 화면의 왼쪽(목록) 화면이면 목록이 쓰는 폭 — 이 화면은 창 전체 폭으로 그려지고(컨트롤바가 창 오른쪽 끝에 놓이게),
     /// 웹페이지·하단 바 같은 내용만 이 폭 안에 둠
     var splitListWidth: CGFloat? = nil
+    /// 분할 화면 구조는 유지한 채 홈을 전체 폭으로 보여 줄 때도 상단 남색 바(splitTopBar)를 전체 폭으로 그림
+    var fullWidthSplitBar = false
 
 
     // 갤러리 내 검색
@@ -700,12 +702,13 @@ struct BrowserView: View {
 
     /// 이미 만들어진 브라우저(홈 탭의 메인 브라우저 등)를 화면에 붙일 때
     /// detailPane: 분할 화면의 오른쪽 글 화면 — 컨트롤바가 오른쪽에 있을 때 그 스크롤에 따라 숨김 (목록 화면에서 함께 구독해야 다시 그려짐)
-    init(model: WebViewModel, fallbackTitle: String, showsMenuButton: Bool = false, splitListWidth: CGFloat? = nil, detailPane: WebViewModel? = nil) {
+    init(model: WebViewModel, fallbackTitle: String, showsMenuButton: Bool = false, splitListWidth: CGFloat? = nil, detailPane: WebViewModel? = nil, fullWidthSplitBar: Bool = false) {
         _model = ObservedObject(wrappedValue: model)
         _detailPane = ObservedObject(wrappedValue: detailPane ?? model)
         self.fallbackTitle = fallbackTitle
         self.showsMenuButton = showsMenuButton
         self.splitListWidth = splitListWidth
+        self.fullWidthSplitBar = fullWidthSplitBar
     }
 
     /// 컨트롤바 숨김을 따르는 웹 화면: 분할 화면에서 컨트롤바가 오른쪽(글 쪽)에 있으면 글 화면, 왼쪽(목록 쪽, 좌우반전)이면 목록
@@ -946,7 +949,8 @@ struct BrowserView: View {
         .padding(.horizontal, 10)
         // 듀오 분할 화면은 44pt 고정, 아이패드 분할 화면은 오른쪽 시스템 상단바 높이(상태바 포함)에 맞춰 좌우 두께·제목 높이를 통일
         .padding(.top, Self.isDuoLayout ? 0 : Self.windowTopInset)
-        .frame(width: splitListWidth ?? 0, height: Self.isDuoLayout ? Self.duoTopBarHeight : max(router.splitTopHeight, Self.duoTopBarHeight))
+        .frame(width: fullWidthSplitBar ? nil : (splitListWidth ?? 0), height: Self.isDuoLayout ? Self.duoTopBarHeight : max(router.splitTopHeight, Self.duoTopBarHeight + Self.windowTopInset))
+        .frame(maxWidth: fullWidthSplitBar ? .infinity : nil)
         .background(DCTheme.navy)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -964,6 +968,61 @@ struct BrowserView: View {
                 .overlay(RoundedRectangle(cornerRadius: 3).stroke(.white, lineWidth: 1.5))
         case .person:
             Image(systemName: "person.fill").font(.system(size: 15, weight: .semibold))
+        }
+    }
+
+    /// 지금 화면이 갤러리 내 검색 결과 목록이면 검색어 (일반 목록·글 보기·글쓰기면 nil)
+    private var gallerySearchKeyword: String? {
+        guard model.isGalleryListPage,
+              let url = model.url,
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        if let v = items.first(where: { $0.name == "serval" || $0.name == "s_keyword" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            return v
+        }
+        return nil
+    }
+
+    /// 갤러리 내 검색 결과 목록일 때 상단바 바로 아래에 뜨는 얇은 띠 ("검색어" 검색 결과 · 전체 글목록)
+    @ViewBuilder
+    private var gallerySearchResultBanner: some View {
+        if let keyword = gallerySearchKeyword, let g = currentGallery {
+            let pad = compactSidePad
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text("\"\(keyword)\" 검색 결과")
+                    .font(fonts.styleFont(.footnote, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    model.load(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("전체 글목록")
+                            .font(fonts.styleFont(.caption, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(DCTheme.navy, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.leading, 12 + pad.leading)
+            .padding(.trailing, 12 + pad.trailing)
+            .padding(.vertical, 6)
+            .frame(width: splitListWidth)
+            .frame(maxWidth: splitListWidth == nil ? .infinity : nil)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .bottom) { Divider() }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -999,7 +1058,12 @@ struct BrowserView: View {
             .modifier(SplitPane(width: splitListWidth))
             // 로딩 게이지(topOverlay)는 상단바 안쪽에 붙여서, 상단바 제일 아래(웹뷰 맨 위)에 나오게 함
             .overlay(alignment: .top) { topOverlay }
-            .safeAreaInset(edge: .top, spacing: 0) { if compactTopBar { compactTopBarView } else if splitListWidth != nil { splitTopBar } }   // 듀오: 낮은 상단바 / 분할 화면의 목록: 시스템 내비게이션 바 대신
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if compactTopBar { compactTopBarView } else if splitListWidth != nil || fullWidthSplitBar { splitTopBar }
+                    gallerySearchResultBanner
+                }
+            }   // 듀오: 낮은 상단바 / 분할 화면의 목록·전체 폭 홈: 시스템 내비게이션 바 대신 / 갤러리 검색 결과: 전체 글목록 띠
             .ignoresSafeArea(.keyboard, edges: .bottom)   // 키보드 처리는 웹뷰(WebKit)에 맡김
             // 하단 바 뒤 화면 아래 끝까지 웹페이지가 쓰도록. 좌우 안전 영역(듀오의 시계·카메라 줄)은 사파리처럼 비워 둠
             // 화면을 돌려 세로 줄이 왼쪽에 생기면(듀오) 왼쪽도 같은 방식으로 웹페이지가 줄 아래까지 깔리게 (파란 상단바만 튀어나와 보이지 않게)
@@ -1249,11 +1313,26 @@ struct BrowserView: View {
                                                              set: { if !$0 { model.commentLink = nil } }),
                                         titleVisibility: .visible,
                                         presenting: model.commentLink) { url in
-                        Button("대댓글 달기") { model.replyToPendingComment() }
-                        Button("링크로 이동") { model.commentLink = nil; model.load(url) }
-                        Button("취소", role: .cancel) { model.commentLink = nil }
+                        if model.commentLinkChoices.count > 1 {
+                            ForEach(Array(model.commentLinkChoices.enumerated()), id: \.offset) { i, link in
+                                Button("\(i + 1). \(link.absoluteString.replacingOccurrences(of: "https://", with: "").prefix(40))") {
+                                    model.chooseCommentLink(link)
+                                }
+                            }
+                            Button("대댓글 달기") { model.replyToPendingComment() }
+                            Button("취소", role: .cancel) { model.commentLink = nil; model.commentLinkChoices = [] }
+                        } else {
+                            Button("대댓글 달기") { model.replyToPendingComment() }
+                            Button("링크 복사") {
+                                model.commentLink = nil
+                                UIPasteboard.general.url = url
+                                model.showToast("링크를 복사했어요")
+                            }
+                            Button("링크로 이동") { model.commentLink = nil; model.load(url) }
+                            Button("취소", role: .cancel) { model.commentLink = nil }
+                        }
                     } message: { url in
-                        Text(url.absoluteString)
+                        Text(model.commentLinkChoices.count > 1 ? "링크가 \(model.commentLinkChoices.count)개예요. 고르면 복사·이동할 수 있어요" : url.absoluteString)
                     }
             }
     }
@@ -2953,6 +3032,14 @@ struct BrowserView: View {
             NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
             model.showToast(commentHidden ? "사진 댓글 버튼을 보여요" : "사진 댓글 버튼을 숨겼어요")
         }
+        // 본문 사진 위 '순서 번호' 보임/숨김 (설정 → 세부 설정과 같은 값)
+        let numberShown = Profile.defaults.object(forKey: "showImgNumber") as? Bool ?? true
+        Button(numberShown ? "사진 순서 번호 숨기기" : "사진 순서 번호 보이기") {
+            Profile.defaults.set(!numberShown, forKey: "showImgNumber")
+            if !numberShown { Profile.defaults.set(Date().timeIntervalSince1970, forKey: "showImgNumberOnAt") }
+            NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
+            model.showToast(numberShown ? "사진 순서 번호를 숨겼어요" : "사진 순서 번호를 보여요")
+        }
         Button("취소", role: .cancel) {}
     }
 
@@ -3556,10 +3643,6 @@ struct BrowserCovers: View {
             // 투표 보기 사진: 디시 전체 화면 대신 적당한 크기의 앱 창
             .sheet(item: $model.votePreview) { item in
                 VoteImagePreviewSheet(item: item)
-            }
-            // 백그라운드 댓글 등록 중 보안 확인(Turnstile)이 필요할 때 사용자가 직접 체크할 수 있는 시트
-            .sheet(item: $model.turnstileChallenge) { challenge in
-                CommentTurnstileSheet(challenge: challenge)
             }
     }
 }

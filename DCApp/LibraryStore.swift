@@ -28,13 +28,20 @@ final class SavedPostStore: ObservableObject {
     private let foldersKey = "savedPostFolders"
     let archiveDir: URL
 
+    /// 다른 채널(모바일/PC)에서 저장한 글 주소를 지금 앱 쪽으로
+    private static func localized(_ p: SavedPost) -> SavedPost {
+        var p = p
+        p.url = PlatformURL.current(p.url)
+        return p
+    }
+
     private init() {
         let base = Profile.supportDir
         archiveDir = base.appendingPathComponent("SavedPosts", isDirectory: true)
         try? FileManager.default.createDirectory(at: archiveDir, withIntermediateDirectories: true)
         if let data = Profile.defaults.data(forKey: key),
            let saved = try? JSONDecoder().decode([SavedPost].self, from: data) {
-            posts = saved
+            posts = saved.map(Self.localized)
         }
         if let data = Profile.defaults.data(forKey: foldersKey),
            let saved = try? JSONDecoder().decode([PostFolder].self, from: data) {
@@ -98,7 +105,7 @@ final class SavedPostStore: ObservableObject {
 
     /// 백업 복원용: 통째로 바꾸기
     func replaceAll(posts: [SavedPost], folders: [PostFolder]) {
-        self.posts = posts
+        self.posts = posts.map(Self.localized)
         self.folders = folders
         save()
     }
@@ -259,10 +266,16 @@ final class DraftStore: ObservableObject {
     @Published private(set) var drafts: [Draft] = []
     private let key = "drafts"
 
+    private static func localized(_ d: Draft) -> Draft {
+        var d = d
+        d.writeURL = d.writeURL.map(PlatformURL.current)
+        return d
+    }
+
     private init() {
         if let data = Profile.defaults.data(forKey: key),
            let saved = try? JSONDecoder().decode([Draft].self, from: data) {
-            drafts = saved
+            drafts = saved.map(Self.localized)
         }
     }
 
@@ -304,7 +317,7 @@ final class DraftStore: ObservableObject {
 
     /// 백업 복원용
     func replaceAll(_ list: [Draft]) {
-        drafts = list
+        drafts = list.map(Self.localized)
         save()
     }
 

@@ -2134,7 +2134,8 @@ enum ContentScript {
   function hideSiteHeader() {
     if (!/(^|\.)m\.dcinside\.com$/.test(location.hostname)) return;
     var targets = [];
-    var inp = document.querySelector('input[placeholder*="통합검색"]');
+    // 디시가 검색칸 안내 글자에 광고 문구를 넣으면 '통합검색'이 사라짐 → 칸 이름(search_gall)으로도 찾음
+    var inp = document.querySelector('input[name="search_gall"], input[placeholder*="통합검색"]');
     if (inp) targets.push(topAncestor(inp, 180));
     var lists = document.querySelectorAll('nav, ul');
     for (var i = 0; i < lists.length; i++) {
@@ -2881,10 +2882,55 @@ enum ContentScript {
       el.style.setProperty('display', 'none', 'important');
     });
   }
+  /// 관리 내역 화면에서 바로 그 갤러리 글목록으로 나가는 버튼 (아래 가운데에 떠 있음)
+  function addManageListButton() {
+    var m = location.pathname.match(/^\/managehistory\/(minor|mini|person)\/([A-Za-z0-9_]+)/);
+    if (!m || !document.body || document.getElementById('dcapp-mh-list')) return;
+    var sec = m[1] === 'minor' ? 'board' : m[1];
+    var a = document.createElement('a');
+    a.id = 'dcapp-mh-list';
+    a.textContent = '글목록';
+    a.href = 'https://m.dcinside.com/' + sec + '/' + m[2];
+    a.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom));z-index:2147483000;' +
+      'padding:13px 34px;border-radius:24px;background:#3b4890;color:#fff;font-size:15px;font-weight:700;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.28);white-space:nowrap';
+    document.body.appendChild(a);
+    document.body.style.paddingBottom = '90px';      // 마지막 내역이 버튼에 가리지 않게
+  }
+  var listStartPage = parseInt(new URLSearchParams(location.search).get('page') || '1', 10) || 1;
+  /// 내가 쓴 글이 등록됨 → 화면을 다시 불러오지 않고 새 글만 목록 맨 앞에 끼워 넣음 (보던 글은 그 자리에 그대로)
+  function refreshList() {
+    // 목록을 내리면 자동 더보기가 주소를 ?page=2…로 바꾸므로, 처음 연 쪽이 1페이지였는지로 판단하고 1페이지를 받음
+    var q = new URLSearchParams(location.search);
+    if (!/^\/(board|mini|person)\/[A-Za-z0-9_]+\/?$/.test(location.pathname) || listStartPage !== 1 ||
+        q.get('serval') || q.get('recommend')) return Promise.resolve(0);
+    var gid = location.pathname.split('/')[2];
+    function noOf(li) {      // 지금 갤러리의 글 번호만 (목록에 섞인 실베 등 다른 갤러리 줄은 0)
+      var a = li.querySelector('a.lt, a[href]'), m = a && /\/(?:board|mini|person)\/([^\/?#]+)\/(\d+)/.exec(a.getAttribute('href') || '');
+      return m && m[1] === gid ? Number(m[2]) : 0;
+    }
+    function rows(root) { return Array.prototype.filter.call(root.querySelectorAll('ul.gall-detail-lst > li'), function (li) { return noOf(li) > 0; }); }
+    q.delete('page');
+    var first1 = location.pathname + (q.toString() ? '?' + q.toString() : '');
+    return fetch(first1, { credentials: 'include', cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); }).then(function (html) {
+      var have = rows(document), max = 0;
+      have.forEach(function (li) { max = Math.max(max, noOf(li)); });
+      if (!have.length) return 0;
+      var fresh = rows(new DOMParser().parseFromString(html, 'text/html')).filter(function (li) { return noOf(li) > max; });
+      if (!fresh.length) return 0;
+      var anchor = have.filter(function (li) { return li.offsetHeight > 0 && li.getBoundingClientRect().bottom > 60; })[0];
+      var before = anchor ? anchor.getBoundingClientRect().top : 0, atTop = window.scrollY < 10;
+      var first = have[0], list = first.parentNode;
+      fresh.forEach(function (li) { list.insertBefore(document.importNode(li, true), first); });
+      // 맨 위를 보고 있었으면 새 글이 바로 보이게 두고, 아니면 보던 글이 움직이지 않게 내려감
+      if (anchor && !atTop) window.scrollBy(0, anchor.getBoundingClientRect().top - before);
+      return fresh.length;
+    }).catch(function () { return 0; });
+  }
   function hideGallogListBtn() {
     if (/^\/managehistory\//.test(location.pathname)) {
       document.documentElement.classList.add('dcapp-managehistory');
       suppressGallInfoPop(5000);
+      addManageListButton();
     }
     if (/^\/board\/dcbest(?:\/|$)/i.test(location.pathname)) {
       document.documentElement.classList.add('dcapp-dcbest');
@@ -3151,11 +3197,49 @@ enum ContentScript {
     tick();
   }
 
+  var lastCmtPw = '';
+  function savedAnonPw() {
+    if (lastCmtPw) return lastCmtPw;
+    var a = cfg.anon || {};
+    var ag = (cfg.anonG || {})[anonGalleryId()];
+    return (ag && ag.pw) || a.pw || '';
+  }
+  function isVisibleInput(el) {
+    if (!el || !el.isConnected) return false;
+    var cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function fillCommentDeletePw() {
+    var pw = savedAnonPw();
+    if (!pw) return;
+    document.querySelectorAll('#commentDel_pw, #pw_layer input[type="password"], .layer-center-popup input[type="password"]').forEach(function (el) {
+      if (!isVisibleInput(el)) {
+        el.removeAttribute('data-dcapp-del-filled');
+        el.removeAttribute('data-dcapp-user');
+        return;
+      }
+      if (el.getAttribute('data-dcapp-user') === '1') return;
+      if (el.getAttribute('data-dcapp-del-filled') === '1' && el.value) return;
+      setVal(el, pw);
+      el.setAttribute('data-dcapp-del-filled', '1');
+    });
+  }
+  document.addEventListener('click', function () {
+    [100, 300, 700].forEach(function (ms) { setTimeout(function () { try { fillCommentDeletePw(); } catch (e) {} }, ms); });
+  }, true);
+  setInterval(function () { try { fillCommentDeletePw(); } catch (e) {} }, 600);
+
   var anonTimer = null;
   function onAnonInput(e) {
     if (!e.isTrusted) return;          // 사람이 직접 입력한 것만 기억 (사이트·앱이 채운 값은 저장 안 함)
     var t = e.target;
     if (!t || t.tagName !== 'INPUT') return;
+    if (t.id === 'commentDel_pw' || (t.type === 'password' && t.closest && t.closest('#pw_layer, .layer-center-popup'))) {
+      t.setAttribute('data-dcapp-user', '1');
+      return;
+    }
     var f = anonFields().filter(function (x) { return x.el === t; })[0];
     if (!f) return;
     f.el.setAttribute('data-dcapp-user', '1');
@@ -5632,8 +5716,9 @@ enum ContentScript {
     }
     if (form) {
       function fi(n) { return form.querySelector('input[name="' + n + '"]') || form.querySelector('input[name="' + n + '_reple"]'); }
+      if (p.pw) lastCmtPw = String(p.pw);
       setv(fi('comment_nick'), p.nick);
-      setv(fi('comment_pw'), p.pw);
+      setv(fi('comment_pw') || form.querySelector('input[type="password"]'), p.pw);
       setv(fi('captcha_codeC'), p.code);
     }
     try { ta.removeAttribute('maxlength'); } catch (e) {}      // 글자 수 제한은 앱이 걸지 않음
@@ -6010,7 +6095,7 @@ enum ContentScript {
     return true;
   }
   // 디시콘 댓글: 닉네임·비밀번호·코드를 양식에 채운 뒤, 디시 페이지의 디시콘 등록 함수로 바로 등록 (글자는 건드리지 않음)
-  async function composeDcconSend(p, pkg, detail) {
+  async function composeDcconSend(p, pkg, detail, opt) {
     if (!(await waitCommentReady(5000))) return 'notready';
     var form = composeFill(p);
     var ta = composeTarget;
@@ -6022,9 +6107,51 @@ enum ContentScript {
       // 대댓글에 다는 답(@멘션)은 디시가 별도 양식(comment_write_mention)과 모드(com_mention)를 씀 → 모드를 잘못 주면 대댓글 자기 번호로 답글이 가서 '삭제된 댓글'이라고 나옴
       var fm = ta.closest ? ta.closest('form') : null;
       window.dcconMode = ta.id === 'comment_memo' ? 'commentWrite' : (fm && fm.id === 'comment_write_mention' ? 'commentMention' : 'commentReple');
-      window.insertDccon({ dcconPackage: String(pkg), dcconDetail: String(detail) });
+      var pick = { dcconPackage: String(pkg), dcconDetail: String(detail) };
+      // 대왕콘: 디시는 등록 요청을 만들 때(조금 뒤) #big_con_chk를 보고 use_bigdccon=1을 붙임 → 보낼 때마다 켜고 끔
+      dcconCheck('big_con_chk').checked = !!(opt && opt.big);
+      var dbl = dcconCheck('dbl_con_chk');
+      dbl.checked = false;
+      if (opt && opt.first) {
+        // 더블콘: 디시 방식 그대로 — 첫 번째는 #dbl_con_box에 담기고, 두 번째를 고르면 'a|dccon|b'로 등록됨
+        var box = document.getElementById('dbl_con_box');
+        if (!box) { box = document.createElement('div'); box.id = 'dbl_con_box'; box.style.display = 'none'; document.body.appendChild(box); }
+        box.innerHTML = '';
+        dbl.checked = true;
+        try {
+          window.insertDccon({ dcconPackage: String(opt.first.pkg), dcconDetail: String(opt.first.detail) });
+          if (box.querySelectorAll('img').length !== 1) return 'dblfail';
+          window.insertDccon(pick);
+        } finally { dbl.checked = false; box.innerHTML = ''; box.style.display = 'none'; }
+      } else {
+        window.insertDccon(pick);
+      }
     } catch (e) { return 'err:' + e.message; }
     return 'sent';
+  }
+  // 디시 디시콘 창을 연 적이 없으면 체크 칸이 없음 → 안 보이는 칸을 만듦
+  function dcconCheck(id) {
+    var el = document.getElementById(id);
+    if (!el) { el = document.createElement('input'); el.type = 'checkbox'; el.id = id; el.style.display = 'none'; document.body.appendChild(el); }
+    return el;
+  }
+  // 대왕콘 사용권 상태 (디시 useBigDccon()과 같은 요청. 조건을 채웠으면 이 요청으로 바로 발급됨)
+  async function dcconBigStatus() {
+    var $ = window.jQuery, uid = document.getElementById('user_id');
+    if (!uid || !uid.value) return { loggedIn: false };
+    if (!$) return null;
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    return new Promise(function (res) {
+      $.ajax({ type: 'GET', url: '/ajax/chk_bigdccon', dataType: 'json', timeout: 8000,
+        headers: { 'X-CSRF-TOKEN': meta ? meta.content : '' },
+        success: function (d) {
+          if (!d) return res(null);
+          res({ loggedIn: true, ok: !!d.result, issued: d.result_status === 'updated', expire: Number(d.expire) || 0, cause: String(d.cause || ''),
+            articles: Number(d.article_cnt) || 0, comments: Number(d.comment_cnt) || 0,
+            articleLimit: Number(d.article_limit) || 2, commentLimit: Number(d.comment_limit) || 4, days: Number(d.day_limit) || 1 });
+        },
+        error: function () { res(null); } });
+    });
   }
 
   // ---------- 남의 댓글을 눌러 답글 칸이 열리면 바로 키보드 ----------
@@ -7202,7 +7329,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v419-hide-idle-ts','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v423-bigissue','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
     out.push(tsHostDiag());
@@ -7557,6 +7684,7 @@ enum ContentScript {
     postAction: postAction,
     reportPost: reportPost,
     alarmAuthor: alarmAuthor,
+    refreshList: refreshList,
     moveWriteFocus: moveWriteFocus,
     focusReply: focusReply,
     replyPending: replyPending,
@@ -7565,7 +7693,7 @@ enum ContentScript {
     findPostByTitle: findPostByTitle,
     composeSync: composeSync,
     ensureReplyTarget: ensureReplyTarget,
-    composeDcconSend: composeDcconSend,
+    composeDcconSend: composeDcconSend, dcconBigStatus: dcconBigStatus,
     txtconOpen: txtconOpen,
     txtconSetText: txtconSetText,
     txtconSetColor: txtconSetColor,

@@ -288,7 +288,7 @@ struct AppTunnelSettingsSection: View {
             Text("앱 전용 VPN / 프록시 (AppTunnel)")
         } footer: {
             Text(AppTunnelManager.isSupported
-                 ? "평소에는 꺼져 있다가 '너무 많은 요청으로 이용하실 수 없습니다' 제한이 걸리면 자동으로 AppTunnel을 켜고 1분 뒤 자동으로 끕니다. 프로필 랜덤 선택을 켜면 저장된 여러 프로필 중 무작위로 연결됩니다."
+                 ? "평소에는 꺼져 있다가 글·목록 페이지가 '너무 많은 요청으로 이용하실 수 없습니다'로 열리지 않을 때만 자동으로 AppTunnel을 켜고 1분 뒤 자동으로 끕니다. (댓글·글쓰기·추천 요청 제한에는 켜지지 않아요) 프로필 랜덤 선택을 켜면 저장된 여러 프로필 중 무작위로 연결됩니다."
                  : "iOS 17 이상에서 사용할 수 있어요")
         }
         .onAppear { tunnel.refreshState() }
