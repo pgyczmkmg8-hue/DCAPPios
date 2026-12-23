@@ -17,12 +17,12 @@
       "category": "social",
       "versions": [
         {
-          "version": "0.13.0-beta.2",
-          "buildVersion": "0",
+          "version": "0.1.0",
+          "buildVersion": "1",
           "date": "2026-12-23",
-          "localizedDescription": "디시 PC 웹을 모바일 화면처럼 보여 주는 베타. 댓글·글 보기는 PC 웹, 새 글 작성은 모바일 방식",
-          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/beta-0.13.0-beta.2/DCApp.0.13.0-beta.2.0.ipa",
-          "size": 20073205,
+          "localizedDescription": "PC 베타의 첫 버전(0.1.0). 갤로그 화면 수정 포함. 댓글·글 보기는 PC 웹, 새 글 작성은 모바일 방식",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/beta-0.1.0/DCApp.0.1.0.1.ipa",
+          "size": 20073546,
           "minOSVersion": "16.0"
         }
       ]
