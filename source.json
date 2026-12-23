@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.13.0",
+          "buildVersion": "0",
+          "date": "2026-12-23",
+          "localizedDescription": "베타 설치하기, 더블콘·대왕콘, 백업 확장, 로그인 유지, 새 글 바로 보기, 댓글 링크 여러 개, 관리 내역 전체 화면. 광고 문구에 머리글이 보이던 문제와 미니 갤러리 글쓰기·뒤로 가기 문제 수정",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.13.0.0/DCApp.0.13.0.0.ipa",
+          "size": 36510617,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.12.0",
           "buildVersion": "1",
           "date": "2026-12-21",
