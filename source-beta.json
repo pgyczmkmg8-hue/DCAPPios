@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.1.1",
+          "buildVersion": "0",
+          "date": "2026-12-23",
+          "localizedDescription": "새로고침 없이 댓글·대댓글 연달아 달기, 앱을 다시 켜면 가끔 로그인이 풀리던 문제, 글쓴이 댓글 표시 수정",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/beta-0.1.1/DCAppPC.0.1.1.0.ipa",
+          "size": 20079648,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.1.0",
           "buildVersion": "1",
           "date": "2026-12-23",
