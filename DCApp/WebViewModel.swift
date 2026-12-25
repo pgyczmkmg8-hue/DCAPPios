@@ -2672,7 +2672,7 @@ final class WebViewModel: NSObject, ObservableObject {
         let rawResult = await jsResult("return await window.__dcapp.nativeSubmit(p);", ["p": payload], timeout: hasPhotos ? 45 : 20)
         if let f = alertFailure() { return f }
         guard let r = rawResult as? String else {
-            return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인해 주세요", retryable: true)
+            return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인해 주세요", retryable: false)
         }
         switch r {
         case "submitted": break
@@ -2700,7 +2700,7 @@ final class WebViewModel: NSObject, ObservableObject {
                 return .failure(msg, retryable: Self.isRetryablePostMessage(msg))
             }
         }
-        return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인하거나 글쓰기 제한(통신사 IP 등)을 확인해 주세요", retryable: true)
+        return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인하거나 글쓰기 제한(통신사 IP 등)을 확인해 주세요", retryable: false)
     }
 
     /// 숨은 업로더에서 Cloudflare 체크박스가 필요할 때, 이미 본문·사진이 채워진 `webView`를 그대로 모달 시트로 띄워 체크만 받음.
