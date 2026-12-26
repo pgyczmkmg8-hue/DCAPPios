@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.1.5.0",
+          "buildVersion": "0",
+          "date": "2026-12-26",
+          "localizedDescription": "분할화면 영역 조절하기(끌어서 비율 조절, 42%·50% 자석, 저장), 컨트롤바 항목 순서가 백업에 포함되도록 수정",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/beta-0.1.5.0/DCAppPC.0.1.5.0.0.ipa",
+          "size": 22144813,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.1.4.1",
           "buildVersion": "0",
           "date": "2026-12-26",
