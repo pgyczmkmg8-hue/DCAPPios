@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.1.5.1",
+          "buildVersion": "0",
+          "date": "2026-12-26",
+          "localizedDescription": "세로 분할 화면, 컨트롤바 버튼 위치 옮기기, 가진 디시콘 소지중 표시, 공지 목록의 전체 글목록 버튼, 차단 때문에 켠 VPN 자동 끄기·글쓰기 입력 줄 가림·가림막 아이콘 위치 수정",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/beta-0.1.5.1/DCAppPC.0.1.5.1.0.ipa",
+          "size": 22173260,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.1.5.0",
           "buildVersion": "0",
           "date": "2026-12-26",
