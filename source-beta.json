@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.1.4.1",
+          "buildVersion": "0",
+          "date": "2026-12-26",
+          "localizedDescription": "새 컨트롤바(밀어서 펼치기, 6칸 두 묶음), 부채꼴 컨트롤바(실험), 접은 듀오 가로 상태바 기본과 글쓰기 버튼 옆 줄 배치, 다크모드 빠른 전환, 댓글만 새로고침, 2026 디시 리캡, 디시콘샵 화면, 나무위키·실검 창 정리, 글 수정 엔터·새로고침 오터치 수정",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/beta-0.1.4.1/DCAppPC.0.1.4.1.0.ipa",
+          "size": 22121105,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.1.3",
           "buildVersion": "0",
           "date": "2026-12-26",
