@@ -11,41 +11,48 @@ nonisolated final class ExternalProxyBridge: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "dcapp.proxy-bridge")
     private var listener: NWListener?
-    private var signature = ""
+    private var pending: NWListener?
+    private var generation = UUID()
     private var port: UInt16 = 0
     private var conns: [ObjectIdentifier: NWConnection] = [:]
     private let lock = NSLock()
 
-    struct Upstream {
+    struct Upstream: Sendable {
         var mode: String      // socks5 / http / https
         var host: String
         var port: UInt16
         var user: String
         var pass: String
     }
-    private var upstream = Upstream(mode: "", host: "", port: 0, user: "", pass: "")
+    private var upstream: Upstream?
 
-    /// 중계를 시작하고 로컬 포트를 돌려줌 (같은 설정이면 그대로). 실패하면 nil
+    /// 리스너 교체와 준비 완료 처리는 터널 설정과 같은 액터에서 직렬화한다.
+    @MainActor
     func start(mode: String, host: String, port: UInt16, user: String, pass: String) async -> UInt16? {
-        let sig = "\(mode)|\(host)|\(port)|\(user)|\(pass.count)"
-        lock.lock()
-        if listener != nil, signature == sig, self.port > 0 { let p = self.port; lock.unlock(); return p }
-        lock.unlock()
+        guard !Task.isCancelled else { return nil }
+        if listener != nil, let up = upstream, up.mode == mode, up.host == host, up.port == port,
+           up.user.utf8.elementsEqual(user.utf8), up.pass.utf8.elementsEqual(pass.utf8), self.port > 0 {
+            return self.port
+        }
         stop()
-        lock.lock()
-        upstream = Upstream(mode: mode, host: host, port: port, user: user, pass: pass)
-        signature = sig
-        lock.unlock()
+        let current = generation
+        let config = Upstream(mode: mode, host: host, port: port, user: user, pass: pass)
         do {
             let params = NWParameters.tcp
             params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
             let l = try NWListener(using: params)
-            l.newConnectionHandler = { [weak self] c in self?.accept(c) }
+            pending = l
+            l.newConnectionHandler = { [weak self] c in
+                Task { @MainActor in
+                    guard let self, self.generation == current, self.listener != nil else { c.cancel(); return }
+                    self.accept(c, upstream: config)
+                }
+            }
             let result: UInt16? = await withCheckedContinuation { (cont: CheckedContinuation<UInt16?, Never>) in
                 let once = OnceBox()
-                l.stateUpdateHandler = { state in
+                l.stateUpdateHandler = { [weak l] state in
                     switch state {
-                    case .ready: once.run { cont.resume(returning: l.port?.rawValue) }
+                    case .ready: once.run { cont.resume(returning: l?.port?.rawValue) }
                     case .failed, .cancelled: once.run { cont.resume(returning: nil) }
                     default: break
                     }
@@ -53,24 +60,38 @@ nonisolated final class ExternalProxyBridge: @unchecked Sendable {
                 l.start(queue: queue)
                 queue.asyncAfter(deadline: .now() + 5) { once.run { cont.resume(returning: nil) } }
             }
-            guard let result, result > 0 else { l.cancel(); return nil }
-            lock.lock(); listener = l; self.port = result; lock.unlock()
+            guard !Task.isCancelled, generation == current, let result, result > 0 else {
+                if generation == current { pending = nil }
+                l.cancel()
+                return nil
+            }
+            pending = nil
+            upstream = config
+            listener = l
+            self.port = result
             return result
         } catch {
             return nil
         }
     }
 
+    @MainActor
     func stop() {
+        generation = UUID()
+        pending?.cancel()
+        pending = nil
+        listener?.cancel()
+        listener = nil
+        port = 0
+        upstream = nil
         lock.lock()
-        let l = listener, cs = conns
-        listener = nil; port = 0; signature = ""; conns = [:]
+        let cs = conns
+        conns = [:]
         lock.unlock()
-        l?.cancel()
         cs.values.forEach { $0.cancel() }
     }
 
-    private final class OnceBox {
+    private final class OnceBox: @unchecked Sendable {
         private var done = false
         private let l = NSLock()
         func run(_ f: () -> Void) { l.lock(); let go = !done; done = true; l.unlock(); if go { f() } }
@@ -81,17 +102,17 @@ nonisolated final class ExternalProxyBridge: @unchecked Sendable {
     private func track(_ c: NWConnection) { lock.lock(); conns[ObjectIdentifier(c)] = c; lock.unlock() }
     private func untrack(_ c: NWConnection) { lock.lock(); conns[ObjectIdentifier(c)] = nil; lock.unlock() }
 
-    private func accept(_ client: NWConnection) {
+    private func accept(_ client: NWConnection, upstream: Upstream) {
         track(client)
         client.start(queue: queue)
         Task.detached { [weak self] in
             guard let self else { client.cancel(); return }
-            await self.serve(client)
+            await self.serve(client, upstream: upstream)
             client.cancel(); self.untrack(client)
         }
     }
 
-    private func serve(_ client: NWConnection) async {
+    private func serve(_ client: NWConnection, upstream up: Upstream) async {
         do {
             // 1) SOCKS5 인사: 인증 없음으로 답함
             let greet = try await client.readExactly(2)
@@ -115,7 +136,6 @@ nonisolated final class ExternalProxyBridge: @unchecked Sendable {
             let pb = try await client.readExactly(2)
             let port = UInt16(pb[0]) << 8 | UInt16(pb[1])
             // 3) 외부 프록시에 인증해서 연결
-            lock.lock(); let up = upstream; lock.unlock()
             let remote = try await connectUpstream(up, targetHost: host, targetPort: port)
             track(remote)
             defer { remote.cancel(); untrack(remote) }

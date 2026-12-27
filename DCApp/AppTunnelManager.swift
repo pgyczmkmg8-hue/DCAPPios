@@ -171,11 +171,15 @@ final class AppTunnelManager: ObservableObject {
         let wasRunning = ATNIsTunnelRunning()
         guard startTunnel() else { autoIPBlockFailed = true; return lastError ?? "AppTunnel을 시작하지 못했어요" }
         for _ in 0..<40 {
+            guard !Task.isCancelled else { return "VPN 연결이 취소됐어요" }
             if ATNIsTunnelRunning(), !appliedSignature.isEmpty {
+                let current = syncGeneration
                 await syncTask?.value      // 옛 연결을 끊는 것까지 끝난 뒤에 양식을 다시 받게
                 await resetTask?.value
+                guard !Task.isCancelled, ATNIsTunnelRunning() else { return "VPN 연결이 중단됐어요" }
+                guard current == syncGeneration, !appliedSignature.isEmpty else { continue }
                 autoIPBlockFailed = false
-                if !wasRunning, ATNIsTunnelRunning() {
+                if !wasRunning {
                     ipBlockProfile = selectedProfileID
                     ipBlockGallery = gallery
                 }
@@ -280,10 +284,12 @@ final class AppTunnelManager: ObservableObject {
     /// 웹 화면 프록시가 바뀌었음 (WebKit이 옛 연결에 매달려 멈춘 로딩을 다시 시작하라는 신호)
     static let webKitProxyChanged = Notification.Name("DCAppWebKitProxyChanged")
     private var appliedSignature = ""
+    private var syncGeneration = UUID()
     private var syncTask: Task<Void, Never>?
 
     /// 터널이 꺼지는 즉시 웹 프록시 비우기 (동기)
     private func clearWebKitProxyNow() {
+        syncGeneration = UUID()
         syncTask?.cancel()
         guard #available(iOS 17.0, *) else { return }
         let store = Profile.websiteDataStore
@@ -300,26 +306,31 @@ final class AppTunnelManager: ObservableObject {
     func syncWebKitProxy() {
         guard #available(iOS 17.0, *) else { return }
         syncTask?.cancel()
+        let current = UUID()
+        syncGeneration = current
         syncTask = Task { @MainActor in
+            guard !Task.isCancelled, current == syncGeneration else { return }
             let store = Profile.websiteDataStore
             guard ATNIsTunnelRunning() else {
                 clearWebKitProxyNow()
                 _ = await dropOldConnections("")
                 return
             }
-            guard let (config, signature) = await Self.webKitProxyConfiguration() else {
+            let result = await Self.webKitProxyConfiguration()
+            guard !Task.isCancelled, current == syncGeneration else { return }
+            guard let (config, signature) = result else {
                 // 쓸 수 있는 프록시가 없음 → 죽은 주소로 연결하다 멈추지 않게 비움
                 lastError = lastError ?? "웹 화면에 쓸 프록시를 만들지 못했어요"
                 clearWebKitProxyNow()
                 return
             }
-            if Task.isCancelled { return }
             let changed = signature != appliedSignature
             if changed {
                 store.proxyConfigurations = [config]
                 appliedSignature = signature
             }
             let dropped = await dropOldConnections(signature)
+            // 연결을 이미 끊었으면, 그사이 새 동기화로 바뀌었어도 알려야 멈춘 로딩이 다시 시작됨
             if changed || dropped { NotificationCenter.default.post(name: Self.webKitProxyChanged, object: nil) }
         }
     }

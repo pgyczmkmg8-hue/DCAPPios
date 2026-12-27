@@ -468,6 +468,12 @@ enum ContentScript {
       // 본문이 짧아도 글목록 5칸 정도(약 300px)는 보이게 (댓글 영역이 위로 붙지 않도록)
       '.thum-txt{min-height:300px!important}',
       '.thum-txtin img{max-width:100%!important;height:auto!important}',
+      // 매니저 차단 이미지: 디시의 흐릿한 안내 그림 대신 누를 수 있는 카드. 펼친 뒤에는 디시가 원본을 감싼 칸의 숨김을 풂
+      '.thum-txtin button.btn_img_block{display:flex!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;width:100%!important;max-width:360px!important;min-height:96px!important;height:auto!important;margin:6px 0!important;padding:16px!important;border:1px dashed rgba(128,128,128,.55)!important;border-radius:12px!important;background:rgba(128,128,128,.10)!important;-webkit-appearance:none!important;cursor:pointer}',
+      '.thum-txtin button.btn_img_block img{display:none!important}',
+      '.thum-txtin button.btn_img_block::after{content:"매니저가 차단한 이미지\\A눌러서 보기";white-space:pre-line;text-align:center;font:600 14px/1.7 -apple-system,sans-serif;color:#6b6b73}',
+      '.thum-txtin button.btn_img_block[data-dcapp-opened]{display:none!important}',
+      '.thum-txtin div:has(>[data-block][data-dcapp-open]),.thum-txtin .img_area:has([data-block][data-dcapp-open]){display:block!important}',
       '.thum-txtin video,.thum-txtin iframe{max-width:100%!important}',
       // 스포일러 글: 경고 칸(#spoiler) 또는 흐려진 본문(.dcapp-spo-blur)을 누르기 전까지 본문을 흐리게 (내부 링크·사진 오동작은 차단, 블러 영역 탭 시 해제)
       '.thum-txtin > .dcapp-spo-blur{display:block!important;padding:0!important;margin:0!important;filter:blur(22px)!important;-webkit-filter:blur(22px)!important;clip-path:inset(0)!important;pointer-events:auto!important;cursor:pointer!important;-webkit-user-select:none!important;user-select:none!important}',
@@ -2050,8 +2056,25 @@ enum ContentScript {
     var blk = target.closest('.dcapp-imgblk');
     return blk ? blk.querySelector('img, video') : null;
   }
-  /// 차단돼 가려져 있고 아직 안 보여 준 사진인지
+  // ---------- 매니저 차단 이미지 ----------
+  // PC 글은 안내 그림 버튼(.btn_img_block) 바로 뒤에 원본(img·video[data-block])을 숨겨서 같이 줌. 디시 화면에서는 버튼을 눌러야 보임
+  function openManagerImage(btn) {
+    var next = btn.nextElementSibling;
+    var selector = 'img[data-block], video[data-block]';
+    var m = next && (next.matches(selector) ? next : next.querySelector(selector));
+    if (!m || m.closest('button.btn_img_block')) return false;
+    for (var p = m.parentElement; p && p !== btn.parentElement; p = p.parentElement) p.style.display = '';
+    m.style.position = ''; m.style.visibility = ''; m.style.display = '';
+    var real = m.getAttribute('data-original');
+    if (real && /gallview_loading/.test(m.getAttribute('src') || '')) m.setAttribute('src', real);
+    m.setAttribute('data-dcapp-open', '1');
+    btn.setAttribute('data-dcapp-opened', '1');
+    return true;
+  }
+  /// 안내 버튼 바로 뒤의 원본 또는 원본을 감싼 칸만 넘겨 보기에서 제외
   function imgHidden(m) {
+    if (m && m.hasAttribute('data-block') && !m.hasAttribute('data-dcapp-open') &&
+        m.closest('.thum-txtin button.btn_img_block + *')) return true;
     var w = m && m.closest ? m.closest('.dcapp-imgblk') : null;
     return !!w && w.getAttribute('data-dcapp-blocked') === '1' && w.getAttribute('data-dcapp-img-revealed') !== '1';
   }
@@ -2082,6 +2105,7 @@ enum ContentScript {
     var body = articleBody();
     if (!body) return [];
     return Array.prototype.filter.call(body.querySelectorAll('img, video'), function (x) {
+      if (x.closest('button.btn_img_block')) return false;
       if (keep && x === keep) return true;
       if (dcconKey(x) || (x.closest && x.closest('#spoiler')) || !galleryMediaURL(x)) return false;
       if (x.tagName === 'VIDEO') return true;
@@ -4946,6 +4970,11 @@ enum ContentScript {
       apply();
       return;
     }
+    var mgr = target && target.closest ? target.closest('.thum-txtin button.btn_img_block') : null;
+    if (mgr && openManagerImage(mgr)) {
+      e.preventDefault(); e.stopPropagation();
+      return;
+    }
     // 차단해서 가려진 사진을 짧게 누르면 가림만 풀어 보여 줌 (풀린 뒤 다시 누르면 평소처럼 사진 보기)
     var hiddenBlk = target && target.closest ? target.closest('.dcapp-imgblk[data-dcapp-blocked="1"]') : null;
     if (hiddenBlk && hiddenBlk.getAttribute('data-dcapp-img-revealed') !== '1') {
@@ -5885,16 +5914,20 @@ enum ContentScript {
   var vpnWaits = {}, vpnHeld = {};
   /// VPN을 끄면 앱이 웹 네트워크 프로세스를 다시 띄움. 페이지가 그 사실을 처리하기 전에 보내면 죽은 연결로 나가 '연결 끊김'이 됨
   /// → 한 박자 쉰 뒤 아무것도 바꾸지 않는 HEAD 요청이 될 때까지 기다림 (등록 요청 자체는 되풀이하지 않음)
-  function whenNetworkReady(go) {
+  function whenNetworkReady(go, fail) {
     var tries = 0, finished = false;
-    function end() { if (!finished) { finished = true; go(); } }
+    function end(callback) { if (!finished) { finished = true; callback(); } }
     function probe() {
       var stop = window.AbortController ? new AbortController() : null;
       var t = setTimeout(function () { if (stop) stop.abort(); }, 2000);
       fetch('/favicon.ico?dcapp=' + Date.now(), { method: 'HEAD', cache: 'no-store', signal: stop ? stop.signal : undefined })
-        .then(function () { clearTimeout(t); end(); }, function () {
+        // 어떤 답이든 서버가 답하면 새 연결이 된 것 (아이콘이 403·404가 되어도 댓글이 막히지 않게). 5xx·프록시 인증 요구·네트워크 오류만 실패
+        .then(function (res) { return res.status < 500 && res.status !== 407; }, function () { return false; })
+        .then(function (ready) {
           clearTimeout(t);
-          if (++tries < 12) setTimeout(probe, 300); else end();
+          if (ready) end(go);
+          else if (++tries < 12) setTimeout(probe, 300);
+          else end(fail);
         });
     }
     setTimeout(probe, 250);
@@ -5905,9 +5938,20 @@ enum ContentScript {
     var orig = jq.ajax;
     var gated = function (url, options) {
       var o = typeof url === 'object' ? url : Object.assign({}, options, { url: url });
-      var data = typeof o.data === 'string' ? o.data : '';
-      if (!VPN_GATE_URL.test(String(o.url || '')) || /mode=com_modify/.test(data) ||
+      if (!o || !VPN_GATE_URL.test(String(o.url || '')) ||
           !(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dcapp)) return orig.apply(this, arguments);
+      var data = typeof o.data === 'string' ? o.data : '';
+      if (o.data && typeof o.data === 'object') {
+        try {
+          if (o.data instanceof URLSearchParams) data = o.data.toString();
+          else if (Array.isArray(o.data) || jq.isPlainObject(o.data)) {
+            var sorted = Object.create(null);
+            Object.keys(o.data).sort().forEach(function (k) { sorted[k] = o.data[k]; });
+            data = jq.param(Array.isArray(o.data) ? o.data : sorted, o.traditional);
+          }
+        } catch (e) { data = ''; }
+      }
+      if (/mode=com_modify/.test(data)) return orig.apply(this, arguments);
       var key = data ? o.url + '|' + data : '';
       if (key && vpnHeld[key]) return vpnHeld[key];      // 붙잡아 둔 사이에 같은 등록을 또 누름 → 한 번만 보냄
       var self = this, args = arguments;
@@ -5924,22 +5968,36 @@ enum ContentScript {
       var done = jq.Deferred(), promise = done.promise(), timer = 0, sent = false;
       promise.abort = function () {};
       if (key) vpnHeld[key] = promise;
+      function finish() {
+        if (key) delete vpnHeld[key];
+        if (ticket) post('vpnsent', { id: ticket });
+      }
+      function unavailable() {
+        if (sent) return;
+        sent = true;
+        finish();
+        var msg = '연결을 확인하지 못해 댓글을 보내지 않았어요. 잠시 후 다시 시도해 주세요.';
+        var xhr = { status: 0, statusText: 'error' };
+        if (typeof o.error === 'function') o.error.call(o.context || o, xhr, 'error', msg);
+        done.reject(xhr, 'error', msg);
+        if (typeof o.complete === 'function') o.complete.call(o.context || o, xhr, 'error');
+        window.alert(msg);
+      }
       var send = function () {
         if (sent) return;      // 어떤 경로로 불려도 등록은 한 번만
         sent = true;
         clearTimeout(timer);
-        var finish = function () { if (key) delete vpnHeld[key]; if (ticket) post('vpnsent', { id: ticket }); };
         try {
           var x = orig.call(self, o);
           x.done(done.resolve).fail(done.reject);
           x.always(finish);
         } catch (e) { finish(); done.reject(); }
       };
-      if (sync) { whenNetworkReady(send); return promise; }      // VPN을 끈 직후: 새 연결이 되는지 확인한 뒤에
+      if (sync) { whenNetworkReady(send, unavailable); return promise; }      // VPN을 끈 직후: 새 연결이 되는지 확인한 뒤에
       ticket = 'gate' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
       vpnWaits[ticket] = function (released) {
         delete vpnWaits[this.id];
-        if (released) { clearTimeout(timer); whenNetworkReady(send); } else send();
+        if (released) { clearTimeout(timer); whenNetworkReady(send, unavailable); } else send();
       }.bind({ id: ticket });
       var asked = ticket;
       timer = setTimeout(function () { if (vpnWaits[asked]) vpnWaits[asked](false); }, 20000);      // 앱 답이 없어도 댓글은 보냄
@@ -8439,8 +8497,8 @@ enum ContentScript {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' }, body: body.toString() });
     return res.ok ? (await res.text() || '').trim() : '';
   }
-  /// 설정 HTML에서는 '구입한 디시콘 전체'만 읽음. 무엇을 쓰는 중인지는 여기 체크 표시로 정하지 않음
-  /// (실기기에서 사용 칸에 구입 목록 106개가 모두 들어 있어 106/50이 됐음) → 디시콘 창이 쓰는 목록(/dccon/lists)이 기준
+  /// 설정 HTML: #setting_use = 사용 중(체크됨, 화면 순서), #setting_notuse = 구입했지만 안 쓰는 것. PC 디시도 이 체크·순서를 그대로 저장함
+  /// (실기기 진단으로 확인: 사용 칸 106개 전부 체크, 미사용 36개. 50개가 넘는 계정이 실제로 있음)
   function parseDcconSetting(html) {
     var doc = new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html');
     var owned = [], seen = {};
@@ -8449,15 +8507,18 @@ enum ContentScript {
       if (!/^\d+$|^[a-z]\d+$/i.test(idx) || seen[idx]) return;
       seen[idx] = 1;
       var row = cb.closest('tr') || cb.closest('li') || cb.parentNode;
-      var img = row.querySelector('img'), named = row.querySelector('.dcon_name, .dccon_name, .dccon_tit, .tit, .name');
+      var img = row.querySelector('.storage_img img') || row.querySelector('img'), named = row.querySelector('.storage_name, .dcon_name, .dccon_name, .dccon_tit, .tit, .name');
       var src = img ? (img.getAttribute('data-src') || img.getAttribute('data-original') || img.getAttribute('src') || '') : '';
       if (src.indexOf('//') === 0) src = 'https:' + src;
       var name = (named ? named.textContent : (img && (img.getAttribute('alt') || img.getAttribute('title'))) || row.textContent) || '';
-      owned.push({ idx: idx, name: name.replace(/\s+/g, ' ').trim().slice(0, 60), thumb: src });
+      // 미사용 칸이 사용 칸 안에 중첩돼도 구입 목록에만 남김
+      var inUse = !!cb.closest('#setting_use') && !cb.closest('#setting_notuse') && cb.checked;
+      owned.push({ idx: idx, name: name.replace(/\s+/g, ' ').trim().slice(0, 60), thumb: src, inUse: inUse });
     });
     var limit = doc.querySelector('[data-max_cnt]'), max = limit ? parseInt(limit.getAttribute('data-max_cnt'), 10) : 0;
     var counter = doc.querySelector('[data-use_cnt]'), count = counter ? parseInt(counter.getAttribute('data-use_cnt'), 10) : NaN;
-    return { owned: owned, max: max > 0 ? max : 50, count: count, doc: doc };
+    // 상한은 화면에 적혀 있을 때만 (0 = 모름). PC 디시도 이 값이 없으면 막지 않고 서버의 list_over에 맡김
+    return { owned: owned, max: max > 0 ? max : 0, count: count, doc: doc, hasUseBox: !!doc.querySelector('#setting_use .package_check') };
   }
   /// 저장이 막혔을 때 보내 줄 구조 요약 (이름·번호·주소는 지움)
   function dcconSettingShape(parsed, used, usedComplete) {
@@ -8479,7 +8540,7 @@ enum ContentScript {
       sample = copy.outerHTML.replace(/\s+/g, ' ').slice(0, 900);
     }
     var nested = doc.querySelector('#setting_use #setting_notuse') ? '예' : '아니오';
-    return ['디시콘 설정 진단', '사용 목록(/dccon/lists) ' + used + '개' + (usedComplete ? '' : ' (일부만)'), '구입 목록 ' + parsed.owned.length + '개, 설정 화면의 사용 개수 ' + parsed.count + ', 최대 ' + parsed.max,
+    return ['디시콘 설정 진단', '사용 목록(/dccon/lists) ' + used + '개' + (usedComplete ? '' : ' (일부만)'), '구입 목록 ' + parsed.owned.length + '개, 설정 화면의 사용 개수 ' + parsed.count + ', 최대 ' + (parsed.max || '없음'),
       box('#setting_use'), box('#setting_notuse'), '미사용이 사용 칸 안에 있음: ' + nested, sample].join('\n');
   }
   async function dcconSetting() {
@@ -8488,24 +8549,29 @@ enum ContentScript {
       if (!text || text === 'not_login' || text === 'fail') return null;
       var parsed = parseDcconSetting(text);
       if (!parsed.owned.length) return null;
-      // 사용 중: 디시콘 창 목록을 새로 받음 (모든 쪽을 다 받았을 때만 캐시에 남으므로, 캐시가 없으면 일부만 받은 것)
-      dcconMemCache = null; dcconBoxes = {}; try { sessionStorage.removeItem(DCCON_CACHE_KEY); } catch (e) {}
-      var fresh = await dcconTabs();
-      if (!fresh) return null;
-      var usedTabs = (fresh.tabs || []).filter(function (t) { return t.idx !== '0'; });
-      if (!usedTabs.length) return null;
-      var usedComplete = !!loadPCDcconCache();
-      var byIdx = {};
-      parsed.owned.forEach(function (p) { byIdx[p.idx] = p; });
-      var use = usedTabs.map(function (t) {
-        var row = byIdx[t.idx] || {};
-        return { idx: t.idx, name: t.name || row.name || '', thumb: t.thumb || row.thumb || '' };
-      });
+      // 사용 중: PC 디시가 저장할 때 보내는 것과 같은 '#setting_use에 체크된 것, 화면 순서'
+      var use, usedComplete = true;
+      if (parsed.hasUseBox) {
+        use = parsed.owned.filter(function (p) { return p.inUse; });
+      } else {
+        // 사용 칸이 없는 모양이면 디시콘 창 목록으로 (모든 쪽을 다 받았을 때만 캐시에 남음)
+        dcconMemCache = null; dcconBoxes = {}; try { sessionStorage.removeItem(DCCON_CACHE_KEY); } catch (e) {}
+        var fresh = await dcconTabs();
+        if (!fresh) return null;
+        var byIdx = {};
+        parsed.owned.forEach(function (p) { byIdx[p.idx] = p; });
+        use = (fresh.tabs || []).filter(function (t) { return t.idx !== '0'; }).map(function (t) {
+          var row = byIdx[t.idx] || {};
+          return { idx: t.idx, name: t.name || row.name || '', thumb: t.thumb || row.thumb || '' };
+        });
+        usedComplete = !!loadPCDcconCache();
+      }
+      if (!use.length) return null;
       var using = {};
       use.forEach(function (p) { using[p.idx] = 1; });
       var notuse = parsed.owned.filter(function (p) { return !using[p.idx]; });
-      // 읽은 것이 앞뒤가 맞지 않으면 저장을 막음
-      var complete = usedComplete && use.length <= parsed.max && !(parsed.count >= 0 && parsed.count !== use.length);
+      // 읽은 것이 앞뒤가 맞지 않으면 저장을 막음. 사용 개수가 상한보다 많은 것은 막지 않음 (디시에서 이미 그렇게 쓰는 계정이 있음)
+      var complete = usedComplete && !(parsed.count >= 0 && parsed.count !== use.length);
       return { use: use, notuse: notuse, max: parsed.max, complete: complete, shape: dcconSettingShape(parsed, use.length, usedComplete) };
     } catch (e) { return null; }
   }
@@ -8516,38 +8582,55 @@ enum ContentScript {
     if (!now.complete) return '목록을 모두 읽지 못해 저장하지 않았어요';
     want = want.map(String);
     if (!want.length) return '1개 이상 골라 주세요';
-    if (want.length > now.max) return now.max + '개까지 고를 수 있어요';
+    if (new Set(want).size !== want.length) return '중복된 디시콘이 있어요';
     var cur = now.use.map(function (p) { return p.idx; });
     var add = want.filter(function (i) { return cur.indexOf(i) < 0; });
     var keep = want.filter(function (i) { return cur.indexOf(i) >= 0; });
+    var limit = now.max > 0 ? now.max : Infinity;
+    if (add.length && want.length > limit) return '새로 추가하려면 ' + limit + '개 이하여야 해요';      // 해제·순서 변경만 하는 저장은 막지 않음
     async function save(list, idx) {
       var t = await dcconForm('/dccon/save_setting', idx.map(function (i) { return ['arr_idx[]', i]; }).concat([['list_opt', list]]));
       if (!t) return '저장하지 못했어요';
-      if (t === 'list_over') return now.max + '개를 넘어 저장하지 못했어요';
+      if (t === 'list_over') return (now.max > 0 ? now.max + '개를' : '디시의 사용 개수 제한을') + ' 넘어 저장하지 못했어요';
       if (t === 'fail' || t === 'not_login') return '디시가 저장을 거절했어요';
       return '';
     }
+    function same(a, b) { return a.length === b.length && a.every(function (id, i) { return id === b[i]; }); }
+    if (same(cur, want)) return 'ok';
     var error = '';
     try {
-      if (!add.length) {
-        if (want.join(',') !== cur.join(',')) error = await save('use', want);
-      } else {
-        // 디시는 '해제·순서'(use)와 '추가'(notuse)를 따로 받음: 자리를 비우고 → 더한 뒤 → 순서를 맞춤
-        if (keep.length < cur.length) {
-          if (keep.length) error = await save('use', keep);
-          else if (cur.length + add.length > now.max) error = await save('use', [cur[0]]);
+      if (!now.max && !keep.length && want.length > cur.length) {
+        // 전체 교체와 함께 개수도 늘릴 때는 늘어날 만큼 먼저 추가해 제한에 걸려도 기존 목록을 보존
+        var extra = add.slice(cur.length);
+        error = await save('notuse', extra);
+        if (!error) error = await save('use', extra);
+        if (!error) error = await save('notuse', add.slice(0, cur.length));
+      } else if (add.length) {
+        // 빈 사용 목록은 저장할 수 없음. 전부 교체할 때는 기존 하나를 남기고 빈 칸부터 채움.
+        var base = keep.length ? keep : cur.slice(0, 1);
+        // 상한을 모르는 전체 교체는 현재 개수 안에서 먼저 교체한 뒤 남은 항목을 추가함.
+        // 기존 한 개는 먼저 해제할 수 없으므로 추가가 거절돼도 그대로 남도록 함.
+        var stageLimit = !now.max && !keep.length && cur.length > 1 ? cur.length : limit;
+        var first = add.slice(0, stageLimit - base.length);
+        if (!first.length) return '사용 개수 제한 때문에 안전하게 교체할 수 없어요';
+        if (base.length < cur.length) error = await save('use', base);
+        if (!error) error = await save('notuse', first);
+        if (!error && first.length < add.length) {
+          // 남겨 둔 기존 항목을 해제한 뒤 나머지를 추가
+          error = await save('use', first);
+          if (!error) error = await save('notuse', add.slice(first.length));
         }
-        if (!error) error = await save('notuse', add);
-        if (!error) error = await save('use', want);
       }
+      if (!error) error = await save('use', want);
     } catch (e) { error = '연결하지 못했어요'; }
-    window.dispatchEvent(new CustomEvent('dcapp-dccon-changed'));      // 디시콘 창 목록을 새로 받게
-    if (!error) {      // 정말 그대로 저장됐는지 다시 읽어 확인
-      var after = await dcconSetting();
-      var got = after ? after.use.map(function (p) { return p.idx; }) : null;
-      if (got && got.slice().sort().join(',') !== want.slice().sort().join(',')) error = '저장 뒤 목록이 고른 것과 달라요. 디시 웹에서 확인해 주세요';
-    }
-    return error || 'ok';
+    window.dispatchEvent(new CustomEvent('dcapp-dccon-changed'));
+    // 요청이 실패해도 서버에는 반영됐을 수 있음. 다른 기기의 변경을 덮지 않도록 자동 복구하지 않음.
+    var after = await dcconSetting();
+    if (!after || !after.complete) return '저장 결과를 확인하지 못했어요. 일부만 반영됐을 수 있으니 디시 웹에서 확인해 주세요';
+    var got = after.use.map(function (p) { return p.idx; });
+    if (same(got, want)) return 'ok';
+    if (same(got, cur)) return error || '선택한 목록이나 순서가 반영되지 않았어요';
+    return '디시콘 목록이나 순서가 일부만 반영됐어요. 설정을 다시 열어 확인해 주세요';
   }
   async function dcconTabs() {
     // PC 웹(gall.dcinside.com): /dccon/lists 병렬 로딩 + 메모리/sessionStorage 5분 캐시 + 최근 사용 탭(idx: '0')
@@ -8969,7 +9052,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v546-pc-dccon-inuse','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v550-pc-dccon-fav','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     if (dcconErrors.length) out.push('디시콘 목록 실패:\n  ' + dcconErrors.join('\n  '));
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');

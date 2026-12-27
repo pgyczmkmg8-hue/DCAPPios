@@ -684,7 +684,7 @@ struct NativeWriteView: View {
     /// 가로 상태바에는 시스템 옆 줄이 없어 앱이 오른쪽에 직접 비우는 폭
     private static let statusColumnWidth: CGFloat = 68
 
-    /// close = '뒤로'도 옆 줄에, tight = 높이가 빠듯해 간격을 줄임, drafts = 임시저장·불러오기 묶음 버튼도 옆 줄에
+    /// close = '뒤로'도 옆 줄에, tight = 높이가 빠듯해 간격을 줄임, drafts = 임시저장·불러오기 버튼도 옆 줄에 (가로 상태바. 이때 '뒤로'는 줄 맨 위에 따로)
     private struct SideColumn { let left: Bool; let width: CGFloat; let close: Bool; let tight: Bool; var drafts = false }
 
     /// 옆 줄에 버튼을 둘 자리. 둘 수 없으면 nil (위쪽 상단바에 그대로)
@@ -708,42 +708,25 @@ struct NativeWriteView: View {
     @ViewBuilder
     private var sideColumnButtons: some View {
         if let column = sideColumn {
-            let small = column.tight
+            let small = column.tight || column.drafts      // 버튼이 넷이면 낮게: 키보드가 올라와도 맨 위 '뒤로'와 벌어지게
             Color.clear
                 .overlay(alignment: column.left ? .bottomLeading : .bottomTrailing) {
                     VStack(spacing: small ? 2 : 6) {
-                        if column.close {
-                            Button { model.closeNativeWrite() } label: {
-                                Image(systemName: "chevron.backward").font(.system(size: 22, weight: .semibold))
-                                    .foregroundStyle(DCTheme.accent)
-                                    .frame(width: 52, height: small ? 36 : 42)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("뒤로")
-                        }
+                        if column.close && !column.drafts { columnCloseButton(height: small ? 36 : 42) }
                         if column.drafts {
-                            Menu {
-                                Button { model.saveNativeDraft() } label: { Label("임시저장", systemImage: "square.and.arrow.down") }
-                                Button { showDraftPicker = true } label: { Label("불러오기 (\(draftStore.drafts.count))", systemImage: "tray.full") }
-                            } label: {
-                                VStack(spacing: 1) {
-                                    Image(systemName: "tray.full").font(.system(size: 20, weight: .medium))
-                                    Text("저장 \(draftStore.drafts.count)").font(.system(size: 10, weight: .semibold)).lineLimit(1).fixedSize()
-                                }
-                                .foregroundStyle(DCTheme.accent)
-                                .frame(width: 52, height: 42)
-                                .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("임시저장·불러오기")
+                            // 위쪽에 자리가 넉넉해 하나로 묶지 않고 따로
+                            columnButton("square.and.arrow.down", "임시") { model.saveNativeDraft() }
+                                .accessibilityLabel("임시저장")
+                            columnButton("tray.full", "저장 \(draftStore.drafts.count)") { showDraftPicker = true }
+                                .accessibilityLabel("불러오기")
                         }
                         accountMenu
                             .foregroundStyle(DCTheme.accent)
-                            .frame(width: 52, height: small ? 38 : 42)
+                            .frame(width: 52, height: column.drafts ? 34 : (small ? 38 : 42))
                         Button { dismissKeyboard(); model.submitNative() } label: {
                             Text("등록").font(fonts.styleFont(.callout, weight: .bold)).lineLimit(1).fixedSize()
                                 .foregroundStyle(.white)
-                                .frame(width: 56, height: small ? 40 : 44)
+                                .frame(width: 56, height: column.drafts ? 38 : (small ? 40 : 44))
                                 .background(DCTheme.navy, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .contentShape(Rectangle())
                         }
@@ -759,6 +742,30 @@ struct NativeWriteView: View {
         }
     }
 
+    private func columnCloseButton(height: CGFloat) -> some View {
+        Button { model.closeNativeWrite() } label: {
+            Image(systemName: "chevron.backward").font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(DCTheme.accent)
+                .frame(width: 52, height: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("뒤로")
+    }
+
+    private func columnButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 1) {
+                Image(systemName: icon).font(.system(size: 20, weight: .medium))
+                Text(title).font(.system(size: 10, weight: .semibold)).lineLimit(1).fixedSize()
+            }
+            .foregroundStyle(DCTheme.accent)
+            .frame(width: 52, height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var statusRowScreen: some View {
         let top = max(BrowserView.windowTopInset, 60)
         return VStack(spacing: 0) {
@@ -771,6 +778,10 @@ struct NativeWriteView: View {
             }
             content
                 .padding(.trailing, Self.statusColumnWidth)      // 옆 줄 버튼 자리
+                // '뒤로'는 옆 줄 맨 위: 아래 버튼 묶음과 떨어뜨려 잘못 누르지 않게
+                .overlay(alignment: .topTrailing) {
+                    columnCloseButton(height: 40).frame(width: Self.statusColumnWidth).padding(.top, 6)
+                }
         }
         // 버튼 줄은 목록 화면처럼 맨 위에 덮어 그림. 위에 쌓기만 하면(VStack) 아래의 스크롤 뷰가 안전 영역(상태바 줄)까지 늘어나
         // 버튼을 투명하게 덮어 터치를 가져감 (닉네임 칸이 없는 로그인 상태에서 아무 버튼도 안 눌렸던 원인)
@@ -1917,7 +1928,16 @@ enum DcconOrderStore {
         let fresh = tabs.filter { rank[$0.id] == nil }
         if ordered.isEmpty { ordered = fresh }
         else { ordered.insert(contentsOf: fresh, at: ordered.first?.idx == "0" ? 1 : 0) }
+        // '최근 사용'은 저장한 순서와 상관없이 항상 맨 앞
+        if let at = ordered.firstIndex(where: { $0.idx == "0" }), at > 0 { ordered.insert(ordered.remove(at: at), at: 0) }
         return includeHidden ? ordered : ordered.filter { !hiddenSet.contains($0.id) }
+    }
+
+    /// 디시콘 창의 탭: 최근 사용 → 표시하는 즐겨찾기 폴더 → 디시콘 팩
+    static func pickerTabs(_ raw: [DcconTab]) -> [DcconTab] {
+        var list = sorted(raw)
+        list.insert(contentsOf: DcconFavorites.tabs, at: list.first?.idx == "0" ? 1 : 0)
+        return list
     }
 
     static func save(order newOrder: [String], hidden newHidden: Set<String>) {
@@ -1956,6 +1976,15 @@ struct DcconOrderSheet: View {
     @State private var saving = false
     @State private var message: String?
     @State private var copied = false
+    @State private var editingFolder: DcconFavoriteFolder?
+    @State private var favoriteMessage: String?
+
+    /// 상한(0 = 화면에 없음)보다 많이 쓰는 계정은 해제·순서 변경은 되고 추가만 안 됨
+    private func countText(_ max: Int) -> String {
+        if max <= 0 { return "사용 중 \(checked)개" }
+        if checked > max { return "사용 중 \(checked) / \(max) · 해제·순서 변경은 가능, 추가는 \(max)개 미만일 때" }
+        return "사용 중 \(checked) / \(max)"
+    }
 
     private static let recentID = "0|"
     /// 체크된 디시콘 수 ('최근' 칸은 앱에만 있는 것이라 세지 않음)
@@ -1964,6 +1993,7 @@ struct DcconOrderSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                DcconFavoriteSection(editing: $editingFolder, message: $favoriteMessage)
                 Section {
                     if loading {
                         HStack { Text("구입 목록을 불러오는 중…"); Spacer(); ProgressView() }
@@ -1992,13 +2022,15 @@ struct DcconOrderSheet: View {
                             Spacer()
                         }
                         .opacity(isHidden ? 0.6 : 1)
+                        .moveDisabled(t.idx == "0")      // '최근 사용'은 맨 위에 고정
                     }
                     .onMove { from, to in
-                        list.move(fromOffsets: from, toOffset: to)
+                        // 다른 팩을 '최근 사용' 위로 끌어도 그 아래에 놓임
+                        list.move(fromOffsets: from, toOffset: list.first?.idx == "0" ? max(to, 1) : to)
                     }
                 } footer: {
                     if let server {
-                        Text("사용 중 \(checked) / \(server.max)\n체크한 디시콘만 디시콘 창에 나와요. 저장하면 디시 계정 설정이 바뀌어 디시 웹·공식 앱에도 적용돼요. 오른쪽 손잡이(≡)로 순서를 바꿀 수 있어요."
+                        Text(countText(server.max) + "\n체크한 디시콘만 디시콘 창에 나와요. 저장하면 디시 계정 설정이 바뀌어 디시 웹·공식 앱에도 적용돼요. 오른쪽 손잡이(≡)로 순서를 바꿀 수 있어요."
                              + (server.complete ? "" : "\n목록을 정확히 읽지 못해 저장을 막았어요. 아래 '진단 복사'를 눌러 알려 주세요."))
                     } else if !loading {
                         Text("구입 목록을 불러오지 못해 지금 쓰는 디시콘만 보여요. 체크 해제하면 이 기기의 디시콘 창에서만 숨겨져요.")
@@ -2017,6 +2049,7 @@ struct DcconOrderSheet: View {
                 }
             }
             .environment(\.editMode, .constant(.active))
+            .modifier(DcconFavoriteSheets(model: model, editing: $editingFolder, message: $favoriteMessage))
             .navigationTitle("디시콘 설정")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2059,18 +2092,15 @@ struct DcconOrderSheet: View {
             return
         }
         var items = server.use + server.notUse.filter { n in !server.use.contains { $0.idx == n.idx } }
-        // '최근' 칸은 앱에만 있음: 저장해 둔 자리에
-        if let recent = rawTabs.first(where: { $0.idx == "0" }) {
-            let at = DcconOrderStore.order.firstIndex(of: Self.recentID) ?? 0
-            items.insert(recent, at: min(at, items.count))
-        }
+        // '최근' 칸은 앱에만 있음: 항상 맨 위
+        if let recent = rawTabs.first(where: { $0.idx == "0" }) { items.insert(recent, at: 0) }
         list = items
         hiddenSet = Set(server.notUse.map(\.id)).union(hidden.intersection(items.map(\.id)))
     }
 
     private func toggle(_ t: DcconTab) {
         if hiddenSet.contains(t.id) {
-            if let server, t.idx != "0", checked >= server.max { message = "\(server.max)개까지 쓸 수 있어요. 다른 디시콘을 먼저 해제해 주세요."; return }
+            if let server, server.max > 0, t.idx != "0", checked >= server.max { message = "\(server.max)개까지 쓸 수 있어요. 다른 디시콘을 먼저 해제해 주세요."; return }
             hiddenSet.remove(t.id)
         } else if t.idx == "0" || checked > 1 {
             hiddenSet.insert(t.id)
@@ -2207,6 +2237,7 @@ struct DcconPickerSheet: View {
     @State private var loading = true
     @State private var failed = false
     @State private var inserting: String?
+    @State private var held: DcconItem?      // 꾹 누른 스티커 (즐겨찾기 막대)
 
     var body: some View {
         NavigationStack {
@@ -2216,10 +2247,7 @@ struct DcconPickerSheet: View {
                         HStack(spacing: 6) {
                             ForEach(tabs) { t in
                                 Button { select(t) } label: {
-                                    Group {
-                                        if t.idx == "0" { Image(systemName: "clock").font(.system(size: 18)) }
-                                        else { DcconThumb(url: t.thumb) }
-                                    }
+                                    DcconTabIcon(tab: t)
                                     .frame(width: 36, height: 36)
                                     .padding(5)
                                     .background(current == t.idx ? DCTheme.accent.opacity(0.18) : .clear,
@@ -2233,6 +2261,10 @@ struct DcconPickerSheet: View {
                     }
                     Divider()
                 }
+                if let held {
+                    DcconPickBar(item: held, hint: "별을 누르면 즐겨찾기에 담아요") { self.held = nil }
+                        .padding(.horizontal, 12).padding(.top, 8)
+                }
                 ScrollView {
                     if loading {
                         ProgressView().padding(40)
@@ -2242,14 +2274,8 @@ struct DcconPickerSheet: View {
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
                             ForEach(items) { it in
-                                Button { pick(it) } label: {
-                                    DcconThumb(url: it.src, animated: true)
-                                        .frame(width: 72, height: 72)
-                                        .overlay { if inserting == it.id { ProgressView() } }
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(inserting != nil)
-                                .accessibilityLabel(it.alt)
+                                DcconStickerCell(item: it, size: 72, busy: inserting == it.id,
+                                                 tap: { if inserting == nil { pick(it) } }, hold: { held = it })
                             }
                         }
                         .padding(12)
@@ -2278,21 +2304,23 @@ struct DcconPickerSheet: View {
             Task {
                 guard let r = await model.dcconTabs() else { return }
                 rawTabs = r.tabs
-                tabs = DcconOrderStore.sorted(r.tabs)
+                tabs = DcconOrderStore.pickerTabs(r.tabs)
                 if !tabs.contains(where: { $0.idx == current }), let first = tabs.first { select(first) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.changed)) { _ in
-            tabs = DcconOrderStore.sorted(rawTabs)
+            tabs = DcconOrderStore.pickerTabs(rawTabs)
             if !tabs.contains(where: { $0.idx == current }), let first = tabs.first {
                 select(first)
+            } else if let folder = DcconFavorites.folderID(of: current) {
+                items = DcconFavorites.items(of: folder)      // 보고 있는 즐겨찾기 폴더의 내용이 바뀜
             }
         }
         .task {
             guard rawTabs.isEmpty else { return }
             if let r = await model.dcconTabs() {
                 rawTabs = r.tabs
-                tabs = DcconOrderStore.sorted(r.tabs)
+                tabs = DcconOrderStore.pickerTabs(r.tabs)
                 if let recent = tabs.first(where: { $0.idx == "0" }) {
                     current = recent.idx
                     if r.current == "0" {

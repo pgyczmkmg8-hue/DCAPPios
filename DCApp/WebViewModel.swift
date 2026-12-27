@@ -3954,7 +3954,7 @@ final class WebViewModel: NSObject, ObservableObject {
                                 thumb: (t["thumb"] as? String).flatMap(URL.init(string:)))
             }
         }
-        return DcconSetting(use: tabs("use"), notUse: tabs("notuse"), max: (r["max"] as? NSNumber)?.intValue ?? 50,
+        return DcconSetting(use: tabs("use"), notUse: tabs("notuse"), max: (r["max"] as? NSNumber)?.intValue ?? 0,
                             complete: r["complete"] as? Bool ?? false, shape: r["shape"] as? String ?? "")
     }
 
@@ -3965,6 +3965,7 @@ final class WebViewModel: NSObject, ObservableObject {
     }
 
     func dcconItems(_ tab: DcconTab) async -> [DcconItem] {
+        if let folder = DcconFavorites.folderID(of: tab.idx) { return DcconFavorites.items(of: folder) }      // 기기에만 있는 탭
         let list = Self.dcconItems(await call("return window.__dcapp ? await window.__dcapp.dcconItems(i, f) : [];",
                                               ["i": tab.idx, "f": tab.folder]))
         return tab.idx == "0" ? RecentDccon.merged(with: list) : list
@@ -3973,7 +3974,8 @@ final class WebViewModel: NSObject, ObservableObject {
     private static func dcconItems(_ any: Any?) -> [DcconItem] {
         (any as? [[String: Any]] ?? []).map { d in
             DcconItem(pkg: d["pkg"] as? String ?? "", detail: d["detail"] as? String ?? "",
-                      alt: d["alt"] as? String ?? "", src: (d["src"] as? String).flatMap(URL.init(string:)))
+                      alt: d["alt"] as? String ?? d["title"] as? String ?? "",      // PC 화면의 목록은 이름이 title
+                      src: (d["src"] as? String).flatMap(URL.init(string:)))
         }
     }
 

@@ -42,7 +42,7 @@ enum BackupManager {
         "deferPostImages", "mixAudioWithOthers", "gallerySearchType",
         // 글쓰기
         "nativeWrite", "bgPost", "writeImageSize", "footerEnabled", "footerRules", "anonNick", "anonNickByGallery",
-        "dcconTabOrder", "dcconTabHidden", "recentDccon", "commentDrafts",
+        "dcconTabOrder", "dcconTabHidden", "dcconFavoriteFolders", "recentDccon", "commentDrafts",
         // 메모·알림·잠금·저장·업데이트
         "autoMemo", "autoMemoMode", "autoMemoAllGalleries", "autoMemoGalleries",
         "notifyEnabled", "notifyIntervalMinutes", "appLockGraceMinutes", "photoSaveAskAlbum",

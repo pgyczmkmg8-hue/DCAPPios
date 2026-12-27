@@ -357,6 +357,7 @@ private struct CommentDcconPanel: View {
     @State private var picking: String?
     @State private var doubleOn = false
     @State private var firstPick: DcconItem?      // 더블콘: 먼저 고른 것
+    @State private var autoDouble = false      // 꾹 눌러서 더블콘이 켜짐 → 닫으면 다시 끔
     @State private var bigOn = false
     @State private var bigStatus: DcconBigStatus?
     @State private var bigNotice = false
@@ -365,6 +366,9 @@ private struct CommentDcconPanel: View {
     var body: some View {
         VStack(spacing: 6) {
             optionRow
+            if let first = firstPick {
+                DcconPickBar(item: first, hint: "두 번째를 고르면 등록돼요") { closeFirst() }
+            }
             ScrollView {
                 if loading {
                     ProgressView().padding(40)
@@ -374,14 +378,8 @@ private struct CommentDcconPanel: View {
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 8)], spacing: 8) {
                         ForEach(items) { it in
-                            Button { pick(it) } label: {
-                                DcconThumb(url: it.src, animated: true)
-                                    .frame(width: 64, height: 64)
-                                    .overlay { if picking == it.id { ProgressView() } }
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(picking != nil)
-                            .accessibilityLabel(it.alt)
+                            DcconStickerCell(item: it, size: 64, busy: picking == it.id,
+                                             tap: { if picking == nil { pick(it) } }, hold: { hold(it) })
                         }
                     }
                     .padding(.vertical, 4)
@@ -402,10 +400,7 @@ private struct CommentDcconPanel: View {
                         HStack(spacing: 6) {
                             ForEach(tabs) { t in
                                 Button { select(t) } label: {
-                                    Group {
-                                        if t.idx == "0" { Image(systemName: "clock").font(.system(size: 18)) }
-                                        else { DcconThumb(url: t.thumb) }
-                                    }
+                                    DcconTabIcon(tab: t)
                                     .frame(width: 32, height: 32)
                                     .padding(4)
                                     .background(current == t.idx ? DCTheme.accent.opacity(0.18) : .clear,
@@ -436,21 +431,23 @@ private struct CommentDcconPanel: View {
             Task {
                 guard let r = await model.dcconTabs() else { return }
                 rawTabs = r.tabs
-                tabs = DcconOrderStore.sorted(r.tabs)
+                tabs = DcconOrderStore.pickerTabs(r.tabs)
                 if !tabs.contains(where: { $0.idx == current }), let first = tabs.first { select(first) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.changed)) { _ in
-            tabs = DcconOrderStore.sorted(rawTabs)
+            tabs = DcconOrderStore.pickerTabs(rawTabs)
             if !tabs.contains(where: { $0.idx == current }), let first = tabs.first {
                 select(first)
+            } else if let folder = DcconFavorites.folderID(of: current) {
+                items = DcconFavorites.items(of: folder)      // 보고 있는 즐겨찾기 폴더의 내용이 바뀜
             }
         }
         .task {
             guard rawTabs.isEmpty else { return }
             if let r = await model.dcconTabs() {
                 rawTabs = r.tabs
-                tabs = DcconOrderStore.sorted(r.tabs)
+                tabs = DcconOrderStore.pickerTabs(r.tabs)
                 if let recent = tabs.first(where: { $0.idx == "0" }) {
                     current = recent.idx
                     if r.current == "0" {
@@ -487,16 +484,11 @@ private struct CommentDcconPanel: View {
             chip("더블콘", on: doubleOn) {
                 doubleOn.toggle()
                 firstPick = nil
+                autoDouble = false
             }
             chip("대왕콘", on: bigOn) { toggleBig() }
             if bigChecking { ProgressView().controlSize(.small) }
-            if let first = firstPick {
-                DcconThumb(url: first.src, animated: true).frame(width: 28, height: 28)
-                Text("두 번째를 고르면 등록돼요").font(fonts.styleFont(.footnote)).foregroundStyle(.secondary).lineLimit(1)
-                Button { firstPick = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("첫 번째 선택 취소")
-            } else if doubleOn {
+            if firstPick == nil, doubleOn {
                 Text("첫 번째를 골라 주세요").font(fonts.styleFont(.footnote)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -536,6 +528,18 @@ private struct CommentDcconPanel: View {
                 model.showToast("대왕콘 사용권을 받지 못했어요. 잠시 뒤 다시 해 주세요")
             }
         }
+    }
+
+    /// 꾹 누름: 더블콘을 켜고 첫 번째 칸에 넣음 (등록하지 않음)
+    private func hold(_ it: DcconItem) {
+        guard picking == nil else { return }
+        if !doubleOn { doubleOn = true; autoDouble = true }
+        firstPick = it
+    }
+
+    private func closeFirst() {
+        firstPick = nil
+        if autoDouble { doubleOn = false; autoDouble = false }
     }
 
     private func pick(_ it: DcconItem) {
