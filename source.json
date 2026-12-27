@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.14.1",
+          "buildVersion": "0",
+          "date": "2026-12-27",
+          "localizedDescription": "디시콘 즐겨찾기 폴더, 최근 사용 맨 앞 고정, 매니저 차단 이미지 보기, 듀오 글쓰기 버튼 배치 개선. 디시콘 설정 저장 문제와 내장 VPN 안정성 수정, 용량 감소",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.14.1.0/DCApp.0.14.1.0.ipa",
+          "size": 21880285,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.14.0",
           "buildVersion": "0",
           "date": "2026-12-27",
