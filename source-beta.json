@@ -17,6 +17,15 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.1.5.2",
+          "buildVersion": "0",
+          "date": "2026-12-27",
+          "localizedDescription": "AppTunnel v1.3.0 반영 및 정식 이관 준비 완료 — 이 버전부터 앱 내 업데이트 확인이 정식 DCAPP(0.14.0+)을 기준으로 동작합니다.",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/beta-0.1.5.2/DCAppPC.0.1.5.2.0.ipa",
+          "size": 22253162,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.1.5.1",
           "buildVersion": "0",
           "date": "2026-12-26",
