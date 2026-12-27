@@ -22,7 +22,6 @@
 
 ## 1. PC 웹 미러링 · 홈 · 상단 로딩 게이지
 
-<!-- SCREENSHOT: home-iphone.png | iPhone 18 Pro | 세로 | 실북갤/흥한갤 홈 화면 및 상단바·2.5pt 로딩 게이지 -->
 ![아이폰 홈 화면](docs/screenshots/home-iphone.png)
 
 - **PC 웹(`gall.dcinside.com`) 기반 미러링**: PC 웹 응답을 모바일 `DCAPP` 레이아웃으로 재구성해, 모바일 웹에서 잦은 429 요청 제한을 완화하면서도 익숙한 모바일 UI를 그대로 유지합니다.
@@ -36,7 +35,7 @@
 
 | iPad (가로 분할 · 영역 조절) | iPhone Duo (접힘) |
 |:---:|:---:|
-| <!-- SCREENSHOT: split-ipad-landscape.png | iPad Pro 11-inch | 가로 | 분할 화면 및 분할화면 영역 조절하기(42%/50% 스냅) --> ![iPad 가로 분할](docs/screenshots/split-ipad-landscape.png) | <!-- SCREENSHOT: duo-folded-portrait.png | iPhone Duo | 접힘 세로 | 듀오 접힘 화면 레이아웃 --> ![Duo 접힘](docs/screenshots/duo-folded-portrait.png) |
+| ![iPad 가로 분할](docs/screenshots/split-ipad-landscape.png) | ![Duo 접힘](docs/screenshots/duo-folded-portrait.png) |
 
 - **가로 · 세로 분할 화면 별도 토글**: 가로 화면과 세로 화면의 분할 사용 여부를 각각 설정할 수 있습니다.
 - **`분할화면 영역 조절하기`**: 목록과 본문 경계 비율을 **28% ~ 65%** 범위에서 자유롭게 조절할 수 있으며, **`42%` / `50%`** 지점에서 자석 스냅과 햅틱 피드백을 제공합니다.
@@ -50,7 +49,7 @@
 
 | 새 컨트롤바 (`⊞` 확장) | 부채꼴 컨트롤바 (실험) |
 |:---:|:---:|
-| <!-- SCREENSHOT: controlbar-swipe.png | iPhone 18 Pro | 세로 | 새 컨트롤바 ⊞에서 위/옆 스와이프 확장 상태 --> ![새 컨트롤바](docs/screenshots/controlbar-swipe.png) | <!-- SCREENSHOT: controlbar-fan.png | iPhone 18 Pro | 세로 | 부채꼴 컨트롤바 6칸 펼침 및 테마색 즐겨찾기 별·다크모드 버튼 --> ![부채꼴 컨트롤바](docs/screenshots/controlbar-fan.png) |
+| ![새 컨트롤바](docs/screenshots/controlbar-swipe.png) | ![부채꼴 컨트롤바](docs/screenshots/controlbar-fan.png) |
 
 - **새 컨트롤바 (기본 ON)**:
   - 평소에는 `⊞` 버튼 1개만 표시되어 화면을 넓게 씁니다.
@@ -71,7 +70,7 @@
 
 | 목록 (`공지` 띠 · 필터) | 검색 (`다음 검색` / `계속 검색`) | 나무위키 · 실검 사유 시트 |
 |:---:|:---:|:---:|
-| <!-- SCREENSHOT: list-iphone.png | iPhone 18 Pro | 세로 | 말머리 고정·필터·공지 전체 글목록 띠 --> ![목록 화면](docs/screenshots/list-iphone.png) | <!-- SCREENSHOT: search-continue.png | iPhone 18 Pro | 세로 | 검색 결과 하단 다음 검색 / 계속 검색 버튼 --> ![검색 결과](docs/screenshots/search-continue.png) | <!-- SCREENSHOT: namu-sheet.png | iPhone 18 Pro | 세로 | 불투명 배경 나무위키 검색 및 실검 사유 시트 --> ![나무위키 시트](docs/screenshots/namu-sheet.png) |
+| ![목록 화면](docs/screenshots/list-iphone.png) | ![검색 결과](docs/screenshots/search-continue.png) | ![나무위키 시트](docs/screenshots/namu-sheet.png) |
 
 - **목록 탐색**: 상단 고정 말머리 줄, 게시물 필터(말머리·읽은 글·추천/댓글/조회수), `공지` 목록의 **`전체 글목록`** 복귀 띠, 자동 이어 붙이기를 제공합니다.
 - **`다음 검색` / `계속 검색`**: 일반글과 개념글 검색 모두에서 다음 구간을 이어 찾거나, `계속 검색`으로 **1초 간격 최대 10구간**을 자동 탐색할 수 있습니다.
@@ -84,7 +83,7 @@
 
 | 글 보기 · 댓글 (`글쓴` · `⋯`/`ⓧ`) | 디시콘 설정 (서버 동기화) | 반응형 디시콘샵 |
 |:---:|:---:|:---:|
-| <!-- SCREENSHOT: post-comments.png | iPhone 18 Pro | 세로 | 글 본문·댓글만 새로고침·글쓴 표시·⋯/ⓧ 정렬 --> ![글과 댓글](docs/screenshots/post-comments.png) | <!-- SCREENSHOT: dccon-settings.png | iPhone 18 Pro | 세로 | 디시콘 설정 서버 동기화(50개 제한·대표 썸네일) --> ![디시콘 설정](docs/screenshots/dccon-settings.png) | <!-- SCREENSHOT: dccon-shop.png | iPhone 18 Pro | 세로 | 모바일 폭에 맞춘 반응형 디시콘샵 화면 --> ![디시콘샵](docs/screenshots/dccon-shop.png) |
+| ![글과 댓글](docs/screenshots/post-comments.png) | ![디시콘 설정](docs/screenshots/dccon-settings.png) | ![디시콘샵](docs/screenshots/dccon-shop.png) |
 
 - **댓글만 새로고침**: 본문에서 재생 중인 영상이 끊기지 않고 댓글 목록만 새로 불러옵니다.
 - **댓글 UI 정리**: 댓글 페이지 이동 버튼, 우측 상단 `⋯`/`ⓧ` 깔끔한 정렬, **`글쓴` 표시 규칙**(고닉 · 갤닉 유동 · 익명 작성자에게만 표시, 일반 동일 IP 유동은 제외)을 적용했습니다.
@@ -99,7 +98,7 @@
 
 | 글쓰기 (iPhone / Duo 안전영역) | 간소화 동영상 업로드 (`검수중` 큐) |
 |:---:|:---:|
-| <!-- SCREENSHOT: write-duo.png | iPhone Duo | 접힘 세로 | 글쓰기 화면 및 오른쪽 세로 안전영역(<·임시/저장·계정·등록) --> ![듀오 글쓰기](docs/screenshots/write-duo.png) | <!-- SCREENSHOT: write-video.png | iPhone 18 Pro | 세로 | 본문 동영상 카드·업로드 진행률·검수중 대기 큐 --> ![동영상 업로드](docs/screenshots/write-video.png) |
+| ![듀오 글쓰기](docs/screenshots/write-duo.png) | ![동영상 업로드](docs/screenshots/write-video.png) |
 
 - **모바일 글쓰기 기본 + `PC 글쓰기 (실험)`**:
   - 기본 모바일 글쓰기 외에도 설정 → `실험적 기능`에서 **`PC 글쓰기 (실험)`**을 켤 수 있습니다(1탭 등록, 오류 발생 시 자동으로 꺼지며 작성 원본 보존).
@@ -110,7 +109,6 @@
 
 ## 7. AppTunnel (내장 VPN)
 
-<!-- SCREENSHOT: apptunnel-settings.png | iPhone 18 Pro | 세로 | 설정 내 AppTunnel(WireGuard/SOCKS5) 및 IP 차단 자동 켜기 옵션 -->
 ![AppTunnel 설정](docs/screenshots/apptunnel-settings.png)
 
 - **내장 WireGuard / SOCKS5**: 별도 VPN 앱 전환 없이 앱 내부에서 바로 연결/해제할 수 있으며, 전환 시 네트워크 프로세스를 재시작하되 로그인 쿠키는 보존합니다.
@@ -123,7 +121,7 @@
 
 | 설정 (`실험적 기능` 상단 배치) | 계정별 색·이미지 꾸미기 | 백업 / 복원 |
 |:---:|:---:|:---:|
-| <!-- SCREENSHOT: settings-main.png | iPhone 18 Pro | 세로 | 설정 메인(맨 위 실험적 기능 메뉴 및 불투명 배경) --> ![설정 메인](docs/screenshots/settings-main.png) | <!-- SCREENSHOT: account-style.png | iPhone 18 Pro | 세로 | 계정별 색·이미지 꾸미기 및 전환 취소 화면 --> ![계정 꾸미기](docs/screenshots/account-style.png) | <!-- SCREENSHOT: backup-view.png | iPhone 18 Pro | 세로 | 설정 백업/복원 화면 --> ![백업 화면](docs/screenshots/backup-view.png) |
+| ![설정 메인](docs/screenshots/settings-main.png) | ![계정 꾸미기](docs/screenshots/account-style.png) | ![백업 화면](docs/screenshots/backup-view.png) |
 
 - **계정 전환 & 꾸미기**: 다중 계정 저장 및 전환 시 무한 로딩 방지와 `취소` 버튼을 지원하며, **계정별 색상과 이미지 꾸미기**로 현재 계정을 직관적으로 구분할 수 있습니다.
 - **대체 아이콘 · 다크모드 · 잠금**: 다양한 대체 앱 아이콘, 다크모드, 생체인증 잠금 및 가림막 꾸미기를 지원합니다.

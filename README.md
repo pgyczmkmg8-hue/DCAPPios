@@ -7,7 +7,6 @@ SwiftUI + WKWebView 기반으로 동작하며, PC 웹 미러링 구조를 통해
 
 📸 스크린샷과 함께 보는 자세한 기능 안내 및 사용법은 [FEATURES.md](FEATURES.md)에서 확인할 수 있습니다.
 
-<!-- SCREENSHOT: hero-overview.png | iPhone 18 Pro | 세로 | 대표 홈/목록 화면 (상단바·로딩 게이지·새 컨트롤바 ⊞ 포함) -->
 ![DCAPP 대표 화면](docs/screenshots/hero-overview.png)
 
 ---
