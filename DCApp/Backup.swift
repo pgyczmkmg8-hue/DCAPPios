@@ -19,30 +19,33 @@ struct BackupFile: Codable {
     var recentSearches: [String]
     var visited: [VisitedGallery]? = nil
     var settings: Data? = nil                    // 그 밖의 설정 (property list, 예전 백업에는 없음)
-    var readPosts: [ReadPost]? = nil             // 읽은 글 기록 (예전 백업에는 없음)
+    var readPosts: [ReadPost]? = nil
+    var draftImages: [String: Data]? = nil       // 임시저장 글의 사진 (파일 이름 → 내용, 예전 백업에는 없음)
+    var accountStyles: [String: [String: String]]? = nil     // 계정별 색·사진 (예전 백업에는 없음)
+    var accountIcons: [String: Data]? = nil
 }
 
 @MainActor
 enum BackupManager {
     /// 앱 설정 스위치들 (UserDefaults)
-    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "compactTopBar", "showIdCode", "controlBarVerticalLandscape", "controlBarVerticalPortrait", "controlBarAutoHide", "controlBarCollapsed", "controlBarMirrored"]
+    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "splitViewPortrait", "compactTopBar", "showIdCode", "controlBarVerticalLandscape", "controlBarVerticalPortrait", "controlBarAutoHide", "controlBarCollapsed", "controlBarMirrored", "duoStatusBarHorizontal", "duoStatusBarVertical", "pcWriteExperiment", "appTunnelBarButton", "controlBarFan", "controlBarSwipe", "swipeBarVertical", "controlBarButtonMove"]
     /// 문자열 설정들 (UserDefaults)
-    static let stringPrefKeys = ["appTheme", "controlBarOrder", "controlBarAutoHideStyle"]
+    static let stringPrefKeys = ["appTheme", "controlBarOrder", "controlBarAutoHideStyle", "controlBarFanOrder"]
 
     /// 그 밖의 설정 (숫자·문자·목록 등). `settings`에 한 덩어리로 담음. 로그인 정보·비밀번호는 넣지 않음
     static let settingKeys = [
         // 화면·글꼴·다크모드
         "textSizeTitle", "textSizeBody", "textSizeComment", "textSizeList", "selectedFontID",
-        "darkMode", "darkModeFollowSystem", "appThemeCustomHex", "barGlassTint", "compactTopRatio", "sideBarOffsetY",
+        "darkMode", "darkModeFollowSystem", "appThemeCustomHex", "barGlassTint", "compactTopRatio", "sideBarOffsetY", "splitListRatio", "controlBarButtonLift",
         // 읽기·조작
         "swipeSensitivity", "gallerySwipeOpensList", "showImgNumber", "showImgNumberOnAt", "hideImgCommentButton",
         "deferPostImages", "mixAudioWithOthers", "gallerySearchType",
         // 글쓰기
         "nativeWrite", "bgPost", "writeImageSize", "footerEnabled", "footerRules", "anonNick", "anonNickByGallery",
-        "dcconTabOrder", "dcconTabHidden", "recentDccon",
+        "dcconTabOrder", "dcconTabHidden", "recentDccon", "commentDrafts",
         // 메모·알림·잠금·저장·업데이트
         "autoMemo", "autoMemoMode", "autoMemoAllGalleries", "autoMemoGalleries",
-        "notifyEnabled", "appLockGraceMinutes", "photoSaveAskAlbum",
+        "notifyEnabled", "notifyIntervalMinutes", "appLockGraceMinutes", "photoSaveAskAlbum",
         "installerApp", "updateAutoCheck", "updateCheckFrequency",
     ]
 
@@ -88,6 +91,18 @@ enum BackupManager {
             images = dict
         }
 
+        var draftImages: [String: Data] = [:]
+        for name in DraftStore.shared.drafts.flatMap({ $0.parts ?? [] }).flatMap({ [$0.file, $0.origFile].compactMap { $0 } })
+        where draftImages[name] == nil {
+            draftImages[name] = DraftImageStore.load(name)
+        }
+
+        let accountStyles = Profile.defaults.dictionary(forKey: AccountStyleStore.key) as? [String: [String: String]] ?? [:]
+        var accountIcons: [String: Data] = [:]
+        for name in accountStyles.values.compactMap({ $0["image"].flatMap(safeFileName) }) {
+            accountIcons[name] = try? Data(contentsOf: AccountStyleStore.shared.folder.appendingPathComponent(name))
+        }
+
         var prefs: [String: Bool] = [:]
         for k in prefKeys {
             if let v = Profile.defaults.object(forKey: k) as? Bool { prefs[k] = v }
@@ -111,7 +126,10 @@ enum BackupManager {
             recentSearches: Profile.defaults.stringArray(forKey: "recentSearches") ?? [],
             visited: VisitedStore.shared.items,
             settings: packSettings(),
-            readPosts: ReadPostStore.shared.items
+            readPosts: ReadPostStore.shared.items,
+            draftImages: draftImages,
+            accountStyles: accountStyles,
+            accountIcons: accountIcons
         )
 
         let encoder = JSONEncoder()
@@ -144,7 +162,9 @@ enum BackupManager {
     }
 
     /// 백업 내용으로 지금 데이터를 바꿈 (계정 목록은 건드리지 않음)
-    static func restore(_ b: BackupFile, favorites: FavoritesStore) {
+    /// 돌려주는 값: 파일에 없거나 저장하지 못해 빠진 임시저장 사진 수
+    @discardableResult
+    static func restore(_ b: BackupFile, favorites: FavoritesStore) -> Int {
         favorites.replaceAll(b.favorites)
         FilterStore.shared.settings = b.filters
 
@@ -163,7 +183,23 @@ enum BackupManager {
         }
         posts.replaceAll(posts: restoredPosts, folders: b.folders)
 
-        DraftStore.shared.replaceAll(b.drafts)
+        // 사진 파일을 먼저 쓰고 글 목록을 바꿈 (목록을 먼저 바꾸면 안 쓰는 파일로 보고 지움)
+        var missingImages = 0
+        let restoredDrafts = b.drafts.map { d -> Draft in
+            var d = d
+            d.parts = d.parts?.map { p in
+                var p = p
+                p.file = p.file.flatMap(safeFileName)
+                p.origFile = p.origFile.flatMap(safeFileName)
+                return p
+            }
+            return d
+        }
+        for (name, data) in b.draftImages ?? [:] {
+            if let safe = safeFileName(name) { _ = DraftImageStore.restore(safe, data) }
+        }
+        for name in restoredDrafts.flatMap({ $0.parts ?? [] }).compactMap(\.file) where DraftImageStore.load(name) == nil { missingImages += 1 }
+        DraftStore.shared.replaceAll(restoredDrafts)
 
         let auto = AutoImageStore.shared
         if let files = b.autoImageFiles {
@@ -181,15 +217,17 @@ enum BackupManager {
         }
         auto.settings = autoSettings
 
-        for (k, v) in b.prefs { Profile.defaults.set(v, forKey: k) }
-        for (k, v) in b.stringPrefs ?? [:] { Profile.defaults.set(v, forKey: k) }
-        if let data = b.settings { unpackSettings(data) }
+        for (k, v) in b.prefs where prefKeys.contains(k) { Profile.defaults.set(v, forKey: k) }
+        for (k, v) in b.stringPrefs ?? [:] where stringPrefKeys.contains(k) { Profile.defaults.set(v, forKey: k) }
+        if let data = b.settings { unpackSettings(data); ButtonLift.normalizeBars() }
         Profile.defaults.set(b.recentSearches, forKey: "recentSearches")
         if let v = b.visited { VisitedStore.shared.replaceAll(v) }
         if let m = b.memos { MemoStore.shared.replaceAll(m) }
         if let rp = b.readPosts { ReadPostStore.shared.replaceAll(rp) }
 
+        if let styles = b.accountStyles { AccountStyleStore.shared.restore(styles, files: b.accountIcons ?? [:]) }
         NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
+        return missingImages
     }
 }
 
@@ -273,8 +311,9 @@ struct BackupView: View {
                             titleVisibility: .visible,
                             presenting: pending) { b in
             Button("복원하기", role: .destructive) {
-                BackupManager.restore(b, favorites: favorites)
+                let missing = BackupManager.restore(b, favorites: favorites)
                 message = "복원했어요. (\(b.createdAt.shortKorean)에 만든 백업)"
+                    + (missing > 0 ? "\n임시저장 사진 \(missing)장은 이 백업에 없어서 되살리지 못했어요." : "")
             }
             Button("취소", role: .cancel) {}
         } message: { b in

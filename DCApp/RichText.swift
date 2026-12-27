@@ -11,6 +11,15 @@ struct RichFormat: Equatable {
     var strike = false
     var size: CGFloat = RichText.baseSize
     var colorHex: String? = nil
+    var underline = false
+    var link: String? = nil
+}
+
+/// 글 수정으로 불러온 문단의 원본. 그 줄(들)을 고치지 않았으면 이 HTML을 그대로 돌려보냄
+struct RichOriginal: Codable, Hashable {
+    var key: String      // RichText.key: 글자와 꾸밈
+    var lines: Int
+    var html: String
 }
 
 enum RichText {
@@ -31,6 +40,8 @@ enum RichText {
     // 앱이 따로 기억하는 값 (HTML로 바꿀 때 씀)
     static let sizeKey = NSAttributedString.Key("dcappSize")
     static let colorKey = NSAttributedString.Key("dcappColor")
+    static let underlineKey = NSAttributedString.Key("dcappUnderline")
+    static let linkKey = NSAttributedString.Key("dcappLink")
 
     static var baseAttributes: [NSAttributedString.Key: Any] { attributes(for: RichFormat()) }
 
@@ -43,6 +54,12 @@ enum RichText {
         if f.size != baseSize { a[sizeKey] = NSNumber(value: Double(f.size)) }
         if f.strike { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if let hex = f.colorHex { a[colorKey] = hex }
+        if f.underline { a[underlineKey] = true; a[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if let link = f.link {
+            a[linkKey] = link
+            a[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            if f.colorHex == nil { a[.foregroundColor] = UIColor.link }
+        }
         return a
     }
 
@@ -57,6 +74,8 @@ enum RichText {
         if let n = a[sizeKey] as? NSNumber { f.size = CGFloat(n.doubleValue) }
         if let n = a[.strikethroughStyle] as? Int { f.strike = n != 0 }
         f.colorHex = a[colorKey] as? String
+        f.underline = a[underlineKey] as? Bool ?? false
+        f.link = a[linkKey] as? String
         return f
     }
 
@@ -76,10 +95,12 @@ enum RichText {
             let f = format(from: a)
             guard f != RichFormat() else { return }
             let run = DraftRun(start: r.location, length: r.length, bold: f.bold ? true : nil, italic: f.italic ? true : nil, strike: f.strike ? true : nil,
-                               size: f.size != baseSize ? Double(f.size) : nil, color: f.colorHex)
+                               size: f.size != baseSize ? Double(f.size) : nil, color: f.colorHex,
+                               underline: f.underline ? true : nil, link: f.link)
             // 모양이 같은 이웃 구간은 하나로 (글꼴 대체 등으로 잘게 나뉜 경우)
             if var last = runs.last, last.start + last.length == run.start,
-               last.bold == run.bold, last.italic == run.italic, last.strike == run.strike, last.size == run.size, last.color == run.color {
+               last.bold == run.bold, last.italic == run.italic, last.strike == run.strike, last.size == run.size, last.color == run.color,
+               last.underline == run.underline, last.link == run.link {
                 last.length += run.length
                 runs[runs.count - 1] = last
             } else {
@@ -100,9 +121,64 @@ enum RichText {
             f.strike = r.strike ?? false
             if let s = r.size { f.size = clampSize(CGFloat(s)) }
             f.colorHex = r.color
+            f.underline = r.underline ?? false
+            f.link = r.link
             m.setAttributes(attributes(for: f), range: NSRange(location: r.start, length: r.length))
         }
         return m
+    }
+
+    /// 줄의 글자와 꾸밈을 한 값으로 (원본과 같은지 비교)
+    static func key(_ text: NSAttributedString) -> String {
+        text.string + (draftRuns(text) ?? []).map { r in
+            "\u{1}\(r.start),\(r.length),\(r.bold == true),\(r.italic == true),\(r.strike == true),\(r.underline == true),\(r.size ?? 0),\(r.color ?? ""),\(r.link ?? "")"
+        }.joined()
+    }
+
+    /// 글자 칸을 '원본 그대로인 덩어리'와 '고친 줄'로 나눔 (고친 줄이 이어지면 한 덩어리)
+    static func segments(_ text: NSAttributedString, originals: [RichOriginal]) -> [(original: String?, text: NSAttributedString)] {
+        let ns = text.string as NSString
+        var lines: [NSRange] = []
+        var start = 0
+        while start <= ns.length {
+            var end = start
+            while end < ns.length, ns.character(at: end) != 10 { end += 1 }
+            lines.append(NSRange(location: start, length: end - start))
+            if end >= ns.length { break }
+            start = end + 1
+        }
+        func joined(_ i: Int, _ j: Int) -> NSAttributedString {
+            text.attributedSubstring(from: NSRange(location: lines[i].location, length: NSMaxRange(lines[j]) - lines[i].location))
+        }
+        // 같은 내용의 줄(빈 줄 등)이 여러 번이면 원본도 나온 순서대로 씀
+        var waiting = Dictionary(grouping: originals, by: \.key).mapValues { $0.map(\.html) }
+        let sizes = Set(originals.map(\.lines)).filter { $0 > 0 }.sorted()
+        var out: [(original: String?, text: NSAttributedString)] = []
+        var i = 0, changed: Int? = nil
+        while i < lines.count {
+            var hit: (html: String, lines: Int)?
+            for n in sizes where i + n <= lines.count {
+                let k = key(joined(i, i + n - 1))
+                guard let list = waiting[k], let html = list.first, html.isEmpty == false else { continue }
+                if list.count > 1 { waiting[k] = Array(list.dropFirst()) }
+                hit = (html, n)
+                break
+            }
+            if let hit {
+                if let c = changed { out.append((nil, joined(c, i - 1))); changed = nil }
+                out.append((hit.html, joined(i, i + hit.lines - 1)))
+                i += hit.lines
+            } else {
+                if changed == nil { changed = i }
+                i += 1
+            }
+        }
+        if let c = changed { out.append((nil, joined(c, lines.count - 1))) }
+        return out
+    }
+
+    static func html(_ text: NSAttributedString, originals: [RichOriginal]) -> String {
+        originals.isEmpty ? html(text) : segments(text, originals: originals).map { $0.original ?? html($0.text) }.joined()
     }
 
     /// 글자 칸 → 디시 편집기 HTML (줄마다 <p>, 꾸민 부분은 <b>·<i>·<span style>)
@@ -123,11 +199,13 @@ enum RichText {
                     let f = format(from: a)
                     if f.italic { t = "<i>" + t + "</i>" }
                     if f.strike { t = "<strike>" + t + "</strike>" }
+                    if f.underline { t = "<u>" + t + "</u>" }
                     if f.bold { t = "<b>" + t + "</b>" }
                     var style: [String] = []
                     if f.size != baseSize { style.append("font-size:\(Int(f.size))px") }
                     if let hex = f.colorHex { style.append("color:\(hex)") }
                     if !style.isEmpty { t = "<span style=\"\(style.joined(separator: ";"))\">" + t + "</span>" }
+                    if let link = f.link { t = "<a href=\"" + esc(link).replacingOccurrences(of: "\"", with: "&quot;") + "\" target=\"_blank\">" + t + "</a>" }
                     p += t
                 }
                 out += "<p>" + p + "</p>"
@@ -378,6 +456,48 @@ struct RichTextView: UIViewRepresentable {
             synced = now
             parent.session.setRich(now, of: parent.blockID)
             (tv as? GuideTextView)?.refreshGuide()
+            // 긴 글에서 줄이 늘 때 바깥 스크롤이 글 위쪽으로 튀어도 커서 자리로 되돌림 (화면이 다시 배치된 뒤에도 한 번 더)
+            Self.revealCaret(tv, after: [0.0, 0.12, 0.35])
+        }
+        /// 서식 툴바의 화면(창) 위쪽 끝. 글쓰기 화면이 알려 줌 (0 = 모름)
+        static var toolbarTop: CGFloat = 0
+        /// 커서 아래에 남기는 여유
+        static let caretMargin: CGFloat = 28
+
+        /// 잠깐 뒤에 한두 번 더 확인 (키보드·툴바가 자리를 잡은 뒤)
+        static func revealCaret(_ tv: UITextView, after waits: [Double]) {
+            for wait in waits {
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak tv] in
+                    guard let tv else { return }
+                    keepCaretVisible(tv)
+                }
+            }
+        }
+
+        /// 입력 중인 커서가 화면 밖에 있으면 바깥 스크롤을 옮겨 보이게 함. 이미 보이거나 손가락으로 넘기는 중이면 그대로
+        static func keepCaretVisible(_ tv: UITextView) {
+            guard tv.isFirstResponder, tv.selectedRange.length == 0, let range = tv.selectedTextRange else { return }
+            var view = tv.superview
+            while let v = view, !(v is UIScrollView) { view = v.superview }
+            guard let sv = view as? UIScrollView, !sv.isTracking, !sv.isDragging, !sv.isDecelerating else { return }
+            sv.layoutIfNeeded()
+            let caret = tv.convert(tv.caretRect(for: range.end), to: sv)
+            guard !caret.isNull, !caret.isInfinite else { return }
+            let inset = sv.adjustedContentInset
+            let top = sv.contentOffset.y + inset.top
+            // 보이는 아래 끝: 스크롤 여백만 믿지 않고 툴바의 실제 자리도 봄 (여백에 툴바가 빠지는 화면이 있었음)
+            var hidden = inset.bottom
+            if toolbarTop > 0 {
+                let frame = sv.convert(sv.bounds, to: nil)
+                hidden = max(hidden, frame.maxY - toolbarTop)
+            }
+            let visible = sv.bounds.height - hidden - caretMargin
+            var y = sv.contentOffset.y
+            if caret.maxY > sv.contentOffset.y + visible { y = caret.maxY - visible }
+            else if caret.minY < top { y = caret.minY - inset.top - 60 }
+            else { return }
+            let lowest = max(-inset.top, sv.contentSize.height - sv.bounds.height + hidden + caretMargin)
+            sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: min(max(y, -inset.top), lowest)), animated: false)
         }
         func textViewDidBeginEditing(_ tv: UITextView) {
             // 커서가 들어가는 순간 안내를 숨김 (SwiftUI 갱신을 기다리지 않음)
@@ -385,6 +505,7 @@ struct RichTextView: UIViewRepresentable {
             parent.session.activeBlockID = parent.blockID
             parent.session.editingRich = true
             parent.session.refreshFormat(from: tv)
+            Self.revealCaret(tv, after: [0.35, 0.75])      // 키보드가 올라온 뒤에도 커서가 툴바 위에
         }
         func textViewDidEndEditing(_ tv: UITextView) {
             // 글자가 비어 있으면 안내를 다시 보임
@@ -393,6 +514,17 @@ struct RichTextView: UIViewRepresentable {
         }
         func textViewDidChangeSelection(_ tv: UITextView) {
             guard !isUpdating else { return }
+            // 링크 끝에서 이어 치는 글자까지 링크가 되지 않게 (링크 안쪽에서 고칠 때만 유지)
+            if tv.typingAttributes[RichText.linkKey] != nil, tv.selectedRange.length == 0 {
+                let at = tv.selectedRange.location, all = tv.attributedText ?? NSAttributedString()
+                let inside = at > 0 && at < all.length
+                    && all.attribute(RichText.linkKey, at: at - 1, effectiveRange: nil) as? String == all.attribute(RichText.linkKey, at: at, effectiveRange: nil) as? String
+                if !inside {
+                    var f = RichText.format(from: tv.typingAttributes)
+                    f.link = nil
+                    tv.typingAttributes = RichText.attributes(for: f)
+                }
+            }
             let s = parent.session
             DispatchQueue.main.async { [weak tv, weak s] in
                 guard let tv, let s else { return }

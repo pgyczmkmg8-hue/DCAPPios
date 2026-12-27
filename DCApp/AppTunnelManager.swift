@@ -14,6 +14,11 @@ final class AppTunnelManager: ObservableObject {
     static let shared = AppTunnelManager()
     static let autoOn429Key = "appTunnelAutoOn429"
     static let autoOn429RandomKey = "appTunnelAutoOn429Random"
+    static let autoOnIPBlockKey = "appTunnelAutoOnIPBlock"
+    /// 컨트롤바 둘째 칸의 새로고침을 VPN 켜기·끄기 버튼으로 (기본 꺼짐)
+    static let barButtonKey = "appTunnelBarButton"
+    /// 직접 켜고 끈 뒤 웹 연결을 바꾸는 중
+    @Published private(set) var isApplying = false
     /// 429 자동 켜짐 유지 시간(초)
     static let autoSeconds = 60
 
@@ -25,6 +30,12 @@ final class AppTunnelManager: ObservableObject {
     @Published var autoOn429Random: Bool {
         didSet { Profile.defaults.set(autoOn429Random, forKey: Self.autoOn429RandomKey) }
     }
+    /// 글·댓글이 통신사 IP 등으로 막히면 자동으로 켤지 (기본 꺼짐)
+    @Published var autoOnIPBlock: Bool {
+        didSet { Profile.defaults.set(autoOnIPBlock, forKey: Self.autoOnIPBlockKey) }
+    }
+    /// 자동으로 켜려다 실패함 → 다시 성공할 때까지는 저절로 켜지 않고 버튼으로만
+    private var autoIPBlockFailed = false
     /// 429로 자동 켜진 터널이 꺼지기까지 남은 초 (0이면 자동 상태 아님)
     @Published private(set) var autoOffRemaining = 0
     @Published var lastError: String?
@@ -39,6 +50,7 @@ final class AppTunnelManager: ObservableObject {
 
     private init() {
         autoOn429 = Profile.defaults.object(forKey: Self.autoOn429Key) as? Bool ?? false
+        autoOnIPBlock = Profile.defaults.bool(forKey: Self.autoOnIPBlockKey)
         autoOn429Random = Profile.defaults.object(forKey: Self.autoOn429RandomKey) as? Bool ?? false
     }
 
@@ -74,6 +86,7 @@ final class AppTunnelManager: ObservableObject {
     /// 프로필 바꾸기: 앱을 다시 켜지 않고 바로 적용 (연결 중이면 새 프로필로 재연결)
     func selectProfile(_ id: String) {
         guard id != selectedProfileID else { return }
+        ipBlockGallery = nil      // 직접 고른 연결은 저절로 끄지 않음
         var err: NSString?
         guard ATNSelectProfile(id.isEmpty ? nil : id, &err) else { lastError = (err as String?) ?? "프로필을 바꾸지 못했어요"; refreshProfiles(); return }
         lastError = nil
@@ -93,17 +106,26 @@ final class AppTunnelManager: ObservableObject {
         let profile = ATNHasConfiguredProfile()
         if hasProfile != profile { hasProfile = profile }
         if !running { cancelAutoOff() }      // 밖에서 꺼졌으면 자동 끄기 표시도 정리
+        // 꺼졌거나 상세 설정에서 프로필을 바꿈 → IP 차단 때문에 켰다는 기록을 지움
+        if ipBlockGallery != nil, !running || selectedProfileID != ipBlockProfile { ipBlockGallery = nil }
     }
 
     /// 사용자가 직접 켜고 끔 (자동 끄기 타이머는 취소 → 수동으로 켠 것은 계속 유지, 상세 설정 시트 스위치와도 동기화)
     func toggleTunnel(_ on: Bool) {
         cancelAutoOff()
+        ipBlockGallery = nil      // 직접 켜고 끈 것은 저절로 끄지 않음
         lastError = nil
         if on {
             if startTunnel() { ATNSetSettingEnabled(true) }
         } else {
             ATNSetSettingEnabled(false)
             stopTunnel()
+        }
+        isApplying = true
+        Task { @MainActor in
+            await syncTask?.value
+            await resetTask?.value
+            isApplying = false
         }
     }
 
@@ -127,6 +149,91 @@ final class AppTunnelManager: ObservableObject {
             guard startTunnel() else { return }
         }
         startAutoOffCountdown()
+    }
+
+    // MARK: 글·댓글이 IP로 막혔을 때
+
+    enum IPBlockPlan { case auto, offer, alreadyOn, noProfile, unsupported }
+
+    func ipBlockPlan() -> IPBlockPlan {
+        guard Self.isSupported else { return .unsupported }
+        refreshState()
+        if isRunning { return .alreadyOn }
+        guard hasProfile else { return .noProfile }
+        return autoOnIPBlock && !autoIPBlockFailed ? .auto : .offer
+    }
+
+    /// 켜고 웹 화면이 터널을 쓰기 시작할 때까지 기다림. 실패하면 이유를 돌려줌 (성공은 nil).
+    /// 이번 실행 동안만 켬 (앱을 다시 켜면 꺼져 있음). 설정의 '연결' 스위치로 끌 수 있음
+    func startForIPBlock(gallery: String?) async -> String? {
+        cancelAutoOff()
+        lastError = nil
+        let wasRunning = ATNIsTunnelRunning()
+        guard startTunnel() else { autoIPBlockFailed = true; return lastError ?? "AppTunnel을 시작하지 못했어요" }
+        for _ in 0..<40 {
+            if ATNIsTunnelRunning(), !appliedSignature.isEmpty {
+                await syncTask?.value      // 옛 연결을 끊는 것까지 끝난 뒤에 양식을 다시 받게
+                await resetTask?.value
+                autoIPBlockFailed = false
+                if !wasRunning, ATNIsTunnelRunning() {
+                    ipBlockProfile = selectedProfileID
+                    ipBlockGallery = gallery
+                }
+                return nil
+            }
+            if !ATNIsTunnelRunning() { break }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        autoIPBlockFailed = true
+        let reason = lastError ?? "연결이 시간 안에 끝나지 않았어요"
+        stopTunnel()      // 반쯤 켜진 채로 두면 웹 화면이 멈춤
+        return reason
+    }
+
+    // MARK: IP 차단 때문에 켠 VPN → 다른 갤러리에 쓰기 직전에 끔
+
+    /// IP 차단에 대응해 켠 경우 그 갤러리 (미니 mi$, 인물 pr$). 직접 켰거나 꺼지면 nil. 앱을 다시 켜면 이 VPN은 꺼져 있으므로 저장하지 않음
+    private(set) var ipBlockGallery: String?
+    private var ipBlockProfile = ""
+    /// 지금 보내는 중인 등록 (끝나기 전에는 VPN을 끄지 않음)
+    private var sends: Set<UUID> = []
+    private var releaseTask: Task<Bool, Never>?
+    var isReleasing: Bool { releaseTask != nil }
+
+    /// limit: 끝났다는 알림이 안 올 수 있는 웹 화면의 요청만 (초)
+    func beginSend(limit: Int? = nil) -> UUID {
+        let id = UUID()
+        sends.insert(id)
+        if let limit { Task { @MainActor in try? await Task.sleep(for: .seconds(limit)); sends.remove(id) } }
+        return id
+    }
+    func endSend(_ id: UUID) { sends.remove(id) }
+
+    func needsRelease(for gallery: String?) -> Bool {
+        if releaseTask != nil { return true }
+        guard let from = ipBlockGallery, let gallery else { return false }
+        return from != gallery && ATNIsTunnelRunning()
+    }
+
+    /// 다른 갤러리에 쓰기 직전: 끄고, 옛 연결까지 끊긴 뒤에 돌아옴. 이 호출로 껐으면 true
+    func releaseIPBlockVPN(for gallery: String?) async -> Bool {
+        if let running = releaseTask { _ = await running.value; return false }
+        guard needsRelease(for: gallery) else { return false }
+        let task = Task { @MainActor () -> Bool in
+            // 다른 등록이 전송 중이면 잠깐 기다리고, 끝나지 않으면 끊지 않고 켜 둠
+            for _ in 0..<50 where !sends.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+            guard sends.isEmpty, let from = ipBlockGallery, from != gallery, ATNIsTunnelRunning() else { return false }
+            ipBlockGallery = nil
+            cancelAutoOff()
+            stopTunnel()
+            _ = await dropOldConnections("")
+            try? await Task.sleep(for: .milliseconds(300))      // '프록시가 바뀜' 알림이 다 처리된 뒤에 요청을 보냄
+            return true
+        }
+        releaseTask = task
+        let released = await task.value
+        releaseTask = nil
+        return released
     }
 
     // MARK: 내부
@@ -195,7 +302,11 @@ final class AppTunnelManager: ObservableObject {
         syncTask?.cancel()
         syncTask = Task { @MainActor in
             let store = Profile.websiteDataStore
-            guard ATNIsTunnelRunning() else { clearWebKitProxyNow(); return }
+            guard ATNIsTunnelRunning() else {
+                clearWebKitProxyNow()
+                _ = await dropOldConnections("")
+                return
+            }
             guard let (config, signature) = await Self.webKitProxyConfiguration() else {
                 // 쓸 수 있는 프록시가 없음 → 죽은 주소로 연결하다 멈추지 않게 비움
                 lastError = lastError ?? "웹 화면에 쓸 프록시를 만들지 못했어요"
@@ -203,11 +314,51 @@ final class AppTunnelManager: ObservableObject {
                 return
             }
             if Task.isCancelled { return }
-            guard signature != appliedSignature else { return }
-            store.proxyConfigurations = [config]
-            appliedSignature = signature
-            NotificationCenter.default.post(name: Self.webKitProxyChanged, object: nil)
+            let changed = signature != appliedSignature
+            if changed {
+                store.proxyConfigurations = [config]
+                appliedSignature = signature
+            }
+            let dropped = await dropOldConnections(signature)
+            if changed || dropped { NotificationCenter.default.post(name: Self.webKitProxyChanged, object: nil) }
         }
+    }
+
+    /// 마지막으로 반영한 연결 상태 (프로필 + 프록시). nil = 앱을 켠 직후
+    private var connectionKey: String?
+    private var resetTask: Task<Void, Never>?
+
+    /// 터널이 앱을 쓰는 도중에 켜지거나 꺼지거나 바뀌면 WebKit의 옛 연결을 끊음.
+    /// 프록시 설정만 바꾸면 WebKit은 이미 맺은 연결을 계속 써서(WebKit bug 316948), VPN을 켠 뒤에도 디시에는 옛 IP로 나감.
+    /// 네트워크 프로세스를 다시 띄우면 연결이 새로 맺히는데, 로그인 같은 세션 쿠키는 함께 사라지므로 담아 뒀다가 다시 넣음
+    private func dropOldConnections(_ signature: String) async -> Bool {
+        let key = signature.isEmpty ? "off" : "\(ATNSelectedProfileID() ?? "")|\(signature)"
+        let last = connectionKey
+        connectionKey = key
+        guard let last, last != key else { await resetTask?.value; return false }
+        let previous = resetTask
+        // 도중에 취소되면 쿠키를 잃으므로 syncTask와 따로 돌림
+        let task = Task { @MainActor in
+            await previous?.value
+            let store = Profile.websiteDataStore
+            let terminate = NSSelectorFromString("_terminateNetworkProcess")      // 공개 API에는 연결만 끊는 방법이 없음
+            guard store.responds(to: terminate) else {
+                self.lastError = "이미 열린 연결은 앱을 다시 켜야 바뀌어요"
+                return
+            }
+            let cookies = await store.httpCookieStore.allCookies()
+            store.perform(terminate)
+            try? await Task.sleep(for: .milliseconds(300))
+            for cookie in cookies { await store.httpCookieStore.setCookie(cookie) }
+            // 새 프로세스는 지우기 전의 프록시를 다시 물고 뜸 → 지금 설정(꺼졌으면 빈 값)을 한 번 더 보냄
+            if #available(iOS 17.0, *) {
+                let current = store.proxyConfigurations
+                store.proxyConfigurations = current
+            }
+        }
+        resetTask = task
+        await task.value
+        return true
     }
 
     @available(iOS 17.0, *)
@@ -247,6 +398,7 @@ final class AppTunnelManager: ObservableObject {
 
 struct AppTunnelSettingsSection: View {
     @ObservedObject private var tunnel = AppTunnelManager.shared
+    @AppStorage(AppTunnelManager.barButtonKey, store: Profile.defaults) private var barButton = false
 
     var body: some View {
         Section {
@@ -274,10 +426,18 @@ struct AppTunnelSettingsSection: View {
                         ForEach(tunnel.profiles) { Text($0.name).tag($0.id) }
                     }
                 }
+                Toggle(isOn: $barButton) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("새로고침 대신 VPN 버튼")
+                        Text("컨트롤바 두 번째 페이지의 새로고침을 VPN 켜기·끄기 버튼으로 바꿉니다").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Button("AppTunnel 상세 설정 (프로필·진단)") {
                     ATNPresentSettingsFromVC(nil)
                 }
                 Toggle("요청 제한 시 1분간 자동 켜기", isOn: $tunnel.autoOn429)
+                    .disabled(!tunnel.hasProfile)
+                Toggle("IP 차단 시 VPN 자동 켜기", isOn: $tunnel.autoOnIPBlock)
                     .disabled(!tunnel.hasProfile)
                 if tunnel.autoOn429 {
                     Toggle("자동 켜짐 시 프로필 랜덤 선택", isOn: $tunnel.autoOn429Random)
@@ -288,7 +448,7 @@ struct AppTunnelSettingsSection: View {
             Text("앱 전용 VPN / 프록시 (AppTunnel)")
         } footer: {
             Text(AppTunnelManager.isSupported
-                 ? "평소에는 꺼져 있다가 글·목록 페이지가 '너무 많은 요청으로 이용하실 수 없습니다'로 열리지 않을 때만 자동으로 AppTunnel을 켜고 1분 뒤 자동으로 끕니다. (댓글·글쓰기·추천 요청 제한에는 켜지지 않아요) 프로필 랜덤 선택을 켜면 저장된 여러 프로필 중 무작위로 연결됩니다."
+                 ? "평소에는 꺼져 있다가 글·목록 페이지가 '너무 많은 요청으로 이용하실 수 없습니다'로 열리지 않을 때만 자동으로 AppTunnel을 켜고 1분 뒤 자동으로 끕니다. (댓글·글쓰기·추천 요청 제한에는 켜지지 않아요) 프로필 랜덤 선택을 켜면 저장된 여러 프로필 중 무작위로 연결됩니다.\nIP 차단 시 자동 켜기: 글·댓글이 통신사 IP 같은 공용 IP 때문에 막히면 AppTunnel을 켭니다. 등록은 다시 직접 눌러야 하고, 켜진 연결은 직접 끄거나 앱을 다시 켤 때까지 유지돼요. 꺼 두면 막혔을 때 'VPN 켜기' 버튼이 나와요."
                  : "iOS 17 이상에서 사용할 수 있어요")
         }
         .onAppear { tunnel.refreshState() }

@@ -41,6 +41,9 @@ nonisolated enum PlatformURL {
         return nil
     }
 
+    /// 새 글쓰기 화면인지 (모바일·PC 모두, 글 수정은 아님)
+    static func isNewWrite(_ url: URL) -> Bool { read(url)?.page == .write }
+
     static func mobile(_ url: URL) -> URL {
         guard url.host?.lowercased() == "gall.dcinside.com", let r = read(url) else { return url }
         let board = r.section == "mini" ? "mini" : (r.section == "person" ? "person" : "board")
@@ -67,5 +70,5 @@ nonisolated enum PlatformURL {
         return URL(string: "https://gall.dcinside.com\(prefix)/board/\(page)/?id=\(r.id)\(no)") ?? url
     }
 
-    static func current(_ url: URL) -> URL { mobile(url) }
+    static func current(_ url: URL) -> URL { pc(url) }
 }

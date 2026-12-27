@@ -45,7 +45,7 @@ enum AdBlock {
         "^https?://t1\\.daumcdn\\.net/kas/",     // 카카오 애드핏
     ]
 
-    private static let identifier = "DCAppAdBlock-v1"
+    private static let identifier = "DCAppAdBlock-v2"
     private static var compiled: WKContentRuleList?
 
     private static var rulesJSON: String {
@@ -55,7 +55,7 @@ enum AdBlock {
             rules.append(["trigger": ["url-filter": "^https?://([^/]*\\.)?" + escaped + "[:/]"],
                           "action": ["type": "block"]])
         }
-        for p in urlPatterns {
+        for p in urlPatterns + YouTubeAds.urlPatterns {
             rules.append(["trigger": ["url-filter": p], "action": ["type": "block"]])
         }
         let data = (try? JSONSerialization.data(withJSONObject: rules)) ?? Data("[]".utf8)

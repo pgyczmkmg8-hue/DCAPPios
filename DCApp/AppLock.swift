@@ -352,6 +352,9 @@ struct PrivacyOverlay: View {
                     }
                 }
             }
+            // 바탕처럼 안전 영역까지 써서 가운데 표시가 화면 정가운데에 오게 (듀오 옆 세로 줄 때문에 왼쪽으로 치우쳤음)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
         }
     }
 }
@@ -376,6 +379,8 @@ struct LockCover: View {
             ZStack {
                 bg
                 CoverCenterView(style: shown, locked: true, color: bg.foreground)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()      // 가림막과 같은 자리(화면 정가운데)에
             }
             .transition(.opacity)
         }

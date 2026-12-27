@@ -4,17 +4,21 @@ import WebKit
 
 /// 디시인사이드 관련 주소 모음. 사이트 구조가 바뀌면 여기만 고치면 됩니다.
 enum DC {
+    /// 홈·통합검색은 모바일 디시가 PC UA에도 모바일 화면을 주므로 그대로 씀 (원본 DCApp과 같은 외형)
     static let home = URL(string: "https://m.dcinside.com/")!
-    static let login = URL(string: "https://msign.dcinside.com/login?r_url=https%3A%2F%2Fm.dcinside.com")!
+    static let login = URL(string: "https://sign.dcinside.com/login?s_url=https%3A%2F%2Fwww.dcinside.com")!
     static let dccon = URL(string: "https://dccon.dcinside.com/")!
-    static let loginHost = "msign.dcinside.com"
+    /// 올해의 디시 리캡 (모바일 전용 화면 — PC 주소로 바꾸지 않음). 해가 바뀌면 이름의 연도도 함께
+    static let recap = URL(string: "https://m.dcinside.com/recap")!
+    static let recapTitle = "2026 디시 리캡"
+    static let loginHost = "sign.dcinside.com"
 
     /// 디시 모바일 통합검색 결과 주소 (검색이 안 되면 이 형식만 고치면 됩니다)
     static func search(_ keyword: String) -> URL {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=#?")
         let q = keyword.addingPercentEncoding(withAllowedCharacters: allowed) ?? keyword
-        return URL(string: "https://m.dcinside.com/search/?keyword=\(q)") ?? home
+        return URL(string: "https://m.dcinside.com/search?keyword=\(q)") ?? home
     }
 
     /// 로그인/로그아웃 시 모든 탭을 새로고침하기 위한 알림
@@ -47,6 +51,8 @@ final class AppRouter: ObservableObject {
     let detailBrowser: WebViewModel
     /// 가로로 넓은 화면에서 글 목록(왼쪽)과 글(오른쪽)을 나란히 보여 주는 중인지
     @Published private(set) var splitActive = false
+    /// 설정에서 '분할화면 영역 조절하기'를 누름 → 분할 화면이 보이면 조절 막대를 띄움
+    @Published var splitAdjusting = false
     /// 분할 화면 모드에서 갤로그(/gallog/)를 열 때는 분할하지 않고 전체 화면으로 표시
     @Published private(set) var isGallogFullScreen = false
     /// 분할 화면에서 왼쪽이 디시 홈이고 오른쪽 글 화면이 비어 있으면 홈을 창 전체 폭으로 씀 (오른쪽 빈 칸 숨김, 홈 카드 2×2)
@@ -64,6 +70,8 @@ final class AppRouter: ObservableObject {
     @Published var barOverlayLeft = false
 
     init() {
+        DuoStatusBar.migrate()      // 웹 화면을 만들기 전에 (페이지 여백이 상태바 방향을 따름)
+        ButtonLift.normalizeBars()
         mainBrowser = WebViewModel(url: DC.home)
         detailBrowser = WebViewModel(url: URL(string: "about:blank")!)
         detailBrowser.isDetailPane = true
@@ -74,19 +82,67 @@ final class AppRouter: ObservableObject {
                Gallery.parse(cur)?.id == Gallery.parse(url)?.id { return }
             self.mainBrowser.load(url)
         }
+        // 오른쪽(글) 칸에서 올린 글·수정 뒤 디시가 목록을 열면: 목록은 왼쪽에, 오른쪽은 그 글(새 글은 목록에서 찾아 엶, 못 찾으면 빈 안내)
+        detailBrowser.writeEndedOnList = { [weak self] url, title, modify in
+            guard let self, self.splitActive || self.singleUsesDetail, let g = Gallery.parse(url) else { return false }
+            let list = Gallery(galleryID: g.id, name: g.id, kind: g.kind).url
+            self.suppressDetailClearUntil = Date().addingTimeInterval(2.0)
+            self.mainBrowser.load(list)
+            if self.singleUsesDetail {
+                // 접은 화면: 고친 글은 그대로 다시, 새 글이면 목록 화면으로
+                if let modify { self.detailBrowser.load(modify) } else { self.closeSingleDetail() }
+            } else if let modify {
+                self.detailBrowser.load(modify)
+            } else {
+                self.detailBrowser.load(URL(string: "about:blank")!)
+                self.mainBrowser.openWrittenPostFromList(title: title)
+            }
+            return true
+        }
+        // 오른쪽(글) 칸에서 연 목록·검색(작성글 검색 등)은 왼쪽 목록 칸에서. 오른쪽의 보던 글은 그대로
+        detailBrowser.openListInMain = { [weak self] url in
+            guard let self, self.splitActive || self.singleUsesDetail else { return false }
+            if self.singleUsesDetail {
+                self.closeSingleDetail()      // 접은 화면: 목록은 글 화면이 아니라 목록 화면에 (글 화면에 열면 뒤로가 예전 갤러리로 감)
+            } else {
+                self.suppressDetailClearUntil = Date().addingTimeInterval(3.0)
+            }
+            self.mainBrowser.load(url)
+            return true
+        }
+        // 분할 오른쪽 칸의 뒤로: 옛 글이 다른 갤러리면 그리로 가지 않고 비움 (갔다면 왼쪽 목록까지 예전 갤러리로 바뀌었음)
+        detailBrowser.skipOtherGalleryBack = { [weak self] back in
+            guard let self, self.splitActive,
+                  let now = self.detailBrowser.webView.url.flatMap(Gallery.parse),
+                  let before = Gallery.parse(back), before != now,
+                  !self.mainListIsMixed else { return false }
+            self.detailBrowser.load(URL(string: "about:blank")!)
+            return true
+        }
         // 갤러리 목록에서 스와이프 → 하단 바 "갤러리" 버튼과 같은 효과
         mainBrowser.onGallerySwipe = { [weak self] in self?.sheet = .library }
         detailBrowser.onGallerySwipe = { [weak self] in self?.sheet = .library }
         // 분할을 접어 오른쪽 글 화면을 한 화면으로 보는 중에 글에서 뒤로 가면, 그 화면에서 본 이전 글이 아니라 목록(왼쪽 화면)으로
         detailBrowser.backToListHandler = { [weak self] in
             guard let self, self.singleUsesDetail else { return false }
+            // 목록 화면이 이 글과 다른 갤러리에 있으면(읽다가 갤러리를 옮긴 경우 등) 이 글의 갤러리 목록으로
+            if let post = self.detailBrowser.webView.url, let g = Gallery.parse(post), !self.mainListIsMixed,
+               self.mainBrowser.webView.url.flatMap(Gallery.parse).map({ $0 != g }) ?? false {
+                self.mainBrowser.load(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
+            }
             self.closeSingleDetail()
             return true
         }
-        // 분할 화면이면 글 목록에서 누른 글은 오른쪽에서 엶
+        // 분할 화면이면 글 목록에서 누른 글은 오른쪽에서 엶.
+        // 접은 듀오도 글은 오른쪽(글) 화면에서 엶 → 펼칠 때 새로 불러오지 않고, 뒤로 가면 목록이 그대로 있음
         mainBrowser.postInterceptor = { [weak self] url in
-            guard let self, self.splitActive else { return false }
-            self.detailBrowser.load(url)
+            guard let self else { return false }
+            if self.splitActive {
+                self.detailBrowser.load(url)
+                return true
+            }
+            guard self.foldedDuo, self.canLeaveMainForPost else { return false }
+            self.openInSingleDetail(url)
             return true
         }
         // 분할 화면에서 새 글을 쓰고 목록으로 돌아오면 쓴 글을 오른쪽에서 엶
@@ -104,7 +160,7 @@ final class AppRouter: ObservableObject {
                       url != self.lastWriteSyncURL else { return }
                 self.lastWriteSyncURL = url
                 let parts = url.pathComponents.filter { $0 != "/" }
-                let kind: GalleryKind = parts.contains("writemini") ? .mini : (parts.contains("writepr") ? .person : .board)
+                let kind: GalleryKind = parts.contains("writemini") || parts.first == "mini" ? .mini : (parts.contains("writepr") || parts.first == "person" ? .person : .board)
                 let bare = DCGalleryID.bare(gid)
                 if let cur = self.mainBrowser.url.flatMap(Gallery.parse), cur.id == bare, cur.kind == kind { return }
                 self.mainBrowser.load(Gallery(galleryID: bare, name: bare, kind: kind).url)
@@ -156,8 +212,12 @@ final class AppRouter: ObservableObject {
                 // 오른쪽에서 글을 열다 실패했으면 빈 화면이 아님 (안내가 보여야 함)
                 let emptyDetail = (detail == nil || detail?.scheme == "about") && detailFailure == nil
                 let full = WebViewModel.isDCHomeURL(main) && emptyDetail
+                let wasFull = self.homeFullWidth
                 self.homeFullWidth = full
                 self.mainBrowser.isSplitListPane = self.splitActive && !self.isGallogFullScreen && !full
+                if wasFull != full && self.splitActive {
+                    self.mainBrowser.armTransitionCover()
+                }
             }
             .store(in: &syncBag)
         // 갤로그(/gallog/)는 분할 화면에서도 전체 화면으로 표시
@@ -166,14 +226,20 @@ final class AppRouter: ObservableObject {
             .sink { [weak self] url in
                 guard let self else { return }
                 let wasGallog = self.isGallogFullScreen
-                // 갤로그(/gallog/)와 통합검색(/search/, search.dcinside.com)은 분할 화면에서도 전체 화면으로 표시
+                // 갤로그(/gallog/), 통합검색(/search/, search.dcinside.com), 갤러리 관리 내역, 로그인(sign/msign), 글쓰기/수정(/board/write, /board/modify)은 분할 화면에서도 전체 화면으로 표시
                 let nowGallog = url?.path.contains("/gallog") == true
+                    || url?.host == "gallog.dcinside.com"
                     || url?.path.hasPrefix("/search") == true
                     || url?.path.hasPrefix("/managehistory") == true
                     || url?.host?.hasPrefix("search.") == true
+                    || url?.host == "sign.dcinside.com"
+                    || url?.host == "msign.dcinside.com"
+                    || url?.path.contains("/board/write") == true
+                    || url?.path.contains("/board/modify") == true
                 self.isGallogFullScreen = nowGallog
                 self.mainBrowser.isSplitListPane = self.splitActive && !nowGallog && !self.homeFullWidth
                 if wasGallog != nowGallog {
+                    if self.splitActive { self.mainBrowser.armTransitionCover() }
                     DispatchQueue.main.async { [mainBrowser, detailBrowser] in
                         mainBrowser.applyFilters()
                         mainBrowser.nudgeLayout()
@@ -194,7 +260,7 @@ final class AppRouter: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] url in
                 guard let self, self.splitActive, let url,
-                      url.path.contains("/gallog") || url.path.hasPrefix("/managehistory") else { return }
+                      url.path.contains("/gallog") || url.host == "gallog.dcinside.com" || url.path.hasPrefix("/managehistory") else { return }
                 self.mainBrowser.load(url)
                 if self.detailBrowser.canGoBack { self.detailBrowser.goBack() }
             }
@@ -207,7 +273,22 @@ final class AppRouter: ObservableObject {
         sheet = nil
         let key = PostKey.from(url)
         // 글 주소는 분할이면 오른쪽(글) 화면, 아니면 지금 화면에서 연다 (기존과 같음)
-        let target = (splitActive && key != nil) ? detailBrowser : primaryBrowser
+        var target = (splitActive && key != nil) ? detailBrowser : primaryBrowser
+        // 글을 쓰는 중이면: 임시저장하고 글쓰기 화면을 닫은 뒤에 이동 (그냥 옮기면 쓰던 글이 사라졌음)
+        if [mainBrowser, detailBrowser].contains(where: \.isSubmittingWrite) {
+            primaryBrowser.showToast("글을 등록하는 중이에요. 끝난 뒤에 다시 눌러 주세요", seconds: 3)
+            return
+        }
+        var writeNote: String?
+        for browser in [mainBrowser, detailBrowser] {
+            if let note = browser.suspendWriteForNavigation(leavePage: browser !== target) { writeNote = note }
+        }
+        // 접은 화면에서 글을 읽다가 갤러리·홈을 열면 목록 화면으로 돌아가서 (글 화면에 열면 뒤로가 예전 갤러리로 감)
+        if singleUsesDetail, key == nil {
+            closeSingleDetail()
+            target = mainBrowser
+        }
+        if let writeNote { target.showToast(writeNote, seconds: 5) }
         // 분할 화면에서 홈이나 다른 갤러리에 있다가 알림·외부 링크 등으로 다른 갤러리 글을 열면 왼쪽도 해당 갤러리 목록으로 동기화
         // (단, dcbest 등 특수 목록이거나 이미 같은 갤러리인 경우 불필요한 새로고침 방지)
         if splitActive, key != nil, let g = Gallery.parse(url) {
@@ -218,12 +299,30 @@ final class AppRouter: ObservableObject {
                 mainBrowser.load(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
             }
         }
+        // 접은 듀오: 알림·외부 링크·홈에서 연 글도 글 화면에서 (왼쪽은 그 글의 갤러리 목록 → 뒤로 가기·펼치기에 그대로 쓰임)
+        if key != nil, foldedDuo, !singleUsesDetail, canLeaveMainForPost {
+            if let g = Gallery.parse(url) {
+                let curMain = mainBrowser.url.flatMap(Gallery.parse)
+                if curMain == nil || (curMain?.id != "dcbest" && curMain?.id != g.id) {
+                    mainBrowser.load(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
+                }
+            }
+            openInSingleDetail(url)
+            return
+        }
         // 그 화면에 이미 같은 글이 떠 있으면 주소만 바꿔 불러서는 아무 일도 안 일어남 (WebKit이 새로 받지 않음) → 다시 받아 옴
         if let key, let cur = target.url, PostKey.from(cur) == key {
             target.reloadPost(commentsAnchor: url.fragment == "comment_box")
             return
         }
         target.load(url)
+    }
+
+    /// 목록 화면에 여러 갤러리의 글이 섞여 있는지 (홈·실시간 베스트·통합 검색·갤로그) — 거기서 연 글은 갤러리가 달라도 그대로 돌아감
+    private var mainListIsMixed: Bool {
+        guard let u = mainBrowser.webView.url else { return false }
+        guard let g = Gallery.parse(u) else { return true }
+        return g.id == "dcbest"
     }
 
     /// 분할 화면인데 왼쪽에 글이 떠 있으면 → 글은 오른쪽으로, 왼쪽은 그 글의 갤러리 목록으로 (뒤로 가기가 다른 갤러리거나 홈이면 그 글의 목록으로 이동)
@@ -241,8 +340,56 @@ final class AppRouter: ObservableObject {
         }
     }
 
+    /// 오른쪽(글) 화면이 글쓰기·수정 중인지
+    private var detailIsWriting: Bool {
+        detailBrowser.nativeWrite != nil || (detailBrowser.url.flatMap(AutoImageStore.writeGalleryID) != nil)
+    }
+
+    /// 접은 듀오(바깥 화면)를 한 화면으로 쓰는 중. 일반 아이폰은 힌지가 없어 항상 false
+    private var foldedDuo: Bool { !splitActive && DisplayState.shared.outerDisplay }
+
+    /// 왼쪽 화면을 그대로 두고 글을 따로 열어도 되는지: 글쓰기·삭제·로그인 화면에서 글로 넘어가는 것은 그 화면의 흐름이라 건드리지 않음
+    private var canLeaveMainForPost: Bool {
+        guard mainBrowser.nativeWrite == nil else { return false }
+        guard let u = mainBrowser.webView.url else { return true }
+        return AutoImageStore.writeGalleryID(from: u) == nil && !u.path.contains("/board/delete")
+            && u.host != "sign.dcinside.com" && u.host != DC.loginHost
+    }
+
+    /// 목록 웹뷰는 화면에서 뺐다가 다시 붙이면 맨 위로 돌아감 (새로 불러오지는 않음) → 가리기 전 위치를 적어 두고 다시 보일 때 되돌림
+    private var listOffset: (url: URL, point: CGPoint)?
+
+    private func saveListOffset() {
+        guard let u = mainBrowser.webView.url else { return }
+        listOffset = (u, mainBrowser.webView.scrollView.contentOffset)
+    }
+
+    private func restoreListOffset() {
+        guard let saved = listOffset else { return }
+        Task { @MainActor in
+            for ms in [60, 200, 500] {
+                try? await Task.sleep(for: .milliseconds(ms))
+                let sv = mainBrowser.webView.scrollView
+                // 다른 페이지로 갔거나, 이미 손으로 움직였거나, 내용이 아직 짧으면 건드리지 않음
+                guard mainBrowser.webView.url == saved.url, !sv.isDragging, !sv.isDecelerating,
+                      sv.contentOffset.y <= -sv.adjustedContentInset.top + 1 else { continue }
+                let maxY = max(-sv.adjustedContentInset.top, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+                sv.setContentOffset(CGPoint(x: saved.point.x, y: min(saved.point.y, maxY)), animated: false)
+            }
+        }
+    }
+
+    /// 접은 듀오에서 글 열기: 오른쪽(글) 화면을 한 화면 자리에 보여 줌
+    private func openInSingleDetail(_ url: URL) {
+        saveListOffset()
+        detailBrowser.isDetailPane = false
+        singleUsesDetail = true
+        detailBrowser.load(url)
+    }
+
     /// 한 화면으로 접힌 상태에서 오른쪽 글 화면을 닫고 목록 화면으로 돌아감 (글은 닫힌 것으로 보고 오른쪽은 빈 화면으로)
     private func closeSingleDetail() {
+        defer { restoreListOffset() }
         singleUsesDetail = false
         detailBrowser.load(URL(string: "about:blank")!)
     }
@@ -250,6 +397,7 @@ final class AppRouter: ObservableObject {
     /// 접기가 시작됐을 때(분할 → 한 화면) 글이 있으면 글 화면을 바로 한 화면 자리에 보여 줌. 실제 접기는 scheduleSplit의 대기 뒤에 확정
     func previewFold() {
         guard splitActive, !foldPreview, !isGallogFullScreen, let u = detailBrowser.url, PostKey.from(u) != nil else { return }
+        saveListOffset()
         foldPreview = true
         detailBrowser.isDetailPane = false
     }
@@ -259,6 +407,7 @@ final class AppRouter: ObservableObject {
         guard foldPreview else { return }
         foldPreview = false
         detailBrowser.isDetailPane = true
+        restoreListOffset()
     }
 
     /// 분할 화면 켜기/끄기 (화면이 가로로 넓어지거나 좁아질 때)
@@ -273,8 +422,13 @@ final class AppRouter: ObservableObject {
             singleUsesDetail = false
             detailBrowser.isDetailPane = true
             if wasSingleDetail {
+                restoreListOffset()
                 // 접은 사이에 글이 아닌 곳으로 갔으면 오른쪽은 빈 화면으로, 글을 보고 있었다면 왼쪽이 홈일 때 그 글의 갤러리 목록으로 맞춤
-                if let u = detailBrowser.url, PostKey.from(u) == nil, u.scheme != "about" {
+                if detailIsWriting {
+                    // 접은 채 글 화면에서 글쓰기·수정을 하던 중: 그 웹뷰를 그대로 둠 (비우면 쓰던 화면이 닫히고 목록으로 튕김)
+                } else if let u = detailBrowser.url, PostKey.from(u) == nil, u.scheme != "about" {
+                    // 글 화면에서 '글목록' 등으로 목록을 보고 있었으면 왼쪽이 그 목록을 이어받음
+                    if Gallery.parse(u) != nil, AutoImageStore.writeGalleryID(from: u) == nil { mainBrowser.load(u) }
                     detailBrowser.load(URL(string: "about:blank")!)
                 } else if let u = detailBrowser.url, PostKey.from(u) != nil,
                           mainBrowser.url == nil || WebViewModel.isDCHomeURL(mainBrowser.url),
@@ -287,7 +441,11 @@ final class AppRouter: ObservableObject {
             }
         } else {
             foldPreview = false
-            if !isGallogFullScreen, let u = detailBrowser.url, PostKey.from(u) != nil {
+            if detailIsWriting {
+                // 글 화면에서 연 글쓰기·수정 중에 접음: 뒤의 웹뷰도 그대로 오른쪽 것
+                singleUsesDetail = true
+                detailBrowser.isDetailPane = false
+            } else if !isGallogFullScreen, let u = detailBrowser.url, PostKey.from(u) != nil {
                 // 접으면 오른쪽 글 화면을 그대로 한 화면 자리에 보여 줌 (새로 불러오지 않아 스크롤·입력 중이던 것이 유지됨)
                 singleUsesDetail = true
                 detailBrowser.isDetailPane = false
@@ -360,9 +518,17 @@ struct DCApp: App {
 /// 한손 모드: 화면 위쪽을 비워두고(PIP 영상 자리) 아래쪽에서만 앱이 동작
 struct RootView: View {
     @EnvironmentObject private var router: AppRouter
+    @AppStorage(DuoStatusBar.verticalKey, store: Profile.defaults) private var duoVerticalStatus = false
+    @ObservedObject private var display = DisplayState.shared
+    /// 가로 상태바의 듀오는 앱 영역 위(상태바 줄)에도 그리므로 잘라내는 틀을 위로 넓힘
+    /// 접은 듀오의 가로 상태바에서는 글쓰기 화면이 상태바 줄에 버튼을 두므로 화면 틀 자체를 위 끝까지
+    private var writeInStatusRow: Edge.Set { !compactMode && display.outerDisplay && DuoStatusBar.isHorizontal ? .top : [] }
+    private var statusRowBleed: CGFloat { !duoVerticalStatus && !compactMode && (display.outerDisplay || router.splitActive) && DuoStatusBar.isHorizontal ? -200 : 0 }
     @EnvironmentObject private var favorites: FavoritesStore
     @AppStorage("compactMode", store: Profile.defaults) private var compactMode = false
     @AppStorage("splitView", store: Profile.defaults) private var splitSetting = true
+    /// 세로로 긴 넓은 화면(아이패드·듀오 펼침)에서도 분할
+    @AppStorage("splitViewPortrait", store: Profile.defaults) private var portraitSplitSetting = true
     @AppStorage("showPerfHUD", store: Profile.defaults) private var showPerfHUD = false
     /// 테마가 바뀌면 화면을 새로 그려 상단바·강조색에 바로 반영
     @AppStorage(DCTheme.storageKey, store: Profile.defaults) private var themeRaw = AppTheme.dc.rawValue
@@ -372,7 +538,8 @@ struct RootView: View {
     /// 처음 켰을 때 기능 소개 (한 번 보면 다시 안 뜸)
     @AppStorage(Tutorial.seenKey, store: Profile.defaults) private var tutorialSeen = false
     @State private var showTutorial = false
-    @State private var launchCheckDone = false     // 첫 업데이트 확인이 끝났는지 (베타 안내는 그 뒤에)
+    /// 새 컨트롤바 안내 (업데이트 뒤 한 번만)
+    @State private var showSwipeNotice = false
     /// 튜토리얼을 '시작하기'로 끝내면 버전 정보/업데이트 화면을 연다 (끝난 뒤 onDismiss에서)
     @State private var aboutAfterTutorial = false
     @State private var showAboutAfterTutorial = false
@@ -387,6 +554,23 @@ struct RootView: View {
             try? await Task.sleep(for: .milliseconds(700))
             showIconPicker = true
         }
+    }
+    /// 다른 안내·화면(튜토리얼, 업데이트, 아이콘 고르기, 잠금)이 모두 내려간 뒤에 띄움
+    private func showSwipeNoticeOnce() async {
+        let key = "swipeBarNoticeShown"
+        guard !Profile.defaults.bool(forKey: key), ControlBarItem.swipeBarOn,
+              !Profile.defaults.bool(forKey: ControlBarItem.fanKey) else { return }
+        // 튜토리얼 → 버전 정보 → 아이콘 고르기 사이에는 잠깐 아무것도 안 뜬 틈이 있어, 2초 내내 조용할 때만 띄움
+        var quiet = 0
+        while quiet < 4 {
+            try? await Task.sleep(for: .milliseconds(500))
+            if Task.isCancelled { return }
+            let busy = showTutorial || aboutAfterTutorial || showAboutAfterTutorial || iconPickAfterTutorial || showIconPicker
+                || availableUpdate != nil || router.sheet != nil || AppLock.shared.locked
+            quiet = busy ? 0 : quiet + 1
+        }
+        Profile.defaults.set(true, forKey: key)
+        showSwipeNotice = true
     }
     /// 앱 사용 중 새 디시 알림 배너
     @ObservedObject private var alarms = AlarmStore.shared
@@ -408,9 +592,19 @@ struct RootView: View {
     @State private var windowWidth: CGFloat = 0
 
 
-    /// 가로로 충분히 넓으면 글 목록 | 글 나란히
+    /// 분할 경계: 저장한 비율과, 조절 중인 값('완료' 전에는 저장하지 않음)
+    @AppStorage(SplitRatio.key, store: Profile.defaults) private var splitRatio = SplitRatio.standard
+    @State private var splitDraft: Double?
+    private func shownSplitRatio(_ total: CGFloat) -> Double { SplitRatio.clamped(splitDraft ?? splitRatio, total: total) }
+    /// 조절 중에는 홈 전체 폭을 풀어 두 칸이 보이게
+    private var homeFull: Bool { router.homeFullWidth && !router.splitAdjusting }
+
+    /// 충분히 넓으면 글 목록 | 글 나란히. 가로와 세로는 설정이 따로
     private var isSplit: Bool {
-        splitSetting && !compactMode && windowWidth >= 900 && windowWidth > windowHeight
+        guard !compactMode else { return false }
+        if windowWidth > windowHeight { return splitSetting && windowWidth >= 900 }
+        // 세로: 가로·세로 모두 넓은 화면만 (접은 듀오·일반 아이폰은 나누지 않음)
+        return portraitSplitSetting && windowWidth >= 600 && ControlBarItem.isLargeScreenDevice
     }
 
     /// 분할을 켜는 건 바로, 끄는 건 잠깐 기다렸다가 (다른 앱에 갔다 오는 사이 창 크기가 잠깐 바뀌어도 분할이 풀렸다 켜지며 글이 왼쪽에 뜨지 않게)
@@ -457,7 +651,7 @@ struct RootView: View {
             GeometryReader { geo in
                 // 실제로 배정받은 폭·높이 기준으로 배치 (화면 밖으로 삐져나가 컨트롤바가 잘리지 않게)
                 let total = geo.size.width
-                let list = (total * 0.42).rounded()
+                let list = (total * shownSplitRatio(total)).rounded()
                 ZStack(alignment: .topLeading) {
                     if isSplit && !router.isGallogFullScreen {
                         // 아래층: 오른쪽(글) 화면
@@ -466,18 +660,19 @@ struct RootView: View {
                             Divider().ignoresSafeArea()
                             NavigationStack {
                                 BrowserView(model: router.detailBrowser, fallbackTitle: "글", showsMenuButton: false)
-                                    .overlay { DetailPlaceholder(model: router.detailBrowser) }
                             }
+                            .duoStatusRowHost()
                             .keepsTopStatusBar()
                             .id(themeRaw)
                         }
                         .frame(width: total, height: geo.size.height, alignment: .leading)
                         // 홈을 전체 폭으로 쓸 때는 오른쪽 글 화면(빈 칸)을 숨김 — 화면 구조는 그대로 둬서 웹뷰가 빠지지 않게
-                        .opacity(router.homeFullWidth ? 0 : 1)
-                        .allowsHitTesting(!router.homeFullWidth)
+                        .opacity(homeFull ? 0 : 1)
+                        .allowsHitTesting(!homeFull)
                         // 위층: 왼쪽(목록) 화면을 창 전체 폭으로 (내비게이션 바 없이 SwiftUI로만) — 목록 폭 밖은 비어 있어 글 화면이 눌리고,
                         // 컨트롤바는 창 오른쪽 끝에서 글 위에 떠 있음
-                        BrowserView(model: router.mainBrowser, fallbackTitle: "홈", showsMenuButton: true, splitListWidth: router.homeFullWidth ? nil : list, detailPane: router.detailBrowser, fullWidthSplitBar: router.homeFullWidth)
+                        BrowserView(model: router.mainBrowser, fallbackTitle: "홈", showsMenuButton: true, splitListWidth: homeFull ? nil : list, detailPane: router.detailBrowser, fullWidthSplitBar: homeFull)
+                            .duoStatusRowHost()
                             .safeAreaPaddingBottomCompat(Self.windowBottomSafe)   // 내비게이션 스택이 없어진 만큼 아래 안전 영역(홈 바)을 되돌려 컨트롤바 높이를 한 화면일 때와 같게
                             .id(themeRaw)
                             .frame(width: total, height: geo.size.height, alignment: .topLeading)
@@ -485,6 +680,7 @@ struct RootView: View {
                         NavigationStack {
                             BrowserView(model: router.primaryBrowser, fallbackTitle: "홈", showsMenuButton: true)
                         }
+                        .duoStatusRowHost()
                         .keepsTopStatusBar()   // 듀오: 시계가 옆 세로 줄로 가며 뒤로가기가 컨트롤바 위로 겹치지 않게 NavigationStack 바깥에서도 가로 고정
                         .id("\(themeRaw)-\(router.singleUsesDetail || router.foldPreview)")
                     }
@@ -492,11 +688,13 @@ struct RootView: View {
                 .frame(width: total, height: geo.size.height, alignment: .topLeading)
                 // 키보드가 올라오면 이 영역이 키보드 윗변까지로 줄어드는데, 아래를 잘라 버리면 댓글 입력창의 어두운 막·배경이 키보드 아래까지 못 내려가 흰 바탕이 보임
                 // → 위·좌·우만 자르고 아래는 길게 열어 둠
-                .mask(Rectangle().padding(.bottom, -1200))
+                .mask(Rectangle().padding(.bottom, -1200).padding(.top, statusRowBleed))
             }
-            .clipShape(UnevenRoundedRectangle(topLeadingRadius: compactMode ? 22 : 0,
-                                              topTrailingRadius: compactMode ? 22 : 0,
-                                              style: .continuous))
+            // clipShape 대신 mask: 가로 상태바의 듀오는 상태바 줄에 올린 제목이 위쪽에서 잘리지 않아야 함
+            .mask(UnevenRoundedRectangle(topLeadingRadius: compactMode ? 22 : 0,
+                                         topTrailingRadius: compactMode ? 22 : 0,
+                                         style: .continuous)
+                    .padding(.top, statusRowBleed))
             .padding(.top, topGap)
             // 앱 화면이 상태바·홈 바 영역까지 덮도록 (남색 상단바가 위 끝까지, 아래 검은 띠 없음)
             // 키보드 처리는 그대로 두기 위해 .container만 무시
@@ -505,14 +703,33 @@ struct RootView: View {
             // → 앱 화면은 키보드로 줄이지 않음 (웹뷰는 WebKit이, 댓글 입력창·글쓰기 버튼은 각자 키보드 높이를 따로 계산)
             .ignoresSafeArea(.keyboard, edges: .bottom)
 
+            // 분할 화면 영역 조절 (설정에서 들어옴)
+            if router.splitAdjusting && isSplit && router.splitActive && !router.isGallogFullScreen {
+                GeometryReader { geo in
+                    SplitAdjustOverlay(total: geo.size.width, ratio: shownSplitRatio(geo.size.width), change: { splitDraft = $0 }) {
+                        if let splitDraft { splitRatio = splitDraft }      // 안 움직였으면 저장값 그대로 (다른 방향에서 정한 값 보존)
+                        splitDraft = nil
+                        router.splitAdjusting = false
+                        router.mainBrowser.nudgeLayout()
+                        router.detailBrowser.nudgeLayout()
+                    }
+                }
+                .padding(.top, topGap)
+                .ignoresSafeArea()
+            }
+
             // 앱 글쓰기 화면: 디시 글쓰기 페이지 위에 덮음 (등록은 뒤의 디시 양식으로)
             NativeWriteHost(model: router.mainBrowser)
                 .padding(.top, topGap)
+                .ignoresSafeArea(.container, edges: writeInStatusRow)
             NativeWriteHost(model: router.detailBrowser)      // 분할 화면의 글에서 연 글쓰기·수정
                 .padding(.top, topGap)
+                .ignoresSafeArea(.container, edges: writeInStatusRow)
 
             // 계정으로 로그인하는 동안 디시 로그인 화면을 가리는 '로그인 중…' (LoginCover.swift)
             LoginCoverHost(model: router.mainBrowser)
+                .padding(.top, topGap)
+            LoginCoverHost(model: router.detailBrowser)      // 접은 화면에서 글을 보다가 계정을 바꾼 경우
                 .padding(.top, topGap)
 
             // 듀오: 상단바가 오른쪽 빈 줄(안전 영역)까지 늘어난 부분을 바탕색으로 덮어 사파리처럼
@@ -556,6 +773,7 @@ struct RootView: View {
             }
         }
         .keepsTopStatusBar()
+        .modifier(DuoStatusBarBackdrop(enabled: !compactMode))
         .animation(.spring(duration: 0.35), value: compactMode)
         .background { HingeProbe().allowsHitTesting(false) }   // 듀오가 접혔는지(바깥 디스플레이) 감지
         .onChangeCompat(of: router.sheet) { _, new in
@@ -563,6 +781,7 @@ struct RootView: View {
             if new != nil { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
         }
         .onChangeCompat(of: splitSetting) { _, _ in scheduleSplit() }
+        .onChangeCompat(of: portraitSplitSetting) { _, _ in scheduleSplit() }
         // (높이 조절은 손가락을 바로 따라오도록 애니메이션 없이)
         .onAppear {
             StatusBarStyler.applySoon()   // 상태바(시계·배터리) 글씨: 유색 상단바면 흰색
@@ -611,7 +830,16 @@ struct RootView: View {
             let r = await UpdateChecker.checkIfDue()
             while showTutorial { try? await Task.sleep(for: .milliseconds(400)) }
             if let r { availableUpdate = r }
-            launchCheckDone = true
+            await showSwipeNoticeOnce()
+        }
+        .alert("새 컨트롤바", isPresented: $showSwipeNotice) {
+            Button("실험적 기능에서 보기") {
+                router.settingsAnchor = "experimental"
+                router.sheet = .settings
+            }
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text("모서리 버튼을 누른 채 위로 밀면 세로 바, 옆으로 밀면 가로 바가 나와요. 손을 떼면 실행돼요.\n버튼을 눌러 열어도 한 번 실행하면 다시 접혀요.")
         }
         .fullScreenCover(isPresented: $showTutorial, onDismiss: {
             if aboutAfterTutorial {
@@ -652,8 +880,6 @@ struct RootView: View {
                 UpdateCard(release: r) { availableUpdate = nil }
             }
         }
-        .modifier(BetaNoticeModifier(busy: !launchCheckDone || showTutorial || aboutAfterTutorial || showAboutAfterTutorial
-                                     || showIconPicker || availableUpdate != nil || router.sheet != nil))
         .onReceive(NotificationCenter.default.publisher(for: DCNotify.openURL)) { note in
             if let url = note.object as? URL { DCNotify.pendingURL = nil; router.open(url) }
         }
@@ -674,6 +900,8 @@ struct RootView: View {
             }
             .environmentObject(router)
             .environmentObject(favorites)
+            // 화면보다 낮은 시트는 iOS 26부터 유리처럼 비침 → 메뉴·검색 시트처럼 불투명한 바탕으로 (설정·저장한 글·퀵 글쓰기 포함, 하위 화면까지)
+            .presentationBackgroundCompat(Color(uiColor: .systemGroupedBackground))
             .sheetUnderBlueBar()   // 파란 영역을 덮지 않고 그 아래까지만
         }
     }
@@ -739,7 +967,7 @@ struct RootView: View {
 
 
 /// 분할 화면의 오른쪽에 아직 연 글이 없을 때 안내
-private struct DetailPlaceholder: View {
+struct DetailPlaceholder: View {
     @ObservedObject var fonts = FontStore.shared
     @ObservedObject var model: WebViewModel
 
@@ -751,7 +979,8 @@ private struct DetailPlaceholder: View {
                     .font(fonts.styleFont(.subheadline)).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(uiColor: .dcPage))   // 다크모드에서 페이지(#272729)와 같은 색 (순검정이 튀지 않게)
+            // 위쪽(상단바 띠)으로는 펼치지 않음 → 띠를 덮지 않게
+            .background(Color(uiColor: .dcPage), ignoresSafeAreaEdges: .bottom)   // 다크모드에서 페이지(#272729)와 같은 색 (순검정이 튀지 않게)
         }
     }
 }

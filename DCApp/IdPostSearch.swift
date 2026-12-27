@@ -280,7 +280,9 @@ final class IdPostSearcher: ObservableObject {
 
     /// 목록 한 쪽 받기 (429면 잠깐 쉬었다 다시, 3번까지). 실패하면 nil
     nonisolated private static func fetch(gallery: Gallery, page: Int) async -> [Row]? {
-        var comps = URLComponents(url: gallery.url, resolvingAgainstBaseURL: false)
+        // 앱 화면은 PC 주소지만, 목록 긁기(parse)는 모바일 목록 HTML 기준이라 모바일 주소로 받음 (결과를 열 때는 PC 주소로 바뀜)
+        let section = gallery.kind == .mini ? "mini" : (gallery.kind == .person ? "person" : "board")
+        var comps = URLComponents(string: "https://m.dcinside.com/\(section)/\(gallery.galleryID)")
         comps?.queryItems = [URLQueryItem(name: "page", value: String(page))]
         guard let url = comps?.url else { return nil }
         for attempt in 0..<3 {
@@ -332,9 +334,11 @@ final class IdPostSearcher: ObservableObject {
 }
 
 extension Gallery {
-    /// 글 주소 (모바일)
+    /// 글 주소 (PC 글 화면). 목록 주소 뒤에 /번호를 붙이면 '…?id=갤/번호'가 되어 글이 안 열렸음
     func postURL(_ no: Int) -> URL {
-        URL(string: url.absoluteString + "/\(no)") ?? url
+        let list = url.absoluteString
+        guard list.contains("/board/lists/") else { return URL(string: list + "/\(no)") ?? url }
+        return URL(string: list.replacingOccurrences(of: "/board/lists/", with: "/board/view/") + "&no=\(no)") ?? url
     }
 }
 

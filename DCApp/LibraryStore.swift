@@ -212,6 +212,8 @@ struct DraftPart: Codable, Hashable {
     var label: String?
     /// 글자 칸의 꾸밈 (크기·굵게·기울임·색). 꾸밈이 없거나 예전 글이면 nil
     var runs: [DraftRun]?
+    /// 글 수정 문단의 원본
+    var originals: [RichOriginal]?
 }
 
 /// 임시저장에 남기는 꾸밈 한 구간. 위치·길이는 UTF-16 기준, 기본 모양인 값은 비움
@@ -223,6 +225,8 @@ struct DraftRun: Codable, Hashable {
     var strike: Bool?
     var size: Double?
     var color: String?
+    var underline: Bool?
+    var link: String?
 }
 
 /// 임시저장 글의 사진 파일 (Application Support/DraftImages)
@@ -244,6 +248,13 @@ enum DraftImageStore {
             guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
         }
         return name
+    }
+
+    /// 백업에서 되살리기. 같은 내용이 이미 있으면 그대로 둠
+    static func restore(_ name: String, _ data: Data) -> Bool {
+        let url = dir.appendingPathComponent(name)
+        if (try? Data(contentsOf: url)) == data { return true }
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 
     static func load(_ name: String) -> Data? {
@@ -308,6 +319,25 @@ final class DraftStore: ObservableObject {
     func removeAuto(galleryID: String) {
         drafts.removeAll { $0.isAuto && $0.galleryID == galleryID }
         save()
+    }
+
+    /// 뒤에서 올리기 시작한 글의 자동 저장본을 따로 떼어 둠 → 같은 갤러리에서 새 글을 써도 서로 덮어쓰거나 지우지 않음.
+    /// 올리는 도중 앱이 꺼져도 '불러오기'에 남아 있음
+    func hold(galleryID: String) -> UUID? {
+        guard let i = drafts.firstIndex(where: { $0.isAuto && $0.galleryID == galleryID }) else { return nil }
+        drafts[i].isAuto = false
+        save()
+        return drafts[i].id
+    }
+
+    /// 올리지 못함 → 그 사이 새 자동 저장본이 없으면 다시 자동 저장 칸으로
+    func release(_ id: UUID) -> Draft? {
+        guard let i = drafts.firstIndex(where: { $0.id == id }) else { return nil }
+        if !drafts.contains(where: { $0.isAuto && $0.galleryID == drafts[i].galleryID }) {
+            drafts[i].isAuto = true
+            save()
+        }
+        return drafts[i]
     }
 
     func remove(_ d: Draft) {

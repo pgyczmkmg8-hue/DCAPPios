@@ -11,23 +11,37 @@ final class SessionKeeper: NSObject, WKHTTPCookieStoreObserver {
     private(set) var ready = false
     private var restoring: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    /// 켤 때 읽은 저장분 (그 뒤 페이지가 새 쿠키를 주면 키체인은 덮어써지므로 따로 들고 있음)
+    private var atLaunch: [HTTPCookie] = []
     private var store: WKHTTPCookieStore { Profile.websiteDataStore.httpCookieStore }
 
     /// 처음 부르면 저장해 둔 쿠키를 웹뷰에 넣고 지켜보기 시작. 여러 화면이 함께 불러도 한 번만
     func restore() async {
         if let restoring { return await restoring.value }
         let task = Task { @MainActor in
-            let present = await store.allCookies()
-            for cookie in Self.decode(Self.read()) where !present.contains(where: {
-                $0.name == cookie.name && $0.domain == cookie.domain && $0.path == cookie.path
-            }) {
-                await store.setCookie(cookie)
-            }
+            await readStored()
             ready = true
             store.add(self)
         }
         restoring = task
         await task.value
+    }
+
+    /// 키체인을 못 읽었으면(재시동 뒤 첫 잠금 해제 전 등) 저장분이 남아 있을 수 있음 → 읽을 수 있을 때까지 덮어쓰지 않음
+    private var unread = true
+
+    private func readStored() async {
+        switch KeychainItem.read(Self.query) {
+        case .unavailable: return
+        case .missing: unread = false; return
+        case .found(let data): unread = false; atLaunch = Self.decode(data)
+        }
+        let present = await store.allCookies()
+        for cookie in atLaunch where !present.contains(where: {
+            $0.name == cookie.name && $0.domain == cookie.domain && $0.path == cookie.path
+        }) {
+            await store.setCookie(cookie)
+        }
     }
 
     nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
@@ -45,12 +59,22 @@ final class SessionKeeper: NSObject, WKHTTPCookieStoreObserver {
     /// 지금 웹뷰에 있는 디시 세션 쿠키를 저장 (없으면 저장한 것도 지움). 앱이 뒤로 갈 때도 부름
     func save() async {
         guard ready else { return }
+        if unread { await readStored() }
+        guard !unread else { return }
         let cookies = await store.allCookies().filter { Self.isDCSessionCookie($0) }
         Self.write(cookies.isEmpty ? nil : Self.encode(cookies))
     }
 
+    /// 켤 때 읽은 로그인 쿠키를 다시 넣음. 넣을 것이 있었으면 true
+    func reapply() async -> Bool {
+        for cookie in atLaunch { await store.setCookie(cookie) }
+        return !atLaunch.isEmpty
+    }
+
     func forget() {
         saveTask?.cancel()
+        atLaunch = []
+        unread = false
         Self.write(nil)
     }
 
@@ -86,20 +110,7 @@ final class SessionKeeper: NSObject, WKHTTPCookieStoreObserver {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "cookies"]
     }
 
-    private nonisolated static func read() -> Data? {
-        var q = query
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        return SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess ? item as? Data : nil
-    }
-
     private nonisolated static func write(_ data: Data?) {
-        SecItemDelete(query as CFDictionary)
-        guard let data else { return }
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        KeychainItem.write(query, data, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
     }
 }

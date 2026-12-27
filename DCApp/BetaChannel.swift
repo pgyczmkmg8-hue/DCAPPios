@@ -7,26 +7,27 @@ import SwiftUI
 
 /// "0.13.0-beta.2" + 빌드 번호 비교. 같은 숫자 버전이면 베타 < 정식, 베타끼리는 번호 → 빌드 순
 nonisolated struct ChannelVersion: Comparable, Sendable {
-    let core: [Int]          // 0.13.0 (세 자리로 맞춤)
+    let core: [Int]          // 0.13.0.0 (네 자리로 맞춤. 베타 0.1.4.1처럼 넷째 자리도 버전)
     let beta: Int?           // nil = 정식
     let build: Int
 
-    /// "0.13.0", "v0.13.0", "beta-0.13.0-beta.1", "0.13.0.2"(네 번째 = 빌드)
+    /// "0.13.0", "v0.13.0", "beta-0.13.0-beta.1", "0.13.0.2"(빌드를 따로 안 주면 네 번째 = 빌드, 주면 네 번째도 버전)
     init(_ raw: String, build: String? = nil) {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if s.hasPrefix("beta-") { s.removeFirst(5) }
         if s.hasPrefix("v") { s.removeFirst() }
         let pieces = s.components(separatedBy: "-beta")
         var nums = pieces[0].split(separator: ".").map { Int($0) ?? 0 }
-        let tagBuild = nums.count > 3 ? nums[3] : 0
-        while nums.count < 3 { nums.append(0) }
-        core = Array(nums.prefix(3))
+        let tagBuild = build == nil && nums.count > 3 ? nums[3] : 0
+        if build == nil, nums.count > 3 { nums = Array(nums.prefix(3)) }
+        while nums.count < 4 { nums.append(0) }
+        core = Array(nums.prefix(4))
         beta = pieces.count > 1 ? (Int(pieces[1].filter(\.isNumber)) ?? 0) : nil
         self.build = build.flatMap { Int($0) } ?? tagBuild
     }
 
     static func < (a: ChannelVersion, b: ChannelVersion) -> Bool {
-        for i in 0..<3 where a.core[i] != b.core[i] { return a.core[i] < b.core[i] }
+        for i in 0..<4 where a.core[i] != b.core[i] { return a.core[i] < b.core[i] }
         switch (a.beta, b.beta) {
         case let (x?, y?) where x != y: return x < y
         case (_?, nil): return true

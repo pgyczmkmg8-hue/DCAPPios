@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import PhotosUI
 import Combine
 import Network
 
@@ -98,9 +99,28 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 글 목록 말머리 이름들 (말머리 줄에서 읽음) — 필터 시트의 말머리 고르기에 씀
     @Published var headNames: [String] = []
     /// 지금 페이지의 말머리 줄에 필터 깔때기가 있는지 (있으면 불러오는 표시를 그 링이 맡음)
-    @Published var pageHasFunnel = false
     /// 홈 화면의 순위 칸을 아직 받는 중 (페이지가 알려 줌) → 제목 옆의 불러오는 링
     @Published var homeDataLoading = false
+    /// 화면 폭/페이지 전환 직후 이전 페이지 잔상·잘림을 잠시 가리는 커버 (didFinish 또는 타임아웃 시 자동 해제)
+    @Published var transitionCover = false
+    private var transitionCoverTask: Task<Void, Never>?
+
+    func armTransitionCover(timeout: Double = 0.85) {
+        transitionCoverTask?.cancel()
+        transitionCover = true
+        transitionCoverTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(timeout * 1000)))
+            guard !Task.isCancelled else { return }
+            self?.transitionCover = false
+        }
+    }
+
+    func clearTransitionCover() {
+        transitionCoverTask?.cancel()
+        transitionCoverTask = nil
+        if transitionCover { transitionCover = false }
+    }
+
     /// 새 페이지를 열지 못함 (연결 실패 등) → '다시 시도 / VPN 켜기' 안내
     @Published var loadFailure: PageLoadFailure?
     /// 지금 이동이 보내기(POST)인지 — 실패해도 다시 열면 안 됨
@@ -128,13 +148,16 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var isLoading = false
     @Published var progress: Double = 0
 
+    /// 댓글 하나에 링크가 여러 개일 때 고를 목록 (두 개 이상일 때만 채움)
+    var commentLinkChoices: [URL] = []
     /// 댓글 링크를 눌렀을 때 물어볼 주소 (대댓글 달기 / 링크로 이동)
     @Published var commentLink: URL?
-    var commentLinkChoices: [URL] = []
     /// 앱 댓글 입력창 (댓글·대댓글 칸을 누르면 뜸)
     @Published var commentCompose: CommentComposeSession?
     /// 쓰다 닫은 댓글 내용 (다른 댓글을 눌러 새 입력창이 열리면 옮겨 줌)
     private var commentCarry: (text: String, code: String, page: String, at: Date)?
+    /// 마지막으로 등록을 누른 댓글의 임시저장 키 (등록 성공 때 지움)
+    private var lastSubmitDraftKey: String?
     @Published var blockRequest: BlockRequest? {
         didSet {   // 차단 메뉴가 닫히면 길게 누르며 생긴 글자 선택도 풀기
             if blockRequest == nil, oldValue != nil {
@@ -195,7 +218,13 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var memoRequest: BlockRequest?
     @Published var isWritePage = false
     /// 앱 글쓰기 화면 (디시 글쓰기 페이지 위에 덮어서 보여줌, nil이면 디시 원래 화면)
-    @Published var nativeWrite: NativeWriteSession?
+    @Published var nativeWrite: NativeWriteSession? {
+        didSet {
+            guard nativeWrite !== oldValue else { return }
+            pcCardShowing = false; pcLiveRelease()
+            oldValue?.movieJobs.filter { !$0.detached }.forEach { $0.cancel() }      // 화면이 닫히면 올리던 영상도 멈춤
+        }
+    }
     /// '디시 원래 화면으로 쓰기'를 고른 글쓰기 페이지 (이 페이지는 앱 화면을 덮지 않음)
     private var nativeSkipURL: URL?
     /// 방금 글쓰기 등록을 누름 → 곧 열리는 글 화면을 '작성한 글'로 기록
@@ -302,6 +331,11 @@ final class WebViewModel: NSObject, ObservableObject {
         config.userContentController.add(WeakScriptMessageHandler(self), name: "dcapp")
         config.userContentController.addScriptMessageHandler(WebFontMessageHandler.shared, contentWorld: .page, name: "dcappFont")
         installUserScript()
+        FocusUnlock.block(webView) { [weak self] in
+            guard let s = self?.nativeWrite else { return false }
+            return !s.showingWeb && !s.closing
+        }
+        startAlarmPolling()
         observePosted()
 
         webView.navigationDelegate = self
@@ -333,6 +367,7 @@ final class WebViewModel: NSObject, ObservableObject {
         let swipe = UIPanGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
         swipe.delegate = self
         swipe.cancelsTouchesInView = false
+        swipe.maximumNumberOfTouches = 1
         webView.addGestureRecognizer(swipe)
         startNetworkMonitor()
 
@@ -370,11 +405,10 @@ final class WebViewModel: NSObject, ObservableObject {
             .receive(on: DispatchQueue.main).assign(to: &$isLoading)
         webView.publisher(for: \.estimatedProgress)
             .receive(on: DispatchQueue.main).assign(to: &$progress)
-        // 불러오기 시작·끝에 말머리 줄 깔때기의 링을 켜고 끔
-        webView.publisher(for: \.isLoading)
-            .removeDuplicates()
+        // 불러오는 동안 웹 화면 맨 위의 얇은 진행 막대 (홈 순위를 받는 중도 포함)
+        Publishers.CombineLatest3($isLoading.removeDuplicates(), $progress.removeDuplicates(), $homeDataLoading.removeDuplicates())
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.updateFunnelRing() } }      // 위에서 main 큐로 받음
+            .sink { [weak self] loading, progress, home in MainActor.assumeIsolated { self?.updateGauge(loading: loading, progress: progress, home: home) } }      // 위에서 main 큐로 받음
             .store(in: &cancellables)
 
         // 다른 화면(분할 화면의 오른쪽)에서 글을 읽으면 이 목록의 읽은 글 표시 갱신
@@ -414,12 +448,20 @@ final class WebViewModel: NSObject, ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self, self.webView.isLoading else { return }
+                // 글을 보내는 중에 새로고침하면 같은 글이 한 번 더 올라갈 수 있음 → 그대로 둠
+                guard !self.isUploader, !self.pendingNavIsPost, self.nativeWrite?.submitting != true, self.vpnHold == nil, !AppTunnelManager.shared.isReleasing else { return }
                 self.webView.stopLoading()
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(400))
                     self.webView.reload()
                 }
             }
+            .store(in: &cancellables)
+
+        // 앞으로 돌아오면 옆 줄 여백을 다시 맞춤 (뒤에 있는 동안 바뀐 자리)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in Task { @MainActor in self?.pushDuoFlags() } }
             .store(in: &cancellables)
 
         // 포그라운드 복귀 시 백그라운드 중 끊긴 글쓰기 복구
@@ -437,7 +479,8 @@ final class WebViewModel: NSObject, ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, let s = self.nativeWrite else { return }
+                    // 닫는 중이면 이미 저장했거나 올리는 중 → 또 저장하면 글이 올라간 뒤에도 같은 내용이 임시저장에 남음
+                    guard let self, let s = self.nativeWrite, !s.closing else { return }
                     self.autosaveNativeWrite(s, writeURL: self.webView.url ?? self.lastWriteURL)
                 }
             }
@@ -470,14 +513,17 @@ final class WebViewModel: NSObject, ObservableObject {
             .sink { [weak self] _ in self?.scrollMoved() }
             .store(in: &cancellables)
 
-        if SessionKeeper.shared.ready {
-            webView.load(URLRequest(url: url))
-        } else {
-            // 켠 직후: 로그인 쿠키를 되살린 뒤에 첫 페이지를 엶 (그 사이에 다른 주소를 열었으면 그대로 둠)
-            Task {
-                await SessionKeeper.shared.restore()
-                if webView.url == nil, !webView.isLoading { webView.load(URLRequest(url: url)) }
-            }
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in Task { @MainActor in if let self { WebViewContainer.heal(self) } } }
+            .store(in: &cancellables)
+
+        let first = Self.usesMobileWrite(url) ? PlatformURL.mobile(url) : url
+        // 로그인 쿠키를 되살리고 'PC버전' 쿠키를 넣은 뒤에 첫 페이지를 엶 (그 사이에 다른 주소를 열었으면 그대로 둠)
+        Task {
+            await SessionKeeper.shared.restore()
+            await PCVersionCookie.ensure()
+            if webView.url == nil, !webView.isLoading { webView.load(URLRequest(url: first)) }
         }
     }
 
@@ -514,6 +560,8 @@ final class WebViewModel: NSObject, ObservableObject {
         let sv = webView.scrollView
         let off = sv.contentOffset.y
         let now = Date()
+        if abs(off - lastVerticalOffset) > 0.5, sv.isDragging || sv.isDecelerating { lastVerticalScrollAt = now }
+        lastVerticalOffset = off
         // 화면 폭이 바뀐 순간(회전 등)은 움직임으로 세지 않고, 기준점을 지금 위치로 다시 잡고, 컨트롤바는 다시 보임
         let widthChanged = abs(sv.bounds.width - lastViewWidth) > 0.5
         lastViewWidth = sv.bounds.width
@@ -523,7 +571,6 @@ final class WebViewModel: NSObject, ObservableObject {
             if barHiddenByDirection { setBarHidden(false, at: off) }
             return
         }
-        if funnelRing.superview != nil, let spot = funnelSpot { placeFunnelRing(spot) }      // 말머리 줄이 위에 붙으면 링도 따라감
         let userDriven = sv.isTracking || sv.isDragging || sv.isDecelerating
         // 손가락 깃발이 꺼진 샘플이라도 직전 0.3초 안에 손가락 샘플이 있었으면 스크롤이 이어지는 중으로 보고 셈 (샘플마다 깃발이 깜빡여도 누적이 끊기지 않게)
         let recentUser = now.timeIntervalSince(lastUserSampleAt) < 0.3
@@ -546,51 +593,14 @@ final class WebViewModel: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - 말머리 줄 깔때기의 불러오는 링
+    // MARK: - 불러오는 진행 막대
 
-    /// 페이지가 알려 준 깔때기 자리 (문서 좌표: 가로 가운데, 말머리 줄의 원래 윗변, 줄 윗변에서 깔때기 가운데까지)
-    private struct FunnelSpot { var x: CGFloat; var top: CGFloat; var dy: CGFloat; var dark: Bool }
-    private var funnelSpot: FunnelSpot? {
-        didSet {
-            if pageHasFunnel != (funnelSpot != nil) { pageHasFunnel = funnelSpot != nil }
-            updateFunnelRing()
-        }
-    }
-    private let funnelRing = FunnelRingView()
-    private var funnelRingShownAt = Date.distantPast
-    private var funnelRingHideTask: Task<Void, Never>?
+    private let gauge = LoadingGaugeView()
 
-    private func updateFunnelRing() {
-        guard let spot = funnelSpot else { hideFunnelRing(now: true); return }
-        guard webView.isLoading else { hideFunnelRing(now: false); return }
-        funnelRingHideTask?.cancel()
-        if funnelRing.superview == nil { funnelRingShownAt = Date() }
-        placeFunnelRing(spot)
-    }
-
-    private func placeFunnelRing(_ spot: FunnelSpot) {
-        let sv = webView.scrollView
-        let zoom = sv.zoomScale
-        // 말머리 줄은 화면 위에 붙는 줄: 원래 자리보다 아래로 스크롤했으면 보이는 화면 맨 위에 있음
-        let visibleTop = sv.contentOffset.y + sv.adjustedContentInset.top
-        funnelRing.center = CGPoint(x: spot.x * zoom, y: max(spot.top * zoom, visibleTop) + spot.dy * zoom)
-        funnelRing.color = spot.dark ? DCTheme.current.accentDark : DCTheme.current.accentLight
-        if funnelRing.superview !== sv { sv.addSubview(funnelRing) }
-        sv.bringSubviewToFront(funnelRing)
-        funnelRing.spin()
-    }
-
-    /// now가 아니면, 빠른 불러오기에도 눈에 보이도록 최소 시간은 채우고 치움
-    private func hideFunnelRing(now: Bool) {
-        funnelRingHideTask?.cancel()
-        guard funnelRing.superview != nil else { return }
-        let left = now ? 0 : FunnelRingView.minimumVisible - Date().timeIntervalSince(funnelRingShownAt)
-        guard left > 0 else { funnelRing.removeFromSuperview(); return }
-        funnelRingHideTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(left))
-            guard !Task.isCancelled, let self, !self.webView.isLoading else { return }
-            self.funnelRing.removeFromSuperview()
-        }
+    private func updateGauge(loading: Bool, progress: Double, home: Bool) {
+        if gauge.superview !== webView { webView.addSubview(gauge) }
+        let waitingHome = home && Self.isDCHomeURL(webView.url)
+        gauge.update(loading: loading || waitingHome, progress: loading ? progress : 0.7)
     }
 
     // MARK: - 공유
@@ -637,7 +647,84 @@ final class WebViewModel: NSObject, ObservableObject {
         sv.verticalScrollIndicatorInsets.bottom = h
     }
 
-    func load(_ url: URL) { webView.load(URLRequest(url: url)) }
+    /// 개념글 목록 주소인지 (모바일 recommend=1 / PC exception_mode=recommend)
+    static func isRecommendQuery(_ q: String?) -> Bool {
+        guard let q else { return false }
+        return q.contains("recommend=1") || q.contains("exception_mode=recommend")
+    }
+
+    /// 모바일 디시 주소(m.dcinside.com)를 PC 디시 주소(gall.dcinside.com / www.dcinside.com)로 변환
+
+    /// 새 글은 PC 글쓰기 페이지에서 올리면 서버 검사에 거절되는 일이 반복됨 → 유동·고닉 모두 정식 앱과 같은 모바일 글쓰기 페이지를 씀
+    /// (글 목록·글 보기·댓글·글 수정은 PC 그대로)
+    private static func usesMobileWrite(_ url: URL) -> Bool {
+        PlatformURL.isNewWrite(url) && !PCWrite.enabled
+    }
+
+
+    static func toPCURL(_ url: URL) -> URL {
+        if usesMobileWrite(url) { return PlatformURL.mobile(url) }
+        guard url.host?.lowercased() == "m.dcinside.com" else { return url }
+        let parts = url.path.split(separator: "/").map(String.init)
+        if parts.isEmpty { return url }      // 홈은 모바일 화면 그대로
+        if parts[0] == "gallog", parts.count >= 2 {
+            return URL(string: "https://gallog.dcinside.com/\(parts[1])") ?? url
+        }
+        let q = url.query.map { "&" + $0 } ?? ""
+        if parts[0] == "board", parts.count >= 2 {
+            let gid = parts[1]
+            if parts.count >= 3, parts[2].allSatisfy(\.isNumber) {
+                return URL(string: "https://gall.dcinside.com/board/view/?id=\(gid)&no=\(parts[2])\(q)") ?? url
+            }
+            return URL(string: "https://gall.dcinside.com/board/lists/?id=\(gid)\(q)") ?? url
+        }
+        if parts[0] == "mini", parts.count >= 2 {
+            let gid = parts[1]
+            if parts.count >= 3, parts[2].allSatisfy(\.isNumber) {
+                return URL(string: "https://gall.dcinside.com/mini/board/view/?id=\(gid)&no=\(parts[2])\(q)") ?? url
+            }
+            return URL(string: "https://gall.dcinside.com/mini/board/lists/?id=\(gid)\(q)") ?? url
+        }
+        if parts[0] == "person", parts.count >= 2 {
+            let gid = parts[1]
+            if parts.count >= 3, parts[2].allSatisfy(\.isNumber) {
+                return URL(string: "https://gall.dcinside.com/person/board/view/?id=\(gid)&no=\(parts[2])\(q)") ?? url
+            }
+            return URL(string: "https://gall.dcinside.com/person/board/lists/?id=\(gid)\(q)") ?? url
+        }
+        if parts[0] == "write", parts.count >= 2 {
+            return URL(string: "https://gall.dcinside.com/board/write/?id=\(parts[1])") ?? url
+        }
+        if parts[0] == "writemini", parts.count >= 2 {
+            return URL(string: "https://gall.dcinside.com/mini/board/write/?id=\(parts[1])") ?? url
+        }
+        if parts[0] == "writepr", parts.count >= 2 {
+            return URL(string: "https://gall.dcinside.com/person/board/write/?id=\(parts[1])") ?? url
+        }
+        return url
+    }
+
+    func load(_ url: URL) {
+        WebViewContainer.heal(self)      // 홈 버튼 등으로 새로 열 때 빠진 웹뷰가 있으면 되돌림
+        var target = Self.toPCURL(url)
+        // 현재 보고 있는 페이지가 마이너 갤러리(/mgallery/)인데 같은 갤러리 ID로 /board/ 주소가 들어온 경우 /mgallery/board/로 자동 보정
+        if target.host?.lowercased() == "gall.dcinside.com",
+           target.path.hasPrefix("/board/"),
+           let cur = webView.url, cur.path.hasPrefix("/mgallery/"),
+           let curID = Gallery.parse(cur)?.id,
+           let targetID = Gallery.parse(target)?.id,
+           DCGalleryID.bare(curID) == DCGalleryID.bare(targetID),
+           var comps = URLComponents(url: target, resolvingAgainstBaseURL: false) {
+            comps.path = "/mgallery" + comps.path
+            if let fixed = comps.url { target = fixed }
+        }
+        // PC 글쓰기 양식에는 연 시점의 IP·확인 값(user_ip·block_key)이 박혀 있음 → 저장해 둔 것을 쓰지 않고 늘 새로 받음
+        if target.host?.lowercased() == "gall.dcinside.com", target.path.hasSuffix("/board/write/") || target.path.hasSuffix("/board/write") {
+            webView.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData))
+        } else {
+            webView.load(URLRequest(url: target))
+        }
+    }
     /// 댓글 링크 선택 창에서 '대댓글 달기'
     // MARK: - 앱 댓글 입력창
 
@@ -673,13 +760,22 @@ final class WebViewModel: NSObject, ObservableObject {
         }
         if s.hasCode && s.code.trimmingCharacters(in: .whitespaces).isEmpty { showToast("코드를 입력해 주세요"); return }
         s.sending = true
+        lastSubmitDraftKey = s.draftKey
+        beginPCComment(s)
         Task {
             await reattachCompose(s)
             if s.leftPage { return }      // 보내기 전에 다른 글로 감 → 새 글의 댓글칸에 올리지 않음 (안내·보관은 이동할 때 함)
             let r = await call("return window.__dcapp ? window.__dcapp.cmtSubmit(p) : 'none';", composeArgs(s)) as? String
             if s.leftPage { return }
+            if r != "sent" { endPCComment() }
             switch r {
             case "sent":
+                if pcComment != nil {
+                    // 입력창은 닫고 아래 입력 칸에 '등록 중'을 보임 (정식 앱처럼)
+                    if commentCompose === s { closeComposerForCheck(clearDraft: false) }
+                    backgroundCommentStatus = "댓글 등록 중…"
+                    return
+                }
                 // 성공하면 'cmtok'으로 닫힘. 응답이 없으면(디시가 입력 오류 안내만 띄운 경우 등) 입력창을 다시 쓸 수 있게
                 try? await Task.sleep(for: Self.commentSendFallback)
                 if commentCompose === s { s.sending = false }
@@ -705,6 +801,58 @@ final class WebViewModel: NSObject, ObservableObject {
     private var sendingComments: Set<String> = []
     /// 보낸 페이지를 벗어난 뒤 끝난 등록의 결과 (뒤로 가기로 그 페이지가 되살아나면 알려 줌)
     private var finishedComments: [String: CommentSendResult] = [:]
+
+    // MARK: PC 화면의 댓글 등록 (디시 페이지가 직접 보냄 → 끝날 때까지 그 페이지를 붙잡아 둠)
+
+    private struct PCComment { let id = UUID(); let pageKey: String }
+    private var pcComment: PCComment?
+    /// 등록 중에 누른 이동 (끝나면 이어서 감)
+    private var heldNavigation: (url: URL, back: Bool)?
+
+    private func beginPCComment(_ s: CommentComposeSession) {
+        guard webView.url?.host == "gall.dcinside.com" else { return }
+        CommentDraftStore.save(s)      // 실패해도 쓰던 글이 남게 (성공하면 지움)
+        watchPCComment()
+    }
+
+    private func watchPCComment() {
+        let job = PCComment(pageKey: CommentDraftStore.pageKey(webView.url))
+        pcComment = job
+        Task {
+            try? await Task.sleep(for: .seconds(20))
+            if pcComment?.id == job.id { endPCComment(failed: "댓글 등록 응답이 없어요\n올라갔는지 확인해 주세요. 쓰던 내용은 남아 있어요") }
+        }
+    }
+
+    /// failed: 실패했을 때 알릴 말 (디시가 안내창을 띄우는 경우 등은 nil)
+    private func endPCComment(failed: String? = nil) {
+        guard pcComment != nil else { return }
+        pcComment = nil
+        backgroundCommentStatus = nil
+        if let failed { showToast(failed) }
+        endHeldNavigation()
+    }
+
+    /// 등록 중에 붙잡아 둔 이동을 이어서 감
+    private func endHeldNavigation() {
+        guard let next = heldNavigation else { return }
+        heldNavigation = nil
+        Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            if next.back, let item = webView.backForwardList.backList.last(where: { $0.url == next.url }) { _ = webView.go(to: item) }
+            else { load(next.url) }
+        }
+    }
+
+    /// 등록 중에 다른 글·목록으로 가려 하면 잠깐 붙잡음 (true면 이번 이동은 취소)
+    private func holdForPCComment(_ action: WKNavigationAction) -> Bool {
+        guard let job = pcComment, action.targetFrame?.isMainFrame ?? false, let url = action.request.url,
+              url.scheme == "https", action.request.httpMethod == "GET",
+              CommentDraftStore.pageKey(url) != job.pageKey else { return false }
+        heldNavigation = (url, action.navigationType == .backForward)
+        showToast("댓글 등록 중이에요. 끝나면 이동할게요")
+        return true
+    }
 
     /// 등록 중인 입력창을 두고 다른 글로 감
     private func leaveSendingComposer(_ c: CommentComposeSession) {
@@ -738,6 +886,9 @@ final class WebViewModel: NSObject, ObservableObject {
         backgroundCommentStatus = "댓글 등록 중…"
         composer?.jobID = id
         Task {
+            await releaseVPN(for: Self.vpnKey(page))
+            let send = AppTunnelManager.shared.beginSend()
+            defer { AppTunnelManager.shared.endSend(send) }
             let result = await CommentSender.send(job, dataStore: dataStore) { [weak self] status in
                 self?.backgroundCommentStatus = status
             }
@@ -813,7 +964,7 @@ final class WebViewModel: NSObject, ObservableObject {
         // 전송 쪽(CommentSender)이 이미 점점 늘어나는 간격으로 오래 재시도한 뒤에도 429·연결 오류로 끝났을 때만, 마지막으로 한 번 세션(쿠키·CSRF)을 갱신하고 다시 보냄.
         // 갱신은 숨은 웹뷰로 원글을 한 번 받는 것뿐 (보던 화면은 건드리지 않음. 새로고침을 거듭하면 요청만 늘어 제한이 길어짐)
         let reload429Retries = info["reload429Retries"] as? Int ?? 0
-        let retryableCommentFailure = !result.succeeded && (result.exhausted429 || result.status == 429 || result.status == 0 || result.status >= 500)
+        let retryableCommentFailure = !result.succeeded && !result.maybeSent && (result.exhausted429 || result.status == 429 || result.status == 0 || result.status >= 500)
         if retryableCommentFailure && reload429Retries < 1 {
             let nextTry = reload429Retries + 1
             let store = webView.configuration.websiteDataStore
@@ -823,6 +974,8 @@ final class WebViewModel: NSObject, ObservableObject {
             let bg = BackgroundTaskBox("dcapp.comment.reload429")
             Task { @MainActor in
                 var updatedJob = job
+                let send = AppTunnelManager.shared.beginSend()
+                defer { AppTunnelManager.shared.endSend(send) }
                 try? await Task.sleep(for: .seconds(3))      // 제한이 풀리도록 잠깐 쉬었다가 갱신
                 if let csrf = await CommentSender.refreshPageAndCSRF(url: job.pageURL, dataStore: store, userAgent: job.userAgent) {
                     updatedJob.headers["X-CSRF-TOKEN"] = csrf
@@ -840,7 +993,8 @@ final class WebViewModel: NSObject, ObservableObject {
         // 다른 글로 넘어가는 중이면 옛 페이지는 화면 정리만 하게 함(late) — 알림·작성 기록은 앱이 함 (두 번 기록되지 않게)
         let delivered = await deliverCommentResult(id, result, late: !samePost)
         if delivered && samePost {      // 화면 처리(입력창 닫기·목록 새로 받기·실패 안내·429 재시도)는 페이지가 함
-            if result.rejected { showToast("댓글이 등록되지 않았어요\n다시 등록을 눌러 주세요") }
+            if !result.succeeded, IPBlock.matches(result.failureCause) { handleIPBlock(result.failureCause, .comment) }
+            else if result.rejected { showToast("댓글이 등록되지 않았어요\n다시 등록을 눌러 주세요") }
             else if result.exhausted429 { showToast("요청이 많아 댓글 등록이 제한됐어요\n잠시 후 다시 시도해 주세요") }
             else if !result.succeeded, !result.failureCause.isEmpty,
                     result.failureCause != "captcha", !result.failureCause.contains("코드") {
@@ -898,7 +1052,10 @@ final class WebViewModel: NSObject, ObservableObject {
         default: reason = "서버가 받지 않았어요 (\(result.status))"
         }
         let detail = title + "\n" + reason + (kept ? "\n쓴 내용은 보관했어요" : "")
-        if samePost {
+        if IPBlock.matches(result.failureCause) {
+            let page = job.pageURL
+            handleIPBlock(result.failureCause, title: title, gallery: Self.vpnKey(page), samePost ? .comment : .reopen { [weak self] in self?.load(page) })
+        } else if samePost {
             showToast(detail, seconds: 6)
         } else {
             // 다른 글로 옮긴 뒤 실패: 눌러서 그 글로 돌아감
@@ -993,38 +1150,29 @@ final class WebViewModel: NSObject, ObservableObject {
             s.sending = false
             showToast("댓글 기능을 아직 준비 중이에요. 잠시 뒤 다시 눌러 주세요")
         case "check":
-            showToast("Cloudflare 체크박스를 누른 뒤 글자콘을 다시 등록해 주세요")
+            showToast("Cloudflare 체크박스를 눌러 주세요\n체크하면 글자콘이 자동으로 등록돼요")
             closeComposerForCheck(clearDraft: false)
         default:
             s.sending = false
-            showToast("글자콘을 올리지 못했어요")
+            let msg = r.hasPrefix("err:") ? String(r.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            showToast(msg.isEmpty ? "글자콘을 올리지 못했어요" : msg, seconds: 6)
         }
         return false
     }
 
-    /// 대왕콘 사용권 상태 (조건을 채웠으면 디시가 이 조회에서 바로 발급). 확인 실패면 nil
-    func dcconBigStatus() async -> DcconBigStatus? {
-        guard let d = await call("return window.__dcapp ? await window.__dcapp.dcconBigStatus() : null;") as? [String: Any] else { return nil }
-        func int(_ k: String) -> Int { (d[k] as? NSNumber)?.intValue ?? 0 }
-        return DcconBigStatus(loggedIn: d["loggedIn"] as? Bool ?? false, issued: d["issued"] as? Bool ?? false, ok: d["ok"] as? Bool ?? false,
-                              expire: int("expire"), cause: d["cause"] as? String ?? "",
-                              articles: int("articles"), comments: int("comments"),
-                              articleLimit: int("articleLimit"), commentLimit: int("commentLimit"), days: int("days"))
-    }
-
     /// 앱 입력창에서 고른 디시콘을 바로 댓글로 등록 (디시콘 댓글은 글자 없이 디시콘만 올라감)
-    /// `first`가 있으면 더블콘(두 개를 한 댓글에), `big`이면 대왕콘
     func sendCommentDccon(_ item: DcconItem, first: DcconItem? = nil, big: Bool = false) async -> Bool {
         guard let s = commentCompose, !s.sending, commentIdentityOK(s) else { return false }
         s.sending = true
         await reattachCompose(s)
         if s.leftPage { return false }
-        var opt: [String: Any] = ["big": big]
-        if let first { opt["first"] = ["pkg": first.pkg, "detail": first.detail] }
-        let args: [String: Any] = ["p": ["nick": s.nick, "pw": s.pw, "code": s.code], "k": item.pkg, "d": item.detail, "o": opt]
-        let r = await call("return window.__dcapp ? window.__dcapp.composeDcconSend(p, k, d, o) : 'none';", args) as? String ?? "none"
+        let option: [String: Any] = ["big": big, "first": first.map { ["pkg": $0.pkg, "detail": $0.detail] as Any } ?? NSNull()]
+        let args: [String: Any] = ["p": ["nick": s.nick, "pw": s.pw, "code": s.code], "k": item.pkg, "d": item.detail, "o": option]
+        beginPCComment(s)
+        let r = await call("return window.__dcapp ? await window.__dcapp.composeDcconSend(p, k, d, o) : 'none';", args) as? String ?? "none"
+        endPCComment()      // PC 디시콘 등록은 디시 응답까지 기다렸다 돌아옴
         if s.leftPage { return false }
-        if r == "sent" { RecentDccon.add([first, item].compactMap { $0 }) }
+        if r == "sent" || r == "check" { RecentDccon.add([first, item].compactMap { $0 }) }
         switch r {
         case "sent":
             Task {
@@ -1040,13 +1188,33 @@ final class WebViewModel: NSObject, ObservableObject {
             s.sending = false
             showToast("댓글 기능을 아직 준비 중이에요. 잠시 뒤 다시 눌러 주세요")
         case "check":
-            showToast("Cloudflare 체크박스를 누른 뒤 디시콘을 다시 골라 주세요")
+            showToast("Cloudflare 체크박스를 눌러 주세요\n체크하면 디시콘이 자동으로 등록돼요")
             closeComposerForCheck(clearDraft: false)
         default:
             s.sending = false
-            showToast("디시콘을 올리지 못했어요")
+            if r.hasPrefix("err:") {
+                let msg = String(r.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+                showToast(msg.isEmpty ? "디시콘을 올리지 못했어요" : msg, seconds: 6)
+            } else if r == "gone" {
+                showToast("댓글 칸을 못 찾았어요. 댓글을 다시 눌러 주세요")
+            } else {
+                showToast("디시콘을 올리지 못했어요 (\(r))")
+            }
         }
         return false
+    }
+
+    /// 대왕콘 사용권 상태 (로그인한 식별 코드에게만 있음)
+    func dcconBigStatus() async -> DcconBigStatus? {
+        guard let r = await call("return window.__dcapp ? await window.__dcapp.dcconBig() : null;") as? [String: Any] else { return nil }
+        func number(_ key: String) -> Int { (r[key] as? NSNumber)?.intValue ?? 0 }
+        return DcconBigStatus(has: r["has"] as? Bool ?? false, loggedIn: r["login"] as? Bool ?? false, enabled: r["status"] as? String == "enabled",
+                              expire: number("expire"), articles: number("article"), comments: number("comment"))
+    }
+
+    /// 대왕콘 사용권 발급. 성공하면 만료 시각(초), 실패하면 0
+    func issueDcconBig() async -> Int {
+        (await call("return window.__dcapp ? await window.__dcapp.dcconBigIssue() : 0;") as? NSNumber)?.intValue ?? 0
     }
 
     /// 컨트롤바 '댓글작성': 글 아래 댓글 칸을 누른 것과 같이 앱 댓글 입력창을 연다
@@ -1066,7 +1234,6 @@ final class WebViewModel: NSObject, ObservableObject {
 
     func replyToPendingComment() {
         commentLink = nil
-        commentLinkChoices = []
         Task { _ = await call("return window.__dcapp ? window.__dcapp.replyPending() : false;") }
     }
     /// 뒤로가기: 지나온 페이지를 거꾸로 짚어서 '돌아갈 만한' 가장 최근 페이지로 바로 감
@@ -1135,10 +1302,29 @@ final class WebViewModel: NSObject, ObservableObject {
     private var pendingModifyReturn: (url: URL, at: Date)?
     /// 분할 화면: 새 글을 등록하고 목록으로 돌아오면 그 글을 오른쪽에서 열기 위한 연결 (true면 처리함)
     var openWrittenPost: ((URL) -> Bool)?
+    /// 오른쪽(글) 화면에서 올린 글·수정이 끝나 갤러리 목록으로 온 경우: 목록은 왼쪽 화면에 (url = 지금 목록, title = 새 글 제목, modify = 고친 글). true면 처리함
+    var writeEndedOnList: ((_ url: URL, _ title: String, _ modify: URL?) -> Bool)?
     /// 분할 화면에서 접어 오른쪽 글 화면을 한 화면으로 쓰는 중, 글에서 뒤로 가면 (글끼리 거슬러 가지 않고) 목록 화면으로 — true면 처리함
     var backToListHandler: (() -> Bool)?
     /// 분할 화면 오른쪽(글) 화면의 '글목록' 버튼: 왼쪽 목록 화면을 이 글의 갤러리 목록으로 (url = 그 갤러리 목록 주소)
     var showListInMain: ((URL) -> Void)?
+    /// 글 칸(분할 오른쪽, 접은 듀오의 글 화면)에서 목록·검색을 열면 목록 칸에서. true면 처리함 (글 칸이 아닐 때는 false)
+    var openListInMain: ((URL) -> Bool)?
+    /// 분할 오른쪽 칸의 뒤로: 돌아갈 곳이 다른 갤러리의 옛 글이면 거기로 가지 않음. true면 처리함
+    var skipOtherGalleryBack: ((_ back: URL) -> Bool)?
+
+    /// 갤러리 목록·검색·홈 주소인지 (글·글쓰기·삭제 화면은 아님)
+    static func isListURL(_ url: URL) -> Bool {
+        if isDCHomeURL(url) { return true }
+        let pc = toPCURL(url)
+        return pc.host?.lowercased() == "gall.dcinside.com" && pc.path.contains("/board/lists")
+    }
+
+    /// 앱 버튼·메뉴로 목록·검색·글을 열 때
+    func open(listOrPost url: URL) {
+        if Self.isListURL(url), openListInMain?(url) == true { return }
+        load(url)
+    }
     static let postReadNotification = Notification.Name("DCPostRead")
     /// 분할 화면의 오른쪽(글) 화면인지 — 뒤로 갈 곳이 없어도 글 목록으로 가지 않음
     var isDetailPane = false {
@@ -1164,9 +1350,12 @@ final class WebViewModel: NSObject, ObservableObject {
         let col: Bool      // 옆 세로 줄 여백 (줄 쪽 끝에 닿을 때)
         let flip: Bool     // 줄이 왼쪽에 있음 (뒤집힌 여백)
         let flipR: Bool    // 뒤집힌 줄의 오른쪽 여백 (오른쪽 끝에도 닿을 때)
+        var released = false   // 컨트롤바를 접어 옆 줄까지 쓰는 중
     }
 
     var duoFlags: DuoFlags {
+        // 컨트롤바를 접어 둔 동안에는 옆 세로 줄을 비우지 않고 끝까지 씀 (펼치면 다시 비움). 일반 아이폰의 노치 여백은 여기와 무관
+        if BrowserView.duoColumnReleased { return DuoFlags(col: false, flip: false, flipR: false, released: true) }
         let (left, right): (Bool, Bool)
         if isSplitListPane {
             (left, right) = (true, false)
@@ -1184,15 +1373,34 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 이 웹 화면의 왼쪽·오른쪽이 화면(창의 안전 영역) 끝에 닿아 있는지. 창을 알 수 없으면 둘 다 닿은 것으로 봄
     private func screenEdgeContact() -> (left: Bool, right: Bool) {
         guard let win = webView.window else { return (true, true) }
-        let f = webView.convert(webView.bounds, to: win)
+        let f = hostFrame(in: win)
         let safe = win.safeAreaInsets
         return (f.minX <= win.bounds.minX + safe.left + 2, f.maxX >= win.bounds.maxX - safe.right - 2)
     }
 
+    /// 웹뷰가 놓인 자리 (PC 글쓰기가 웹뷰를 옮겨 둔 동안에도 제자리로 셈)
+    private func hostFrame(in win: UIWindow) -> CGRect {
+        let host: UIView = webView.superview ?? webView
+        return host.convert(host.bounds, to: win)
+    }
+
+    /// 새 페이지에 넣는 설정(user script)에 마지막으로 담은 여백 설정
+    private var installedDuo: DuoFlags?
+
     /// 화면 자리(분할·회전)가 바뀌면 여백 설정만 다시 보냄 (페이지는 새로 불러오지 않음)
     func pushDuoFlags() {
+        // 뒤에 있는 동안에는 안전 영역이 0으로 읽혀 '여백 없음'이 될 수 있음 → 보내지 않고 다시 앞에 올 때 보냄
+        guard UIApplication.shared.applicationState != .background else { return }
         let f = duoFlags
-        webView.evaluateJavaScript("window.__dcapp && window.__dcapp.setDuo(\(f.col), \(f.flip), \(f.flipR)); true", completionHandler: nil)
+        // 다음에 여는 페이지도 같은 설정으로 시작하게. 지금 페이지에만 보내면, 앱 시작처럼 값이 정해지기 전에 만든 '여백 없음'이 페이지마다 다시 적용됨
+        if f != installedDuo { installUserScript() }
+        var safeL = 0, safeR = 0
+        if !f.released, let win = webView.window {
+            let frame = hostFrame(in: win), inset = win.safeAreaInsets
+            safeL = Int(max(0, win.bounds.minX + inset.left - frame.minX).rounded())
+            safeR = Int(max(0, frame.maxX - (win.bounds.maxX - inset.right)).rounded())
+        }
+        webView.evaluateJavaScript("window.__dcapp && window.__dcapp.setDuo(\(f.col), \(f.flip), \(f.flipR), \(safeL), \(safeR), \(f.released)); true", completionHandler: nil)
     }
 
     /// 지금 화면이 갤러리 글 목록인지 (글 보기·글쓰기 화면은 아님)
@@ -1225,19 +1433,43 @@ final class WebViewModel: NSObject, ObservableObject {
                 ratio: max(1.1, 1.5 + d * 0.4))        // 2.3배 … 1.1배
     }
 
+    private var swipeJudge = SwipeBackJudge()
+    /// 사용자가 마지막으로 위아래로 스크롤한(관성 포함) 시각
+    fileprivate var lastVerticalScrollAt = Date.distantPast
+    private var lastVerticalOffset: CGFloat = 0
+
+    /// 손가락을 대는 순간의 상태를 적어 둠: 스크롤 중·직후에 댄 손가락은 뒤로가기로 보지 않음 (왼쪽 끝에서 시작하면 예외)
+    /// 손가락을 댄 자리 (문서 좌표, CSS px)
+    private var swipeStartPage = CGPoint.zero
+
+    fileprivate func prepareSwipe(startX: CGFloat, content: CGPoint) {
+        let zoom = max(webView.scrollView.zoomScale, 0.01)
+        swipeStartPage = CGPoint(x: content.x / zoom, y: content.y / zoom)
+        let sv = webView.scrollView
+        let scrolling = sv.isDecelerating || Date().timeIntervalSince(lastVerticalScrollAt) < SwipeBackJudge.scrollCooldown
+        swipeJudge = SwipeBackJudge(ratio: Self.swipeThresholds.ratio, blocked: scrolling && startX >= SwipeBackJudge.edgeWidth)
+    }
+
     @objc private func handleSwipe(_ g: UIPanGestureRecognizer) {
         if g.state == .began { swipeStartX = g.location(in: webView).x }
+        if g.state == .began || g.state == .changed {
+            let t = g.translation(in: webView)
+            swipeJudge.move(x: t.x, y: t.y)
+        }
         guard g.state == .ended, Self.customSwipeEnabled else { return }
         // 화면 어디서 시작하든 오른쪽으로 쓸면 뒤로가기
         let t = g.translation(in: webView)
         let v = g.velocity(in: webView)
         let th = Self.swipeThresholds
-        guard t.x > abs(t.y) * th.ratio,
-              t.x > th.distance || (t.x > th.distance / 2 && v.x > th.flickSpeed) else { return }
+        guard swipeJudge.accepts(x: t.x, y: t.y, velocityX: v.x, distance: th.distance, flickSpeed: th.flickSpeed) else { return }
         guard canSwipeBack else { return }
+        // 영상을 전체 화면으로 보는 중의 끌기는 영상 조작
+        if #available(iOS 16.0, *), webView.fullscreenState != .notInFullscreen { return }
+        let start = swipeStartPage
         Task {
             // 말머리 탭처럼 가로로 스크롤되는 곳에서 시작한 스와이프, 글자를 선택(드래그)하는 중의 스와이프는 무시
-            let skip = await call("return window.__dcapp ? (window.__dcapp.lastTouchInHScroll() || window.__dcapp.textSelecting()) : false;") as? Bool ?? false
+            let skip = await call("var d = window.__dcapp; return d ? (d.lastTouchInHScroll() || d.textSelecting() || !!(d.seekAt && d.seekAt(x, y))) : false;",
+                                  ["x": Double(start.x), "y": Double(start.y)]) as? Bool ?? false
             guard !skip else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             swipeBack()
@@ -1252,8 +1484,8 @@ final class WebViewModel: NSObject, ObservableObject {
               var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         let items = c.queryItems ?? []
         if items.contains(where: { $0.name == "serval" || $0.name == "s_keyword" }) { return nil }   // 검색 결과는 제외
-        guard let head = items.first(where: { $0.name == "headid" })?.value, !head.isEmpty else { return nil }
-        let rest = items.filter { $0.name != "headid" && $0.name != "page" }
+        guard let head = items.first(where: { $0.name == "headid" || $0.name == "search_head" })?.value, !head.isEmpty else { return nil }
+        let rest = items.filter { $0.name != "headid" && $0.name != "search_head" && $0.name != "page" }
         c.queryItems = rest.isEmpty ? nil : rest
         c.fragment = nil
         return c.url
@@ -1278,7 +1510,7 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 개념글 목록 2페이지 이상이면 바로 앞 페이지 주소
     private var recommendPrevPageURL: URL? {
-        guard let url = webView.url, url.query?.contains("recommend=1") == true,
+        guard let url = webView.url, Self.isRecommendQuery(url.query),
               SavedPostStore.postInfo(url) == nil,
               var c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let page = c.queryItems?.first(where: { $0.name == "page" })?.value.flatMap(Int.init), page > 1 else { return nil }
@@ -1294,7 +1526,7 @@ final class WebViewModel: NSObject, ObservableObject {
             let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func v(_ n: String) -> String { q.first { $0.name == n }?.value ?? "" }
             let page = v("page").isEmpty ? "1" : v("page")
-            return "\(g.id)|\(g.kind)|\((u.query?.contains("recommend=1") == true))|\(v("headid"))\(v("search_head"))|\(v("serval"))\(v("s_keyword"))|\(page)"
+            return "\(g.id)|\(g.kind)|\(Self.isRecommendQuery(u.query))|\(v("headid"))\(v("search_head"))|\(v("serval"))\(v("s_keyword"))|\(page)"
         }
         if let target = backTarget(), let a = key(target.url), a == key(url) { goBack() } else { load(url) }
     }
@@ -1311,7 +1543,7 @@ final class WebViewModel: NSObject, ObservableObject {
 
     private func noteLinkBetweenPosts(_ action: WKNavigationAction) {
         guard action.navigationType == .linkActivated, let to = action.request.url,
-              let toKey = PostKey.from(to), let fromKey = webView.url.flatMap(PostKey.from), fromKey != toKey else { return }
+              let toKey = PostKey.from(Self.toPCURL(to)), let fromKey = webView.url.flatMap(PostKey.from), fromKey != toKey else { return }
         linkedPosts.insert(toKey)
     }
 
@@ -1332,12 +1564,13 @@ final class WebViewModel: NSObject, ObservableObject {
         if backAlongPostLink() { return }
         if let handler = backToListHandler, webView.url.flatMap({ PostKey.from($0) }) != nil, handler() { return }
         if isDetailPane {
+            if let back = webView.backForwardList.backItem?.url, skipOtherGalleryBack?(back) == true { return }
             if webView.canGoBack { webView.goBack() }
             return
         }
         if let prev = recommendPrevPageURL {
             openListGoingBack(prev)        // 개념글 2페이지 이상 → 그 전 페이지 (전체글로 가지 않음)
-        } else if let url = webView.url, url.query?.contains("recommend=1") == true,
+        } else if let url = webView.url, Self.isRecommendQuery(url.query),
            let g = Gallery.parse(url), SavedPostStore.postInfo(url) == nil {
             // 개념글 목록에서 → 같은 갤러리의 전체글로
             openListGoingBack(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
@@ -1348,7 +1581,7 @@ final class WebViewModel: NSObject, ObservableObject {
         } else if let g = postGalleryOnBack {
             if let target = backTarget() {
                 let targetG = Gallery.parse(target.url)
-                // targetG.id는 갤러리 아이디만, g.id는 "종류:아이디" → 아이디와 종류를 따로 비교
+                // targetG.id는 갤러리 아이디만, g.id는 "종류:아이디" → 아이디와 종류를 따로 비교 (통째로 비교하면 늘 '다른 갤러리'가 돼 목록을 새로 엶)
                 let isSameGallery = targetG?.id == g.galleryID && targetG?.kind == g.kind
                 let targetQuery = target.url.query ?? ""
                 let isSearchQuery = targetQuery.contains("serval=")
@@ -1360,17 +1593,18 @@ final class WebViewModel: NSObject, ObservableObject {
                     || target.url.host?.hasPrefix("search.") == true
                     || isSearchQuery
                     || target.url.path.contains("/gallog")
+                    || target.url.host == "gallog.dcinside.com"
                     || Self.isDCHomeURL(target.url)
                 if isSameGallery || isSpecialSource {
                     goBack()      // 보던 같은 갤러리 목록·실베·검색·갤로그·홈으로 정상 복귀
                 } else {
                     // 알림·링크 등으로 다른 갤러리에서 바로 넘어온 글이면 이전에 들렀던 엉뚱한 갤러리가 아니라 현재 글의 갤러리 목록으로 이동
-                    let fromRecommend = webView.url?.query?.contains("recommend=1") == true
+                    let fromRecommend = Self.isRecommendQuery(webView.url?.query)
                     load(fromRecommend ? g.recommendURL : g.url)
                 }
             } else {
                 // 돌아갈 곳이 없으면 (알림·링크로 바로 열었을 때 등) 갤러리 목록 1페이지로, 개념글에서 온 글이면 개념글로
-                let fromRecommend = webView.url?.query?.contains("recommend=1") == true
+                let fromRecommend = Self.isRecommendQuery(webView.url?.query)
                 load(fromRecommend ? g.recommendURL : g.url)
             }
         } else {
@@ -1408,14 +1642,21 @@ final class WebViewModel: NSObject, ObservableObject {
     private func startNetworkMonitor() {
         let m = NWPathMonitor()
         m.pathUpdateHandler = { [weak self] path in
-            guard path.status == .satisfied else { return }
+            guard path.status == .satisfied else {
+                // 비행기 모드 등으로 끊기면 다시 붙을 때 IP가 바뀔 수 있음 (와이파이·셀룰러 종류는 그대로)
+                Task { @MainActor [weak self] in
+                    Self.networkChangedSinceWrite = true
+                    self?.writePageDirty = true
+                }
+                return
+            }
             let kind = path.usesInterfaceType(.wifi) ? "wifi"
                 : path.usesInterfaceType(.cellular) ? "cell" : "other"
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let prev = self.lastNetworkKind
                 self.lastNetworkKind = kind
-                if let prev, prev != kind { Self.networkChangedSinceWrite = true }      // 글쓰기를 열지 않은 사이에 바뀐 것도 기억 (다음 글쓰기 진입 때 새로 받음)
+                if let prev, prev != kind { Self.networkChangedSinceWrite = true; self.writePageDirty = true }      // 글쓰기를 열지 않은 사이에 바뀐 것도 기억 (다음 글쓰기 진입 때 새로 받음)
                 guard let prev, prev != kind,
                       let s = self.nativeWrite, !s.submitting, !s.showingWeb,
                       let cur = self.webView.url,
@@ -1456,15 +1697,24 @@ final class WebViewModel: NSObject, ObservableObject {
     private func installUserScript() {
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
+        installedDuo = duoFlags
         let source = "window.__DCAPP_CONFIG__ = \(scriptConfigJSON);\n" + ContentScript.source
         // 본문이 앱 스타일 없이 잠깐 보이는 것 막기 (문서 맨 처음에 본문을 가려 두고, 스타일이 붙으면 풂)
         controller.addUserScript(WKUserScript(source: ContentScript.preload, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: PCMirror.preload, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: DcconShop.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // 알림 주소 찾기용 네트워크 기록 (페이지 맨 처음에 넣어야 처음부터 기록됨)
         controller.addUserScript(WKUserScript(source: "window.__dcappSplitDetail = \(isDetailPane);\n" + ContentScript.netLog, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         // 웹페이지가 화면 옆 안전 영역(듀오의 시계·카메라 줄)을 비워두지 않고 끝까지 쓰도록
         controller.addUserScript(WKUserScript(source: Self.viewportFitCover, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        // 저장해 둔 유동 닉·비밀번호: 각 스크립트가 받자마자 전역에서 지움 (페이지의 다른 스크립트가 읽지 못하게)
+        let anon = "window.__DCAPP_ANON__ = \(FilterStore.anonScriptJSON);\n"
+        // PC웹(gall.dcinside.com / www.dcinside.com) 모바일 반응형 레이아웃 및 라이트/다크 테마 변환
+        controller.addUserScript(WKUserScript(source: anon + PCMirror.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: anon + PCAdapter.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         // 앱 자체 광고 차단 (광고 서버 요청 막기)
+        YouTubeAds.install(to: controller)
         AdBlock.apply(to: controller)
         appliedFilterVersion = AdFilterStore.shared.version      // 원격 필터가 바뀌면 다음 페이지 시작 때 다시 붙임
     }
@@ -1491,7 +1741,11 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 크기가 바뀐 뒤 웹 화면을 새 크기로 다시 배치 (돌린 뒤 비어 보이는 일 대비)
     func nudgeLayout() {
         // 웹뷰가 들어 있는 상자의 현재 크기에 맞추고, 웹 화면(스크롤 영역 포함)을 다시 배치
-        if let sv = webView.superview { webView.frame = sv.bounds }
+        // frame 대신 bounds·center: PC 글쓰기가 웹뷰를 옮겨 둔(transform) 동안에도 크기가 어긋나지 않음
+        if let sv = webView.superview {
+            webView.bounds = CGRect(origin: webView.bounds.origin, size: sv.bounds.size)
+            webView.center = CGPoint(x: sv.bounds.midX, y: sv.bounds.midY)
+        }
         webView.setNeedsLayout()
         webView.scrollView.setNeedsLayout()
         webView.evaluateJavaScript("window.dispatchEvent(new Event('resize')); true", completionHandler: nil)
@@ -1765,6 +2019,7 @@ final class WebViewModel: NSObject, ObservableObject {
     private var loginRestoreDeadline: Date?
     /// 로그아웃으로 글쓰기 페이지를 다시 열었을 때, 앱 글쓰기 화면은 두고 양식 정보만 다시 읽기
     private var nativeWriteNeedsReread = false
+    private var writePageDirty = false
     /// 마지막으로 본 글쓰기 페이지 주소 (웹 프로세스가 종료돼 url이 비었을 때 복구용)
     private var lastWriteURL: URL?
     /// 웹 프로세스가 종료돼 글쓰기 페이지를 다시 여는 중 (이 화면·주소). 페이지가 다시 열리면 양식만 다시 읽고,
@@ -1819,14 +2074,14 @@ final class WebViewModel: NSObject, ObservableObject {
     }
 
     private func insertPosted(id: String, section: String) async {
-        guard let url = webView.url, url.host == "m.dcinside.com", SavedPostStore.postInfo(url) == nil,
-              AutoImageStore.writeGalleryID(from: url) == nil, let g = Gallery.parse(url), DCGalleryID.bare(g.id) == id,
+        guard let url = webView.url, url.host == "gall.dcinside.com", url.path.contains("/board/lists"),
+              let g = Gallery.parse(url), DCGalleryID.bare(g.id) == id,
               (g.kind == .mini ? "mini" : (g.kind == .person ? "person" : "board")) == section else { return }
         // 디시 목록에 바로 안 보일 수 있어 두 번까지 다시 확인
         for wait in [0, 2, 4] {
             try? await Task.sleep(for: .seconds(wait))
-            guard webView.url?.path == url.path else { return }
-            let n = await call("return window.__dcapp && window.__dcapp.refreshList ? await window.__dcapp.refreshList() : 0;") as? Int ?? 0
+            guard webView.url == url else { return }
+            let n = await call("return window.__dcappRefreshList ? await window.__dcappRefreshList() : 0;") as? Int ?? 0
             if n > 0 { return }
         }
     }
@@ -1860,7 +2115,8 @@ final class WebViewModel: NSObject, ObservableObject {
         guard s.hasText || s.hasUserImages else { return nil }
         let parts = s.draftParts()
         DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
-                                   preview: String(s.body.prefix(200)), isHTML: false, writeURL: writeURL, parts: parts)
+                                   preview: String(s.body.prefix(200)), isHTML: false, writeURL: writeURL, parts: parts,
+                                   head: s.head.isEmpty ? nil : s.head)
         return parts
     }
 
@@ -1869,7 +2125,42 @@ final class WebViewModel: NSObject, ObservableObject {
         guard let parts = autosaveNativeWrite(s, writeURL: writeURL) else { return }
         keptWrite = (Draft(id: UUID(), galleryID: s.galleryID, title: s.title, body: s.body,
                            preview: String(s.body.prefix(200)), isHTML: false, isAuto: true,
-                           updatedAt: Date(), writeURL: writeURL, parts: parts), Date())
+                           updatedAt: Date(), writeURL: writeURL, parts: parts, head: s.head.isEmpty ? nil : s.head), Date())
+    }
+
+    /// 알림·링크로 다른 글을 열면서 떠난 글쓰기 (갤러리별). 그 갤러리의 글쓰기를 다시 열면 이어서 씀. 어느 화면에서 열든 되게 모든 화면이 함께 씀
+    private static var suspendedWrites: [String: (draft: Draft, at: Date)] = [:]
+
+    /// 등록 요청이 나가 있는 중 (이때 화면을 옮기면 등록이 끊김). PC 글쓰기에서 '등록'을 누르기 전은 아직 아님
+    var isSubmittingWrite: Bool {
+        guard let s = nativeWrite else { return false }
+        return s.submitting && !(s.manualPC && !s.manualClicked)
+    }
+
+    /// 다른 글을 열기 전에: 쓰던 글을 임시저장하고 글쓰기 화면을 닫음. 알릴 말이 있으면 돌려줌
+    /// - leavePage: 이 화면에는 새 주소를 열지 않음 → 뒤의 글쓰기 페이지에서 직접 나감
+    func suspendWriteForNavigation(leavePage: Bool) -> String? {
+        guard let s = nativeWrite, !s.closing else { return nil }
+        var note: String?
+        if s.hasText || s.hasUserImages {
+            let url = webView.url ?? lastWriteURL
+            let parts = s.draftParts(), head = s.head.isEmpty ? nil : s.head
+            DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
+                                       preview: String(s.body.prefix(200)), isHTML: false, writeURL: url, parts: parts, head: head)
+            if s.modifyPostURL == nil {
+                Self.suspendedWrites[s.galleryID] = (Draft(id: UUID(), galleryID: s.galleryID, title: s.title, body: s.body,
+                                                           preview: String(s.body.prefix(200)), isHTML: false, isAuto: true,
+                                                           updatedAt: Date(), writeURL: url, parts: parts, head: head), Date())
+                note = "쓰던 글은 임시저장했어요. 그 갤러리의 글쓰기를 다시 열면 이어져요"
+            } else {
+                note = "수정하던 내용은 임시저장했어요. 글쓰기의 '불러오기'에서 꺼낼 수 있어요"
+            }
+        }
+        nativeRecovery = nil
+        pendingWriteRecovery = nil
+        nativeWrite = nil
+        if leavePage { leaveWritePageSafely(for: s.galleryID) }
+        return note
     }
 
     /// 앱 글쓰기 양식이 끝내 안 열리면 닫고 안내하는 타이머. 새로 열 때·웹 프로세스 종료로 다시 불러올 때마다
@@ -1939,43 +2230,140 @@ final class WebViewModel: NSObject, ObservableObject {
 
     // MARK: - 지금 화면에서 로그인 / 로그아웃 (글쓰기 화면 계정 버튼)
 
-    /// 로그인 후 지금 보던 화면(글쓰기 등)으로 돌아오는 로그인 주소
+    private var loginReturnURL: URL?
+
+    /// 로그인 후 지금 보던 화면(글쓰기·갤러리 등)으로 돌아오는 로그인 주소 (PC sign.dcinside.com은 s_url 사용)
     private func loginURL(returnTo url: URL?) -> URL {
         guard let url else { return DC.login }
-        var comps = URLComponents(string: "https://msign.dcinside.com/login")!
-        comps.queryItems = [URLQueryItem(name: "r_url", value: url.absoluteString)]
+        var comps = URLComponents(string: "https://sign.dcinside.com/login")!
+        comps.queryItems = [URLQueryItem(name: "s_url", value: url.absoluteString)]
         return comps.url ?? DC.login
+    }
+
+    /// 계정 전환 한 번의 번호 (새로 시작하면 앞선 시도의 뒤처리는 버림)
+    private var loginAttempt = 0
+    /// 이번 전환에서 자동 '로그인'을 이미 눌렀는지 — 한 번만 누름 (실패한 로그인을 화면이 열릴 때마다 다시 보내면 끝나지 않음)
+    private var loginSubmitted = false
+    private var loginWatchTask: Task<Void, Never>?
+    /// 계정 전환이 이 시간 안에 끝나지 않으면 가림막을 걷고 알림
+    private static let loginTimeout = 15
+
+    private static func isLoginURL(_ url: URL?) -> Bool {
+        url?.host == DC.loginHost || url?.host == "msign.dcinside.com"
+    }
+
+    /// 작업이 seconds 안에 안 끝나면 기다리기를 그만두고 false (작업은 뒤에서 계속됨)
+    private func finishes(within seconds: Double, _ work: @escaping @MainActor () async -> Void) async -> Bool {
+        final class Flag { var done = false }
+        let flag = Flag()
+        return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            Task { @MainActor in
+                await work()
+                if !flag.done { flag.done = true; cont.resume(returning: true) }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                if !flag.done { flag.done = true; cont.resume(returning: false) }
+            }
+        }
     }
 
     /// account가 있으면 그 계정으로 자동 로그인, nil이면 로그인 화면만 열기. 끝나면 지금 화면으로 돌아옴
     func loginHere(_ account: LoginCredential?) {
         let back = webView.url
+        if let back, !Self.isLoginURL(back) {
+            loginReturnURL = back
+        }
+        loginAttempt += 1
+        let attempt = loginAttempt
+        loginWatchTask?.cancel()
+        loginSubmitted = false
+        pendingLogin = nil      // 앞선 시도의 계정이 준비 중에 자동 입력되지 않게
         Task {
-            await keepWriteBeforeReload()
+            _ = await finishes(within: 5) { await self.keepWriteBeforeReload() }
             if AutoImageStore.writeGalleryID(from: back ?? DC.login) != nil { loginRestoreDeadline = Date().addingTimeInterval(1800) }
             if CredentialStore.currentAccountID != nil || account != nil {
-                await DCSession.clear(notify: false)      // 다른 계정으로 바꿀 때는 기존 로그인 지우기
+                // 다른 계정으로 바꿀 때는 기존 로그인 지우기. 못 지운 채 로그인 화면을 열면 이전 계정 그대로 '완료'로 보이므로 멈춤
+                guard await finishes(within: 12, { await DCSession.clear(notify: false) { attempt == self.loginAttempt } }) else {
+                    if attempt == loginAttempt { loginAttempt += 1; showToast("이전 로그인을 지우지 못했어요. 잠시 뒤 다시 시도해 주세요", seconds: 5) }
+                    return
+                }
             }
+            guard attempt == loginAttempt else { return }
             pendingLogin = account
             manualLogin = (account == nil)
             if account != nil { showLoginCover() } else { hideLoginCover() }   // 계정으로 로그인하면 가림막, 직접 로그인하면 원래 화면
-            load(loginURL(returnTo: back))
-            if let account { showToast("\(account.id) 계정으로 로그인하는 중…") }
+            // 로그인 화면에서 전환을 눌렀으면 돌아갈 곳을 로그인 화면으로 두지 않음 (로그인 뒤 다시 로그인 화면이 열림)
+            load(loginURL(returnTo: Self.isLoginURL(back) ? loginReturnURL : back))
+            if let account {
+                showToast("\(account.id) 계정으로 로그인하는 중…")
+                watchLogin(attempt)
+            }
         }
+    }
+
+    /// 시간 안에 로그인 화면을 벗어나지 못하면 가림막과 자동 로그인을 걷음
+    private func watchLogin(_ attempt: Int) {
+        loginWatchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.loginTimeout))
+            guard !Task.isCancelled, let self, attempt == self.loginAttempt, let account = self.pendingLogin else { return }
+            if !Self.isLoginURL(self.webView.url) {
+                // 로그인 화면이 끝까지 열리지 않고 바로 돌아온 경우 → 페이지에 물어 로그인돼 있으면 성공으로
+                let state = await self.jsResult("return window.__dcapp ? window.__dcapp.loginState() : 'unknown';", timeout: 3) as? String
+                guard attempt == self.loginAttempt, self.pendingLogin != nil else { return }
+                if state == "in" {
+                    CredentialStore.currentAccountID = account.id
+                    self.pendingLogin = nil
+                    self.hideLoginCover()
+                    NotificationCenter.default.post(name: DC.sessionChanged, object: self)
+                    return
+                }
+            }
+            if self.webView.isLoading { self.webView.stopLoading() }
+            self.abortLogin("로그인이 \(Self.loginTimeout)초 안에 끝나지 않았어요. 이 화면에서 직접 로그인하거나 설정 → 계정에서 다시 시도해 주세요", forgetForm: false)
+        }
+    }
+
+    /// 계정 전환을 그만둠: 가림막을 걷고 더는 자동으로 입력·제출하지 않음
+    private func abortLogin(_ message: String, forgetForm: Bool) {
+        guard pendingLogin != nil else { return }
+        loginAttempt += 1
+        loginWatchTask?.cancel()
+        pendingLogin = nil
+        manualLogin = true      // 로그인 화면을 벗어나면 다시 풀림
+        if forgetForm { pendingCredential = nil }      // 실패한 입력값을 '지금 계정'으로 남기지 않음
+        hideLoginCover()
+        showToast(message, seconds: 6)
+    }
+
+    /// 가림막의 '취소'
+    func cancelAccountSwitch() {
+        abortLogin("계정 전환을 멈췄어요", forgetForm: true)
     }
 
     /// 로그아웃하고 지금 화면을 다시 열기 (유동으로 쓰기)
     func logoutHere() {
         let back = webView.url
+        loginAttempt += 1
+        let attempt = loginAttempt
+        loginWatchTask?.cancel()
+        pendingLogin = nil
+        hideLoginCover()
         Task {
             if nativeWrite != nil {
                 // 앱 글쓰기는 화면(사진 포함)을 그대로 두고, 페이지가 다시 열리면 양식(유동 닉·비번·코드)만 다시 읽음
                 nativeWriteNeedsReread = true
             } else {
-                await keepWriteBeforeReload()
+                _ = await finishes(within: 5) { await self.keepWriteBeforeReload() }
             }
             if AutoImageStore.writeGalleryID(from: back ?? DC.login) != nil { loginRestoreDeadline = Date().addingTimeInterval(1800) }
-            await DCSession.clear(notify: false)
+            guard await finishes(within: 12, { await DCSession.clear(notify: false) { attempt == self.loginAttempt } }) else {
+                guard attempt == loginAttempt else { return }
+                loginAttempt += 1
+                showToast("로그아웃이 끝나지 않았어요. 잠시 뒤 다시 시도해 주세요", seconds: 5)
+                return
+            }
+            guard attempt == loginAttempt else { return }      // 그 사이 다른 계정으로 전환을 시작함
             NotificationCenter.default.post(name: DC.sessionChanged, object: self)   // 다른 화면만 새로고침
             if let back { load(back) } else { reload() }
             showToast("로그아웃했어요")
@@ -2002,9 +2390,17 @@ final class WebViewModel: NSObject, ObservableObject {
     }
 
     func refreshComments() {
-        // 댓글만 다시 받으면 다른 기기에서 쓴 새 댓글이 안 보여서, 글을 다시 불러온 뒤 댓글 쪽으로 이동
-        scrollToCommentsAfterLoad = true
-        reload()
+        // PC 글 화면: 디시의 댓글 새로고침만 누름 → 본문·영상 재생·스크롤 위치·쓰던 댓글이 그대로
+        let pc = webView.url?.host == "gall.dcinside.com" && loadFailure == nil
+        Task {
+            if pc, (await call("return window.__dcappReloadComments ? window.__dcappReloadComments() : false;") as? Bool) == true {
+                showToast("댓글을 새로 받았어요", seconds: 1.5)
+                return
+            }
+            // 모바일 화면이거나 댓글만 받을 수 없는 상태(화면이 덜 열림·오류) → 글을 다시 불러와 댓글 쪽으로
+            scrollToCommentsAfterLoad = true
+            reload()
+        }
     }
 
     /// 글 신고: 디시의 신고 창을 그대로 띄움
@@ -2045,7 +2441,10 @@ final class WebViewModel: NSObject, ObservableObject {
     private var pendingQuick: QuickWriteRequest?
 
     static let nativeWriteKey = "nativeWrite"
-    static var nativeWriteEnabled: Bool { Profile.defaults.object(forKey: nativeWriteKey) as? Bool ?? true }
+    /// PC웹 앱: 앱 글쓰기 화면은 모바일 글쓰기 양식을 읽는 방식이라 PC 양식에서는 못 씀 → 디시 PC 글쓰기 화면을 그대로 씀
+    static var nativeWriteEnabled: Bool { true }
+    /// PC 글쓰기의 등록 카드(또는 디시 화면)를 보이는 중 → 앱의 '자짤' 버튼 숨김
+    @Published var pcCardShowing = false
 
     /// 글쓰기 페이지가 열리면 앱 글쓰기 화면을 만들고, 디시 양식에서 유동 여부·말머리 등을 읽어 옴
     /// 앱 글쓰기 화면을 먼저 띄움 (디시 글쓰기 주소로 이동을 시작하는 순간) — 페이지 로딩 중에도 브라우저 상단바 대신 앱 상단바가 보이게
@@ -2070,6 +2469,11 @@ final class WebViewModel: NSObject, ObservableObject {
             pendingDraft = nil; keptWrite = nil
             s.apply(d); restored = true
             if d.galleryID != gid { convertRemotePhotos(s) }
+        } else if ![pendingNavURL, webView.url].contains(where: { $0?.path.contains("modify") == true }),
+                  let k = Self.suspendedWrites.removeValue(forKey: gid), Date().timeIntervalSince(k.at) < 3600 {
+            keptWrite = nil
+            s.apply(k.draft); restored = true
+            showToast("쓰던 내용을 다시 채웠어요")
         } else if let k = keptWrite {
             keptWrite = nil
             if k.draft.galleryID == gid, Date().timeIntervalSince(k.at) < 1800 { s.apply(k.draft); restored = true }
@@ -2158,15 +2562,7 @@ final class WebViewModel: NSObject, ObservableObject {
                 s.title = info["title"] as? String ?? ""
                 let parts = info["blocks"] as? [[String: Any]] ?? []
                 if !parts.isEmpty {
-                    s.blocks = parts.map { p in
-                        if p["t"] as? String == "raw" {
-                            return WriteBlock(image: WriteImage(data: Data(), mime: "", ext: "", preview: nil,
-                                                                rawHTML: p["html"] as? String ?? "",
-                                                                remoteURL: (p["src"] as? String).flatMap(URL.init(string:)),
-                                                                label: p["label"] as? String))
-                        }
-                        return WriteBlock(text: p["text"] as? String ?? "")
-                    }
+                    s.blocks = Self.writeBlocks(from: parts)
                     s.normalize()
                     s.stripKnownFooter()      // 옛 꼬릿말은 떼고, 등록할 때 규칙에 맞는 꼬릿말만 다시 붙임
                     loadRemotePreviews(s)
@@ -2187,9 +2583,19 @@ final class WebViewModel: NSObject, ObservableObject {
         guard let info, (info["ok"] as? Bool) == true else {
             if let info, info["banned"] as? Bool == true {
                 // 갤러리에서 차단됨: 글쓰기 화면을 닫고 안내
+                let msg = info["msg"] as? String ?? "", page = webView.url ?? lastWriteURL
+                let ip = IPBlock.matches(msg)
+                if ip { keepNativeWrite(s, writeURL: page) }      // VPN을 켜고 다시 열면 이어 쓰게
                 nativeWrite = nil
                 swipeBack()
-                showBanAlert(message: info["msg"] as? String ?? "")
+                if ip, let page { handleIPBlock(msg, .reopen { [weak self] in self?.load(page) }) }
+                else { showBanAlert(message: msg) }
+                return nil
+            }
+            // PC 글 수정은 비밀번호 확인 화면이 먼저 → 앱 화면을 닫고 확인하게 함 (확인하면 글쓰기 화면이 다시 뜸)
+            if info?["pwpage"] as? Bool == true {
+                nativeWrite = nil
+                showToast("비밀번호를 확인하면 글 수정 화면이 열려요")
                 return nil
             }
             // 웹 프로세스가 종료돼 읽기가 끊긴 경우는 화면을 닫지 않음 (복구로 글쓰기 페이지가 다시 열리면 그때 다시 읽음)
@@ -2287,7 +2693,7 @@ final class WebViewModel: NSObject, ObservableObject {
             var last = signature()
             while nativeWrite === s {
                 try? await Task.sleep(for: .seconds(15))
-                guard nativeWrite === s, !s.submitting else { continue }
+                guard nativeWrite === s, !s.submitting, !s.closing else { continue }
                 let sig = signature()
                 guard sig != last, s.hasText || s.hasUserImages else { continue }
                 last = sig
@@ -2387,8 +2793,304 @@ final class WebViewModel: NSObject, ObservableObject {
     }
 
     /// 앱 글쓰기 '등록' → 디시 양식에 채우고 등록
+    /// 보안 확인을 기다리다 '앱 화면으로': 체크돼도 나중에 저절로 등록되지 않게 기다리기를 끝냄
+    func cancelWebSubmit() {
+        nativeWrite?.showingWeb = false
+        pcCardShowing = false
+        if nativeWrite?.manualPC == true {
+            nativeWrite?.submitting = false; nativeWrite?.manualClicked = false; nativeWrite?.manualRevealed = false
+            writePageDirty = true      // 다음 '등록'은 새로 받은 양식에서
+        }
+        webView.evaluateJavaScript("window.__dcapp && window.__dcapp.cancelSubmit && window.__dcapp.cancelSubmit(); true", completionHandler: nil)
+    }
+
+    /// 안내창이 뜨는 순간 페이지가 보내 둔 글쓰기 기록 (거절 뒤에는 화면이 넘어가 다시 물어볼 수 없음)
+    private var lastWriteTrace = ""
+    private var lastOneTapReason = ""
+    private var lastFillFailure = ""
+
+    /// 누르는 즉시 복사 (예전에는 1.5초 뒤 페이지에 기록을 물어봤는데, 화면이 넘어가는 중이면 그 호출이 안 끝나 아무것도 복사되지 않았음)
+    private func copyWriteTrace(_ message: String, from source: String) {
+        putWriteTrace(message, source: source, trace: lastWriteTrace)
+        guard lastWriteTrace.isEmpty else { return }
+        // 보내 둔 기록이 없으면 지금 페이지에 물어보고, 대답이 오면 덧붙임 (안 와도 위에서 복사한 것은 남음)
+        Task {
+            let trace = await jsResult("return window.__dcapp && window.__dcapp.writeTrace ? window.__dcapp.writeTrace() : '';", timeout: 3) as? String ?? ""
+            if !trace.isEmpty { putWriteTrace(message, source: source, trace: trace) }
+        }
+    }
+
+    private func putWriteTrace(_ message: String, source: String, trace: String) {
+        UIPasteboard.general.string = """
+        DCAPP \(UpdateChecker.currentVersion) (\(UpdateChecker.currentBuild)) 글쓰기 진단
+        \(message)
+        안내창을 띄운 문서=\(source)
+        앱터널=\(AppTunnelManager.shared.isRunning ? "켜짐" : "꺼짐") 광고차단=\(Profile.defaults.object(forKey: AdBlock.key) as? Bool ?? true ? "켜짐" : "꺼짐") 앱글쓰기=\(Self.nativeWriteEnabled ? "켜짐" : "꺼짐")
+        \(lastOneTapReason.isEmpty ? "1탭: 비활성 기록 없음" : lastOneTapReason)
+        \(lastFillFailure)
+        \(trace.isEmpty ? "(기록 없음)" : trace)
+        """
+        showToast("진단 내용을 복사했어요. 붙여넣어 보내 주세요")
+    }
+
+    /// 뒤에서 올리다 거절된 글: 안내창이 안 보이는 화면이었으므로 여기서 진단 복사를 물어봄
+    private func offerWriteTrace(_ message: String, trace: String) {
+        guard let vc = presenter(), !(vc is UIAlertController) else { return }
+        let alert = UIAlertController(title: "글이 등록되지 않았어요", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "진단 복사", style: .default) { _ in
+            self.putWriteTrace(message, source: "뒤에서 올리기", trace: trace)
+        })
+        alert.addAction(UIAlertAction(title: "확인", style: .cancel))
+        vc.present(alert, animated: true)
+    }
+
+    // MARK: PC 글쓰기(실험) — 쓰는 동안 PC 양식에 미리 채우고, 앱 '등록' 자리에서 디시 버튼을 직접 누름
+
+    private var pcLiveSynced = ""          // PC 양식에 채워 둔 내용의 표지
+    private var pcLiveSeen = ""            // 바로 앞 틱의 표지 (치는 중에는 기다림)
+    private var pcLiveBusy = false
+    private var pcLiveFailed = ""          // 채우지 못한 내용의 표지 (같은 내용을 되풀이해 올리지 않음)
+    private var pcLiveFailure = ""         // 그 이유
+    private weak var pcSubmitWaiting: NativeWriteSession?      // 사진 올리는 중에 '등록'을 누름 → 끝나면 이어서
+    private(set) var pcLiveUploading = false
+    private var pcLiveUploaded: Set<String> = []
+    private weak var pcLiveSession: NativeWriteSession?
+    /// 마지막으로 확인한 상태: 버튼을 놓은 자리와, 확인 토큰까지 준비됐는지
+    private var pcLivePlaced: (rect: CGRect, at: Date)?
+    private var pcLivePlaceResult = "확인 전"   // 페이지가 마지막으로 답한 배치 결과
+    private var pcLiveReason = ""               // 앱 '등록'이 눌렸을 때 1탭이 안 된 이유
+    /// 웹 화면(프로세스)이 죽은 시각들
+    private var crashTimes: [Date] = []
+    fileprivate var pcLiveMoved = false
+
+    var pcContentView: UIView? {
+        webView.scrollView.subviews.first { String(describing: type(of: $0)).hasPrefix("WKContent") }
+    }
+
+    /// 페이지의 point(문서 좌표)에 있는 디시 버튼이 창의 target 밑에 오도록 가려진 웹뷰를 옮김. 거의 안 보이게 두어 옮긴 화면이 비치지 않게 함
+    /// (여백·옆 세로 줄·분할·회전과 상관없이 맞음. alpha가 0.01 밑이면 터치를 못 받아 0.02)
+    private func pcLiveAlign(_ point: CGPoint, to target: CGPoint) -> Bool {
+        guard let content = pcContentView, webView.window != nil else { return false }
+        let now = content.convert(point, to: nil)
+        let moved = webView.transform
+        webView.transform = CGAffineTransform(translationX: moved.tx + target.x - now.x, y: moved.ty + target.y - now.y)
+        webView.alpha = 0.02
+        pcLiveMoved = true
+        let after = content.convert(point, to: nil)
+        return abs(after.x - target.x) < 2 && abs(after.y - target.y) < 2
+    }
+
+    func pcLiveRelease() {
+        guard pcLiveMoved else { return }
+        pcLiveMoved = false
+        webView.transform = .identity
+        webView.alpha = 1
+        pcLivePlaced = nil
+    }
+
+    func pcLiveFellBack(at rect: CGRect?) {
+        guard let s = nativeWrite, PCWrite.enabled else { return }
+        pcLiveReason = pcLiveWhyNot(s, rect: rect)
+    }
+
+    private func pcLiveWhyNot(_ s: NativeWriteSession, rect: CGRect?) -> String {
+        if webView.url?.host != "gall.dcinside.com" { return "PC 글쓰기 화면이 아님" }
+        if !s.loaded { return "디시 양식을 읽는 중" }
+        if s.convertingPhotos > 0 { return "사진 준비 중" }
+        if !pcLiveComplete(s) { return "필수 입력이 비었음(제목·본문·말머리·닉네임·비밀번호·코드)" }
+        if pcLiveUploading { return "사진 올리는 중" }
+        if pcLiveBusy { return "PC 양식에 채우는 중" }
+        if pcLiveSignature(s) == pcLiveFailed { return "PC 양식 채우기 실패: " + pcLiveFailure }
+        if pcLiveSignature(s) != pcLiveSynced { return "방금 고친 내용을 아직 못 채움" }
+        guard let rect else { return "등록 버튼의 창 좌표를 못 구함 " + pcLiveGeometry(nil) }
+        if pcLivePlaced == nil { return "버튼 배치 실패: \(pcLivePlaceResult) " + pcLiveGeometry(rect) }
+        if let p = pcLivePlaced, abs(p.rect.midY - rect.midY) >= 3 || abs(p.rect.midX - rect.midX) >= 3 { return "버튼 자리가 움직임" }
+        return "확인 시각이 오래됨"
+    }
+
+    private func pcLiveGeometry(_ rect: CGRect?) -> String {
+        func box(_ r: CGRect) -> String { "\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))" }
+        let web = webView.window == nil ? "창에 없음" : box(webView.convert(webView.bounds, to: nil))
+        return "btn=\(rect.map(box) ?? "없음") web=\(web)"
+    }
+
+    private func pcLiveActive(_ s: NativeWriteSession) -> Bool {
+        PCWrite.enabled && s.loaded && !s.submitting && !s.showingWeb && !s.closing && !s.quick
+            && webView.url?.host == "gall.dcinside.com"
+    }
+
+    /// 지금 눌러도 되는 내용인지 (빈 글·덜 쓴 글이 나가지 않게)
+    private func pcLiveComplete(_ s: NativeWriteSession) -> Bool {
+        let title = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.convertingPhotos == 0, s.movieJobs.isEmpty, title.count >= 2, title.count <= 40 else { return false }
+        if s.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && s.images.isEmpty { return false }
+        if s.isAnon, s.nick.trimmingCharacters(in: .whitespaces).isEmpty || s.pw.count < 4 { return false }
+        if s.hasCaptcha && s.captcha.isEmpty { return false }
+        if !s.heads.isEmpty && s.head.isEmpty { return false }
+        return true
+    }
+
+    private func pcLiveSignature(_ s: NativeWriteSession) -> String {
+        let blocks = s.blocks.map { b in b.image.map { "i:\($0.id)-\($0.data.count)-\($0.rawHTML?.count ?? 0)" } ?? "t:" + RichText.html(b.rich) }
+        return ([s.title, s.isAnon ? s.nick : "", s.isAnon ? s.pw : "", s.captcha, s.head] + blocks).joined(separator: "\u{1}")
+    }
+
+    func pcLiveTick(_ rect: CGRect?) {
+        guard let s = nativeWrite, pcLiveActive(s), !pcLiveBusy else { return }
+        if pcLiveSession !== s { pcLiveSession = s; pcLiveFailed = ""; pcLiveFailure = ""; pcLiveSynced = ""; pcLiveSeen = ""; pcLiveUploaded = []; pcLivePlaced = nil; pcLivePlaceResult = "확인 전"; pcLiveReason = "" }
+        let signature = pcLiveSignature(s)
+        if signature != pcLiveSynced {
+            pcLivePlaced = nil
+            if signature == pcLiveFailed { return }      // 실패한 내용은 고치기 전까지 다시 올리지 않음 (앱 '등록'이 원래 방식으로 시도)
+            // 0.2초 동안 그대로일 때 채움
+            guard signature == pcLiveSeen else { pcLiveSeen = signature; return }
+            pcLiveFill(s, signature: signature, rect: rect)
+        } else if let rect, pcLiveComplete(s) {
+            pcLiveBusy = true
+            Task {
+                await pcLivePlace(s, rect)
+                pcLiveBusy = false
+            }
+        } else {
+            pcLivePlaced = nil
+        }
+    }
+
+    private func pcLivePlace(_ s: NativeWriteSession, _ rect: CGRect) async {
+        let answer = await jsResult("return window.__dcapp && window.__dcapp.placeSubmit ? window.__dcapp.placeSubmit(r) : '스크립트 없음';",
+                                    ["r": ["w": rect.width, "h": rect.height]], timeout: 2) as? String ?? "페이지 응답 없음"
+        pcLivePlaceResult = answer
+        // 'ok:x,y' = 페이지에서 버튼 가운데의 문서 좌표
+        let parts = answer.hasPrefix("ok:") ? answer.dropFirst(3).split(separator: ",").compactMap { Double($0) } : []
+        if parts.count == 2, nativeWrite === s, !s.showingWeb, !s.submitting,
+           pcLiveAlign(CGPoint(x: parts[0], y: parts[1]), to: CGPoint(x: rect.midX, y: rect.midY)) {
+            pcLivePlaced = (rect, Date())
+        } else {
+            pcLivePlaced = nil
+            pcLiveRelease()
+        }
+    }
+
+    private func pcLiveFill(_ s: NativeWriteSession, signature: String, rect: CGRect?) {
+        let title = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (blocks, youtube) = writeBody(s, title: title, skipData: pcLiveUploaded)
+        let payload: [String: Any] = [
+            "title": title,
+            "nick": s.isAnon && !s.nickLocked ? s.nick : NSNull(),
+            "pw": s.isAnon ? s.pw : NSNull(),
+            "captcha": s.hasCaptcha ? s.captcha : NSNull(),
+            "head": s.head,
+            "imgSize": Self.submitImageSize(for: s).rawValue,
+            "blocks": blocks, "youtube": youtube,
+        ]
+        pcLiveBusy = true
+        let newPhotos = blocks.filter { $0["b64"] != nil }.count
+        pcLiveUploading = newPhotos > 0
+        Task {
+            var callFailure = ""
+            let r = await jsResult("return window.__dcapp && window.__dcapp.liveSync ? await window.__dcapp.liveSync(p) : { result: '스크립트 없음' };",
+                                   ["p": payload], timeout: 30 + 95 * Double(newPhotos), failure: { callFailure = $0 }) as? [String: Any]
+            let result = r?["result"] as? String ?? (callFailure.isEmpty ? "응답 없음" : callFailure)
+            // 사진까지 다 들어간 경우만 '채움'. 실패·시간 초과를 채움으로 치면 사진이 빠진 글이 1탭으로 나갈 수 있음
+            if result == "filled" {
+                pcLiveSynced = signature
+            } else {
+                pcLiveFailed = signature
+                pcLiveFailure = result
+                await notePCFillFailure("미리 채우기", result, photos: blocks.filter { $0["t"] as? String == "image" }.count)
+                if newPhotos > 0 { showToast("사진을 올리지 못했어요 (\(result)). '등록'을 누르면 다시 시도해요", seconds: 5) }
+            }
+            pcLiveUploaded.formUnion(r?["uploaded"] as? [String] ?? [])
+            pcLiveUploading = false
+            s.uploadStatus = nil
+            // 채운 직후 바로 버튼까지 놓음 (다음 틱을 기다리는 사이에 누르면 '확인 전'으로 빠졌음)
+            if result == "filled", let rect, pcLiveComplete(s), pcLiveActive(s) { await pcLivePlace(s, rect) }
+            pcLiveBusy = false
+            // 올리는 중에 '등록'을 눌렀으면 이어서: 채운 화면의 '등록' 카드를 띄움 (누르는 것은 사용자)
+            if pcSubmitWaiting === s {
+                pcSubmitWaiting = nil
+                if result == "filled", nativeWrite === s, pcLiveSignature(s) == pcLiveSynced { pcLiveReason = ""; submitNative() }
+            }
+        }
+    }
+
+    /// 지금 '등록' 자리의 터치를 디시 버튼으로 보내도 되는지
+    func pcLiveArmed(at rect: CGRect?) -> Bool {
+        guard let rect, let s = nativeWrite, pcLiveActive(s), pcLiveComplete(s), pcLiveSession === s,
+              let placed = pcLivePlaced, Date().timeIntervalSince(placed.at) < 1.5,
+              abs(placed.rect.midX - rect.midX) < 3, abs(placed.rect.midY - rect.midY) < 3,
+              pcLiveSignature(s) == pcLiveSynced else { return false }
+        return true
+    }
+
+    private func showWriteRejected(_ message: String) {
+        guard let vc = presenter(), !(vc is UIAlertController) else { showToast("PC 글쓰기를 껐어요. 쓰던 글은 임시저장에 있어요"); return }
+        let alert = UIAlertController(title: "PC 글쓰기를 껐어요",
+                                      message: message + "\n\n쓰던 글은 임시저장에 있어요. 글쓰기를 다시 열면 모바일 방식으로 올릴 수 있어요. 같은 글을 PC 방식으로 다시 시도하지 마세요.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "진단 복사", style: .default) { _ in
+            self.copyWriteTrace(message, from: "PC 직접 등록")
+        })
+        alert.addAction(UIAlertAction(title: "확인", style: .cancel))
+        vc.present(alert, animated: true)
+    }
+
+    /// 앱 글쓰기 본문 → 디시 양식에 넣을 칸 목록(꼬릿말 포함)과 유튜브 영상 ID. skipData: 이미 올린 사진(내용은 안 보냄)
+    private func writeBody(_ s: NativeWriteSession, title: String, skipData: Set<String> = []) -> ([[String: Any]], [String]) {
+        // 본문의 유튜브 링크는 그 자리에 영상 칸으로 (등록할 때 디시 편집기의 유튜브 삽입으로 만듦)
+        var youtubeIDs: [String] = []
+        var bodyBlocks: [[String: Any]] = s.blocks.flatMap { b -> [[String: Any]] in
+            if let img = b.image {
+                if let job = img.movie { return [["t": "raw", "html": job.html ?? job.marker]] }
+                if let raw = img.rawHTML { return [["t": "raw", "html": raw]] }      // 수정: 원래 있던 칸 그대로
+                let key = "\(img.id.uuidString)-\(img.data.count)"      // 같은 사진은 한 번만 올림
+                if skipData.contains(key) { return [["t": "image", "key": key]] }
+                return [["t": "image", "key": key, "b64": img.data.base64EncodedString(), "mime": img.mime, "ext": img.ext]]
+            }
+            if b.text.isEmpty && b.originals.isEmpty { return [] }
+            // 글 수정의 손대지 않은 문단은 원본 HTML 그대로 (그 안의 유튜브 주소를 새 영상으로 바꾸지 않음)
+            let segments = b.originals.isEmpty ? [(original: String?.none, text: b.rich)] : RichText.segments(b.rich, originals: b.originals)
+            if !segments.contains(where: { $0.original == nil && YouTubeLinks.split($0.text.string).contains { $0.videoID != nil } }) {
+                return [["t": "text", "text": b.text, "html": RichText.html(b.rich, originals: b.originals)]]   // 꾸미기 포함
+            }
+            // 유튜브 링크가 든 줄: 글자 조각과 영상 칸을 나온 순서대로 (그 줄의 꾸밈은 글자만 남김)
+            var out: [[String: Any]] = []
+            for segment in segments {
+            if let original = segment.original { out.append(["t": "raw", "html": original]); continue }
+            for piece in YouTubeLinks.split(segment.text.string) {
+                switch piece {
+                case .video(let id):
+                    out.append(["t": "youtube", "id": id])
+                    if !youtubeIDs.contains(id) { youtubeIDs.append(id) }
+                case .text(let t):
+                    if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                    out.append(["t": "text", "text": t])
+                }
+            }
+            }
+            return out
+        }
+        // 퀵 글쓰기 제목만: 디시는 본문이 비면 막고, 같은 본문이 이어지면 같은 내용으로 막음.
+        // 제목에 "ㅋㅋ"가 있으면 ㅋ 4~16개, 아니면 제목과 같은 본문으로 채워 글마다 본문이 달라지게 함 (QuickBodyFiller)
+        let hasRealBody = !s.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !s.images.isEmpty
+        if s.quick, !hasRealBody { bodyBlocks = [["t": "text", "text": QuickBodyFiller.body(forTitle: title)]] }
+        // 꼬릿말: 계정(유동 포함)·갤러리에 맞는 한 줄을 본문 맨 아래에 (글 수정으로 이미 들어 있으면 또 붙이지 않음)
+        let footerAccount: String? = s.isAnon ? FooterRule.anon : CredentialStore.currentAccountID
+        if let f = FooterStore.shared.text(account: footerAccount, gallery: s.galleryID) {
+            let line = FooterFormat.plain(f)
+            let already = s.blocks.contains { ($0.image?.rawHTML?.contains(line) ?? false) || $0.text.contains(line) }
+            if !already { bodyBlocks.append(["t": "text", "text": "\n" + line, "html": FooterFormat.html(f)]) }
+        }
+        return (bodyBlocks, youtubeIDs)
+    }
+
     func submitNative() {
         guard let s = nativeWrite, !s.submitting else { return }
+        if PCWrite.enabled, pcLiveUploading {
+            pcSubmitWaiting = s
+            showToast("사진을 올리는 중이에요. 다 올리면 '등록' 화면을 띄울게요", seconds: 4)
+            return
+        }
         // 퀵 글쓰기는 막히는 게 있으면 quick을 끄고 알림 → 글쓰기 화면이 나와서 채울 수 있음
         func reject(_ message: String) { s.quick = false; showToast(message) }
         if !s.loaded { reject("디시 글쓰기 양식을 불러오는 중이에요. 잠시 뒤에 눌러 주세요"); return }
@@ -2405,55 +3107,58 @@ final class WebViewModel: NSObject, ObservableObject {
             if s.pw.count < 4 { reject("비밀번호를 4자리 이상 입력해 주세요"); return }
             AnonStore.update(gallery: s.galleryID, nick: s.nickLocked ? nil : s.nick, password: s.pw)
         }
+        // 화면이 열려 있는 동안 다른 갤러리 때문에 VPN이 켜졌으면, 끈 다음에 이어서 등록
+        if AppTunnelManager.shared.needsRelease(for: vpnKey(of: s)) {
+            s.submitting = true
+            let key = vpnKey(of: s)
+            Task {
+                await releaseVPN(for: key)
+                s.submitting = false
+                if nativeWrite === s { submitNative() }
+            }
+            return
+        }
         if s.hasCaptcha && s.captcha.isEmpty { reject("코드를 입력해 주세요"); return }
         if !s.heads.isEmpty && s.head.isEmpty { reject("말머리를 골라 주세요"); return }
+        let movies = s.movieJobs
+        if let bad = movies.compactMap(\.failed).first { reject("\(bad)\n영상 카드를 지우고 다시 골라 주세요"); return }
+        // 새 글(모바일 페이지)은 영상이 끝나길 기다리지 않고 뒤에서 마저 올림. 그 밖(PC 직접 등록·수정·코드 입력)은 이 화면에서 기다림
+        let waitsHere = !movies.isEmpty && !canPostInBackground(s)
+        if waitsHere {
+            s.submitAfterMovies = true
+            showToast(PCWrite.enabled && webView.url?.host == "gall.dcinside.com" ? "영상이 끝나면 '등록' 화면을 띄울게요" : "영상 처리가 끝나면 자동으로 등록해요", seconds: 4)
+            return
+        }
         // 쓰던 내용은 혹시 몰라 자동 저장에도
         DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
                                    preview: String(s.body.prefix(200)), isHTML: false, writeURL: webView.url,
                                    parts: s.draftParts(), head: s.head.isEmpty ? nil : s.head)
         s.submitting = true
+        if writePageDirty {
+            writePageDirty = false
+            retrySubmitNative()      // 새 양식을 불러온 뒤 같은 내용으로 등록
+            return
+        }
         let token = UUID()
         s.submitToken = token
         // 분할 화면의 글 수정: 등록 뒤 디시가 글 목록을 열면 수정한 글을 오른쪽에 다시 띄움
         if isDetailPane, let u = s.modifyPostURL { pendingModifyReturn = (u, Date()) }
-        // 본문의 유튜브 링크는 그 자리에 영상 칸으로 (등록할 때 디시 편집기의 유튜브 삽입으로 만듦)
-        var youtubeIDs: [String] = []
-        var bodyBlocks: [[String: Any]] = s.blocks.flatMap { b -> [[String: Any]] in
-            if let img = b.image {
-                if let raw = img.rawHTML { return [["t": "raw", "html": raw]] }      // 수정: 원래 있던 칸 그대로
-                return [["t": "image", "b64": img.data.base64EncodedString(), "mime": img.mime, "ext": img.ext]]
-            }
-            if b.text.isEmpty { return [] }
-            let pieces = YouTubeLinks.split(b.text)
-            if !pieces.contains(where: { $0.videoID != nil }) {
-                return [["t": "text", "text": b.text, "html": RichText.html(b.rich)]]   // 꾸미기 포함
-            }
-            // 유튜브 링크가 든 줄: 글자 조각과 영상 칸을 나온 순서대로 (그 줄의 꾸밈은 글자만 남김)
-            var out: [[String: Any]] = []
-            for piece in pieces {
-                switch piece {
-                case .video(let id):
-                    out.append(["t": "youtube", "id": id])
-                    if !youtubeIDs.contains(id) { youtubeIDs.append(id) }
-                case .text(let t):
-                    if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-                    out.append(["t": "text", "text": t])
-                }
-            }
-            return out
+        let (bodyBlocks, youtubeIDs) = writeBody(s, title: title)
+        // PC 글쓰기(실험): 앱은 PC 글쓰기 칸을 채우기만 하고, 보안 확인과 '등록'은 사용자가 직접
+        let manual = PCWrite.enabled && webView.url?.host == "gall.dcinside.com"
+        if manual, !pcLiveReason.isEmpty {
+            let line = "1탭 비활성 사유=" + pcLiveReason
+            lastOneTapReason = line      // 좌표 같은 자세한 내용은 '진단 복사'와 페이지 기록에만
+            // 화면에는 짧게. 보안 확인을 기다리는 경우는 다음에 뜨는 카드가 할 일을 알려 줌
+            showToast(pcLiveReason.contains("토큰 0") ? "보안 확인 뒤 '등록'을 눌러 주세요" : "한 번에 등록하지 못해 '등록' 화면을 띄워요", seconds: 2.5)
+            Task { _ = await call("return window.__dcapp && window.__dcapp.noteWrite ? window.__dcapp.noteWrite(t) : false;", ["t": line]) }
+            pcLiveReason = ""
         }
-        // 퀵 글쓰기 제목만: 디시는 본문이 비면 막고, 같은 본문이 이어지면 같은 내용으로 막음.
-        // 제목에 "ㅋㅋ"가 있으면 ㅋ 4~16개, 아니면 제목과 같은 본문으로 채워 글마다 본문이 달라지게 함 (QuickBodyFiller)
-        let hasRealBody = !s.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !s.images.isEmpty
-        if s.quick, !hasRealBody { bodyBlocks = [["t": "text", "text": QuickBodyFiller.body(forTitle: title)]] }
-        // 꼬릿말: 계정(유동 포함)·갤러리에 맞는 한 줄을 본문 맨 아래에 (글 수정으로 이미 들어 있으면 또 붙이지 않음)
-        let footerAccount: String? = s.isAnon ? FooterRule.anon : CredentialStore.currentAccountID
-        if let f = FooterStore.shared.text(account: footerAccount, gallery: s.galleryID) {
-            let line = FooterFormat.plain(f)
-            let already = s.blocks.contains { ($0.image?.rawHTML?.contains(line) ?? false) || $0.text.contains(line) }
-            if !already { bodyBlocks.append(["t": "text", "text": "\n" + line, "html": FooterFormat.html(f)]) }
-        }
+        s.manualPC = manual
+        s.manualClicked = false
+        s.manualRevealed = false
         let payload: [String: Any] = [
+            "manual": manual,
             "title": title,
             "nick": s.isAnon && !s.nickLocked ? s.nick : NSNull(),
             "pw": s.isAnon ? s.pw : NSNull(),
@@ -2466,21 +3171,38 @@ final class WebViewModel: NSObject, ObservableObject {
         ]
         // 새 글(수정·코드 입력·퀵·투표/동영상 등 웹 양식 첨부 제외): 숨은 웹뷰가 올리게 하고 글쓰기 화면은 바로 닫음
         // 투표·동영상 등은 메인 웹뷰의 글쓰기 폼(hidden input 등)에 등록 상태가 묶여 있으므로 메인 웹뷰에서 바로 제출해야 유지됨
-        let hasWebInsert = s.images.contains { $0.rawHTML != nil }
-        if Self.backgroundPostEnabled, s.modifyPostURL == nil, !s.hasCaptcha, !s.quick, !isDetailPane, !hasWebInsert,
+        let hasWebInsert = s.images.contains { $0.rawHTML.map { !$0.hasPrefix("<!--dcapp-movie:") } ?? false }
+        // PC 페이지를 새로 열어 뒤에서 바로 올리면 거절되는 일이 반복됨 → PC(고닉)는 열어 둔 화면에서 올림. 모바일 페이지(유동)만 뒤에서
+        let isPCWritePage = webView.url?.host == "gall.dcinside.com"
+        if Self.backgroundPostEnabled, !isPCWritePage, s.modifyPostURL == nil, !s.hasCaptcha, !s.quick, !isDetailPane, !hasWebInsert,
            let writeURL = webView.url, AutoImageStore.writeGalleryID(from: writeURL) != nil {
             s.submitting = false
-            startBackgroundPost(s, title: title, payload: payload, writeURL: writeURL)
+            startBackgroundPost(s, title: title, payload: payload, writeURL: writeURL, movies: movies)
             return
         }
         if !youtubeIDs.isEmpty { showToast("유튜브 영상 \(youtubeIDs.count)개를 넣어요") }
         Task {
-            let r = await call("return window.__dcapp ? await window.__dcapp.nativeSubmit(p) : 'noscript';", ["p": payload]) as? String ?? "error"
+            var callFailure = ""
+            let r: String
+            do {
+                r = try await webView.callAsyncJavaScript("return window.__dcapp ? await window.__dcapp.nativeSubmit(p) : 'noscript';",
+                                                          arguments: ["p": payload], contentWorld: .page) as? String ?? "error"
+            } catch {
+                let e = error as NSError
+                callFailure = "JS 오류: " + (e.userInfo["WKJavaScriptExceptionMessage"] as? String ?? "\(e.localizedDescription) (\(e.code))")
+                r = "error"
+            }
             // 재시도로 이미 새 등록으로 넘어갔으면(또는 페이지가 바뀌며 이 호출이 오류로 끝났으면) 이 결과는 버림
             guard nativeWrite === s, s.submitToken == token else { return }
             // 퀵 글쓰기가 등록되지 않았으면(성공 외 결과) 글쓰기 화면을 보여 줌
             if r != "submitted" { s.quick = false }
             switch r {
+            case "manual":
+                pcCardShowing = true
+                s.webFeature = nil
+                s.showingWeb = true      // 채운 PC 화면을 보여 줌 ('등록 중'은 사용자가 '등록'을 누를 때)
+                s.submitting = false
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             case "submitted":
                 // 디시가 등록하고 글 화면으로 넘어가면 닫힘. 안 넘어가면(인페이지 차단 팝업·오류) 주기적으로 확인해 안내
                 for waitSec in [2, 3, 4, 6] {
@@ -2489,7 +3211,7 @@ final class WebViewModel: NSObject, ObservableObject {
                     if let msg = await call("return window.__dcapp && window.__dcapp.submitPopupText ? window.__dcapp.submitPopupText() : '';") as? String,
                        !msg.isEmpty {
                         s.submitting = false
-                        showBanAlert(message: msg)
+                        if IPBlock.matches(msg) { handleIPBlock(msg, .write(s)) } else { showBanAlert(message: msg) }
                         return
                     }
                 }
@@ -2504,11 +3226,14 @@ final class WebViewModel: NSObject, ObservableObject {
                 }
             case _ where r.hasPrefix("blocked:"):
                 s.submitting = false
-                showBanAlert(message: String(r.dropFirst("blocked:".count)))
+                let msg = String(r.dropFirst("blocked:".count))
+                if IPBlock.matches(msg) { handleIPBlock(msg, .write(s)) } else { showBanAlert(message: msg) }
             case "needcheck":
                 s.submitting = false
                 s.webFeature = nil
                 s.showingWeb = true
+                // 키보드가 올라와 있으면 체크박스가 가려짐
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 showToast("Cloudflare 체크박스를 눌러 주세요 (체크하면 이어서 등록돼요)")
             case "imgtimeout":
                 s.submitting = false
@@ -2520,9 +3245,41 @@ final class WebViewModel: NSObject, ObservableObject {
                 showToast("사진이 다 올라가지 않아 등록하지 않았어요 (\(n)). 다시 등록해 주세요")
             default:
                 s.submitting = false
-                showToast("등록하지 못했어요 (\(r))")
+                if manual {
+                    // 카드는 다 채운 때만 뜸. 여기는 못 채운 것이므로 사실대로 알리고 다시 시도·진단 복사
+                    let reason = callFailure.isEmpty ? r : callFailure
+                    await notePCFillFailure("등록 채우기", reason, photos: bodyBlocks.filter { $0["t"] as? String == "image" }.count)
+                    showPCFillFailed(s, reason: reason)
+                } else {
+                    showToast("등록하지 못했어요 (\(r))")
+                }
             }
         }
+    }
+
+    /// PC 양식을 못 채운 순간의 상태를 '진단 복사'와 진단 기록에 남김
+    private func notePCFillFailure(_ stage: String, _ reason: String, photos: Int) async {
+        let state = await jsResult("return 'readyState=' + document.readyState + ' hasDcapp=' + !!window.__dcapp + ' 편집기=' + !!document.querySelector('.note-editable') + ' 제목칸=' + !!document.getElementById('subject');",
+                                   timeout: 3) as? String ?? "페이지 상태를 못 읽음"
+        let line = "PC 채우기 실패 단계=\(stage) 원인=\(reason) photoCount=\(photos) \(state) url=\(webView.url?.absoluteString ?? "없음")"
+        lastFillFailure = line
+        _ = await jsResult("return window.__dcapp && window.__dcapp.noteWrite ? window.__dcapp.noteWrite(t) : false;", ["t": line], timeout: 3)
+    }
+
+    private func showPCFillFailed(_ s: NativeWriteSession, reason: String) {
+        let message = "PC 양식에 내용을 채우지 못했어요 (\(reason))"
+        guard let vc = presenter(), !(vc is UIAlertController) else { showToast(message, seconds: 6); return }
+        let alert = UIAlertController(title: "등록하지 않았어요", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "다시 시도", style: .default) { _ in
+            guard self.nativeWrite === s else { return }
+            self.writePageDirty = true      // 새로 받은 양식에서
+            self.submitNative()
+        })
+        alert.addAction(UIAlertAction(title: "진단 복사", style: .default) { _ in
+            self.copyWriteTrace(message, from: "PC 채우기")
+        })
+        alert.addAction(UIAlertAction(title: "닫기", style: .cancel))
+        vc.present(alert, animated: true)
     }
 
     // MARK: 글 등록을 숨은 웹뷰로 (글쓰기 화면은 바로 닫음)
@@ -2531,33 +3288,46 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 명확히 재시도해도 소용없는 실패(차단·통신사 IP·로그인·금칙어·도배·보안코드·입력 누락)만 제외하고 나머지는 모두 자동 재시도 허용
     private static func isRetryablePostMessage(_ msg: String) -> Bool {
+        if IPBlock.matches(msg) { return false }      // 같은 IP로 다시 보내도 또 막힘
         // 429·일시적 오류는 "제한" 단어보다 우선해 재시도 허용
         let forceRetryable = ["너무 많은 요청", "다시 시도", "잠시 후", "잠시 뒤", "429", "일시적", "네트워크", "접속"]
         if forceRetryable.contains(where: { msg.contains($0) }) && !msg.contains("통신사") && !msg.contains("차단") { return true }
         if looksLikeBan(msg) { return false }
-        let nonRetryable = ["차단", "권한", "로그인", "금칙어", "금지어", "도배", "연속", "코드", "비밀번호", "제목", "내용", "말머리", "통신사", "글쓰기 불가", "비회원 제한"]
+        let nonRetryable = ["올바른 방법", "차단", "권한", "로그인", "금칙어", "금지어", "도배", "연속", "코드", "비밀번호", "제목", "내용", "말머리", "통신사", "글쓰기 불가", "비회원 제한"]
         if nonRetryable.contains(where: { msg.contains($0) }) { return false }
         return true
     }
 
     /// 쓰던 글을 숨은 웹뷰에 넘겨 올리고 글쓰기 화면은 바로 닫음. 일시적 실패(429·사진 실패·양식 로딩 실패 등) 시 최대 3회 자동 재시도. 성공하면 "눌러서 보기" 토스트, 실패하면 임시저장에 둔 채 "눌러서 다시 열기" 토스트
-    private func startBackgroundPost(_ s: NativeWriteSession, title: String, payload: [String: Any], writeURL: URL) {
+    private func startBackgroundPost(_ s: NativeWriteSession, title: String, payload: [String: Any], writeURL: URL, movies: [MovieJob] = []) {
         let gid = s.galleryID
         let id = UUID()
-        let photos = s.images.count
+        let photos = s.images.filter { $0.label != "동영상" }.count
         backgroundPostStatus = photos > 0 ? "글 올리는 중… (사진 \(photos)장)" : "글 올리는 중…"
+        movies.forEach { $0.detached = true }
         closeNativeWrite(silent: true)       // 쓰던 내용은 위에서 이미 임시저장에 있음
+        let heldDraft = DraftStore.shared.hold(galleryID: gid)      // 올리는 동안 같은 갤러리에서 쓰는 새 글과 섞이지 않게
         let bg = BackgroundTaskBox("dcapp.post")      // 앱을 잠깐 벗어나도 마저 올림
+        let send = AppTunnelManager.shared.beginSend()
         Task {
+            defer { AppTunnelManager.shared.endSend(send) }
             // 글쓰기 화면이 닫히며 메인 웹뷰가 글쓰기 페이지를 떠날 때까지 잠깐 기다림 (같은 글쓰기 양식을 두 곳에서 동시에 열면 디시가 새 양식·확인을 요구해 꼬일 수 있음)
             for _ in 0..<16 {
                 if let u = webView.url, AutoImageStore.writeGalleryID(from: u) != nil { try? await Task.sleep(for: .milliseconds(250)) } else { break }
             }
+            // 영상 전송이 끝나길 기다림 (목록 위에 '검수중'으로 보임)
+            while movies.contains(where: { $0.upload == nil && $0.failed == nil }) {
+                backgroundPostStatus = "검수중 · \(String(title.prefix(14))) · \(movies.first { $0.upload == nil }?.statusText ?? "")"
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            if !movies.isEmpty { backgroundPostStatus = "검수중 · \(String(title.prefix(14))) · 글 올리는 중" }
             let startedAt = Date()
             let maxRetries = 3
             let retryDelays = [3, 6, 10]
             var finalOutcome: BackgroundPostOutcome = .failure("등록하지 못했어요", retryable: false)
+            var rejectedTrace = ""      // 이유 없이 거절됐을 때의 페이지 기록 (진단 복사용)
             for attempt in 0...maxRetries {
+                if let bad = movies.compactMap(\.failed).first { finalOutcome = .failure(bad + " (영상은 다시 골라 주세요)", retryable: false); break }
                 if attempt > 0 {
                     let wait = retryDelays[min(attempt - 1, retryDelays.count - 1)]
                     backgroundPostStatus = "글 다시 올리는 중… (\(attempt)/\(maxRetries))"
@@ -2573,7 +3343,12 @@ final class WebViewModel: NSObject, ObservableObject {
                     up.webView.isUserInteractionEnabled = false
                     win.addSubview(up.webView)
                 }
-                let outcome = await up.runBackgroundUpload(payload: payload)
+                let outcome = await up.runBackgroundUpload(payload: payload, movies: movies)
+                if case .failure(let reason, _) = outcome, reason.contains("올바른 방법") {
+                    let log = await up.call("return window.__dcapp && window.__dcapp.writeTrace ? window.__dcapp.writeTrace() : '';") as? String ?? ""
+                    let place = "\(up.webView.url?.host ?? "?")\(up.webView.url?.path ?? "")"
+                    rejectedTrace = "계정=\(CredentialStore.currentAccountID == nil ? "유동" : "고닉") 올린 화면=\(place) (처음 연 곳 \(writeURL.host ?? "?"))\n" + log
+                }
                 up.webView.stopLoading()
                 up.webView.removeFromSuperview()
                 finalOutcome = outcome
@@ -2592,7 +3367,7 @@ final class WebViewModel: NSObject, ObservableObject {
             bg.end()
             switch finalOutcome {
             case .success(let url):
-                DraftStore.shared.removeAuto(galleryID: gid)
+                if let d = DraftStore.shared.drafts.first(where: { $0.id == heldDraft }) { DraftStore.shared.remove(d) }
                 let section = gid.hasPrefix("mi$") ? "mini" : (gid.hasPrefix("pr$") ? "person" : "board")
                 let target = url.map { Self.fixSection($0, from: writeURL) } ?? Self.galleryListURL(for: gid, writeURL: writeURL)
                 showToast("글이 등록됐어요 · 탭해서 보기", seconds: 7) { [weak self] in self?.load(target) }
@@ -2600,8 +3375,17 @@ final class WebViewModel: NSObject, ObservableObject {
                                                 userInfo: ["id": DCGalleryID.bare(gid), "section": Self.writeSection(writeURL) ?? section])
             case .failure(let reason, _):
                 // 임시저장(사진 포함)은 그대로 남아 있음 → 눌러서 이어 쓰기
-                let draft = DraftStore.shared.drafts.first { $0.isAuto && $0.galleryID == gid }
+                let draft = heldDraft.flatMap(DraftStore.shared.release)
                 let reopen = draft?.writeURL ?? writeURL
+                if IPBlock.matches(reason) {
+                    handleIPBlock(reason, title: "글이 등록되지 않았어요", gallery: gid, .reopen { [weak self] in
+                        guard let self else { return }
+                        self.pendingDraft = draft
+                        self.load(reopen)
+                    })
+                    return
+                }
+                if reason.contains("올바른 방법") { offerWriteTrace(reason, trace: rejectedTrace) }
                 showToast("글이 등록되지 않았어요\n\(reason)\n탭해서 다시 열기", seconds: 10) { [weak self] in
                     guard let self else { return }
                     self.pendingDraft = draft
@@ -2613,13 +3397,20 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 정해진 시간 안에 끝나지 않거나 숨은 업로더에 JS alert가 뜨면 즉시 nil 반환.
     /// callAsyncJavaScript는 취소할 수 없어 영영 안 끝날 수 있으므로, 먼저 오는 쪽(결과·알림·시간 초과)으로 바로 돌아옴
-    private func jsResult(_ body: String, _ args: [String: Any] = [:], timeout: Double) async -> Any? {
+    private func jsResult(_ body: String, _ args: [String: Any] = [:], timeout: Double,
+                          failure: ((String) -> Void)? = nil) async -> Any? {
         final class Flag { var done = false }
         let flag = Flag()
         return await withCheckedContinuation { (cont: CheckedContinuation<Any?, Never>) in
             Task { @MainActor in
-                let r = await self.call(body, args)
-                if !flag.done { flag.done = true; cont.resume(returning: r) }
+                var r: Any?
+                var why: String?
+                do { r = try await self.webView.callAsyncJavaScript(body, arguments: args, contentWorld: .page) }
+                catch {
+                    let e = error as NSError
+                    why = "JS 오류: " + (e.userInfo["WKJavaScriptExceptionMessage"] as? String ?? "\(e.localizedDescription) (\(e.code))")
+                }
+                if !flag.done { flag.done = true; if let why { failure?(why) }; cont.resume(returning: r) }
             }
             Task { @MainActor in
                 let deadline = Date().addingTimeInterval(timeout)
@@ -2627,14 +3418,19 @@ final class WebViewModel: NSObject, ObservableObject {
                     if self.isUploader && self.uploaderAlertMessage != nil { break }
                     try? await Task.sleep(for: .milliseconds(250))
                 }
-                if !flag.done { flag.done = true; cont.resume(returning: nil) }
+                if !flag.done {
+                    flag.done = true
+                    failure?("시간 초과 \(Int(timeout))초")
+                    cont.resume(returning: nil)
+                }
             }
         }
     }
 
     /// (숨은 화면에서) 글쓰기 페이지가 완전히 준비(DOM + jQuery + summernote 초기화)되길 기다렸다가 등록하고, 글 화면이나 목록으로 넘어가는지 확인.
     /// 단계마다 상한이 있어 어디서도 영원히 기다리지 않음: 준비 20초 · 등록 호출(사진 있으면 45초, 없으면 20초) · 등록 뒤 확인 20초
-    private func runBackgroundUpload(payload: [String: Any]) async -> BackgroundPostOutcome {
+    private func runBackgroundUpload(payload original: [String: Any], movies: [MovieJob] = []) async -> BackgroundPostOutcome {
+        var payload = original
         func alertFailure() -> BackgroundPostOutcome? {
             uploaderAlertMessage.map { .failure($0, retryable: Self.isRetryablePostMessage($0)) }
         }
@@ -2657,7 +3453,7 @@ final class WebViewModel: NSObject, ObservableObject {
                 return .failure("요청이 몰려 잠시 후 다시 시도해요 (429)", retryable: true)
             }
             ready = (await jsResult(
-                "return document.readyState === 'complete' && !!(window.__dcapp && window.__dcapp.nativeSubmit && document.getElementById('subject') && window.jQuery && (document.querySelector('.note-editable') || document.getElementById('textbox')));",
+                "return document.readyState === 'complete' && !!(window.__dcapp && window.__dcapp.nativeSubmit && document.getElementById('subject') && window.jQuery && (document.querySelector('.note-editable') || document.getElementById('textbox')) && (location.hostname !== 'gall.dcinside.com' || (typeof window.imageUploader === 'function' && !!document.getElementById('memo'))));",
                 timeout: 4
             ) as? Bool) == true
             if ready { break }
@@ -2667,6 +3463,14 @@ final class WebViewModel: NSObject, ObservableObject {
         // $(document).ready 핸들러(사진 #upload change 리스너 등) 부착 안정화 대기
         try? await Task.sleep(for: .milliseconds(400))
         if let f = alertFailure() { return f }
+        // 영상 정보 등록은 한 번만 (다시 시도할 때는 만들어 둔 칸을 씀)
+        for job in movies where job.html == nil {
+            if let error = await registerMovie(job) { job.phase = .failed(error); return .failure(error + " (영상은 다시 골라 주세요)", retryable: false) }
+        }
+        if !movies.isEmpty, var blocks = payload["blocks"] as? [[String: Any]] {
+            for i in blocks.indices { if let job = movies.first(where: { $0.marker == blocks[i]["html"] as? String }) { blocks[i]["html"] = job.html ?? "" } }
+            payload["blocks"] = blocks
+        }
         let hasPhotos = ((payload["blocks"] as? [[String: Any]]) ?? []).contains { ($0["t"] as? String) == "image" }
         // 등록 호출이 시간 안에 안 돌아오면(nil) 올라갔는지 알 수 없으므로 다시 보내지 않고 알림 (단, JS alert가 뜬 경우는 alertFailure로 즉시 반환)
         let rawResult = await jsResult("return await window.__dcapp.nativeSubmit(p);", ["p": payload], timeout: hasPhotos ? 45 : 20)
@@ -2700,6 +3504,7 @@ final class WebViewModel: NSObject, ObservableObject {
                 return .failure(msg, retryable: Self.isRetryablePostMessage(msg))
             }
         }
+        // 이미 보낸 뒤라 올라갔을 수 있음 → 자동으로 다시 올리지 않음 (같은 글이 여러 번 올라감)
         return .failure("등록 응답이 없어요. 글이 올라갔는지 목록에서 확인하거나 글쓰기 제한(통신사 IP 등)을 확인해 주세요", retryable: false)
     }
 
@@ -2715,20 +3520,33 @@ final class WebViewModel: NSObject, ObservableObject {
             cancelled = true
         }
         let nav = UINavigationController(rootViewController: sheetVC)
-        nav.modalPresentationStyle = .pageSheet
+        // 아이패드: 작은 중앙 카드(formSheet) / 아이폰: 아래에서 낮게 올라오는 시트(220pt 고정)
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        nav.modalPresentationStyle = isPad ? .formSheet : .pageSheet
+        nav.preferredContentSize = CGSize(width: 380, height: 220)
+        if !isPad, #available(iOS 16.0, *), let sheet = nav.sheetPresentationController {
+            sheet.detents = [.custom(identifier: .init("turnstile")) { _ in 220 }]
+            sheet.prefersGrabberVisible = true
+        }
         nav.presentationController?.delegate = sheetVC
         hostVC.present(nav, animated: true)
 
-        // 시트가 뜬 직후 Cloudflare 체크박스가 화면 가운데 보이도록 한 번 더 스크롤
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard let self else { return }
-            _ = await self.call("""
-            try {
-                var el = document.querySelector('.cf-turnstile, #dc-turnstile, #turnstile-widget, iframe[src*="turnstile"], iframe[src*="challenges.cloudflare.com"]');
-                if (el) el.scrollIntoView({ block: 'center' });
-            } catch (e) {}
-            """)
+        // 위젯이 로드되면 체크박스만 남기고 나머지 페이지는 CSS로 숨긴 뒤 가림막을 걷음. 최대 15초 대기.
+        // 끝내 못 찾으면 격리를 풀고 페이지를 그대로 보여 체크박스를 놓치지 않게 함
+        let applyTask: Task<Void, Never> = Task { @MainActor [weak self, weak sheetVC] in
+            for _ in 0..<75 {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled else { return }
+                if let applied = await self.call(Self.turnstileOnlyJS) as? Bool, applied {
+                    self.webView.scrollView.isScrollEnabled = false
+                    sheetVC?.reveal()
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            _ = await self.call(Self.turnstileResetJS)
+            _ = await self.call("var b = document.querySelector('#write_wrap button.write'); if (b) b.scrollIntoView({ block: 'center' }); return true;")
+            sheetVC?.reveal()
         }
 
         let deadline = Date().addingTimeInterval(120)
@@ -2752,6 +3570,11 @@ final class WebViewModel: NSObject, ObservableObject {
             }
         }
 
+        // 시트를 닫으면 격리 CSS를 되돌리고 스크롤도 복구 (뒤늦게 적용되는 것도 막음)
+        applyTask.cancel()
+        _ = await call(Self.turnstileResetJS)
+        webView.scrollView.isScrollEnabled = true
+
         // 시트에서 떼어낸 webView를 다시 숨은 상태로 keyWindow에 복귀
         webView.removeFromSuperview()
         webView.translatesAutoresizingMaskIntoConstraints = true
@@ -2774,10 +3597,42 @@ final class WebViewModel: NSObject, ObservableObject {
         return nil
     }
 
+    /// 글쓰기 페이지에서 Cloudflare 위젯만 남기고 나머지를 숨김. 위젯이 화면에 떠 있으면 true.
+    /// PC 글쓰기의 위젯은 이름 없는 div에 그려지고 iframe은 닫힌 shadow DOM 안이라 선택자로 안 잡힘 → 위젯이 함께 만드는
+    /// 숨은 칸(input[name=cf-turnstile-response])의 부모를 기준으로 잡음. 위젯 DOM은 옮기지 않고 스타일만 바꿈 (다시 불러오지 않게)
+    private static let turnstileOnlyJS = """
+    var dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) || document.documentElement.classList.contains('darkmode');
+    var bg = dark ? '#1c1c1e' : '#ffffff';
+    var st = document.getElementById('dcapp-ts-only');
+    if (!st) { st = document.createElement('style'); st.id = 'dcapp-ts-only'; (document.head || document.documentElement).appendChild(st); }
+    st.textContent = ':root,:root body,:root.darkmode body{background:' + bg + ' !important;overflow:hidden !important}' +
+      'body *{visibility:hidden !important}' +
+      '.grecaptcha-badge{display:none !important}' +
+      '[data-dcapp-ts],[data-dcapp-ts] *{visibility:visible !important}' +
+      '[data-dcapp-ts]{position:fixed !important;left:0 !important;right:0 !important;top:50% !important;transform:translateY(-50%) !important;width:auto !important;display:flex !important;justify-content:center !important;z-index:2147483647 !important;margin:0 !important;padding:0 !important;background:' + bg + ' !important}';
+    var input = document.querySelector('input[name="cf-turnstile-response"]');
+    var frame = document.querySelector('iframe[src*="challenges.cloudflare.com"]');
+    // 위젯 래퍼를 먼저 찾고, 없을 때만 숨은 칸의 부모(폼 전체일 수 있어 마지막 수단)를 씀 → 글쓰기 폼 전체가 뜨는 것 방지
+    var box = (input && input.closest('.cf-turnstile, #dc-turnstile')) || document.querySelector('.cf-turnstile, #dc-turnstile') || (input && input.parentElement) || (frame && frame.parentElement);
+    if (!box) return false;
+    box.setAttribute('data-dcapp-ts', '1');
+    var r = box.getBoundingClientRect();
+    return r.width > 100 && r.height > 30;
+    """
+
+    /// 시트를 닫을 때 위 격리 CSS와 표시 표식을 되돌림
+    private static let turnstileResetJS = """
+    var st = document.getElementById('dcapp-ts-only');
+    if (st) st.remove();
+    document.querySelectorAll('[data-dcapp-ts]').forEach(function (e) { e.removeAttribute('data-dcapp-ts'); });
+    return true;
+    """
+
     private final class UploaderTurnstileSheetController: UIViewController, UIAdaptivePresentationControllerDelegate {
         private let targetWebView: WKWebView
         private let onCancel: () -> Void
         private var didNotifyCancel = false
+        private let cover = UIView()
 
         init(webView: WKWebView, onCancel: @escaping () -> Void) {
             self.targetWebView = webView
@@ -2790,6 +3645,13 @@ final class WebViewModel: NSObject, ObservableObject {
             super.viewDidLoad()
             title = "Cloudflare 보안 확인"
             view.backgroundColor = .systemBackground
+            // 낮은 시트는 반투명(유리) 배경이 기본이라 뒤의 글 목록이 비침 → 내비게이션 막대까지 불투명하게
+            navigationController?.view.backgroundColor = .systemBackground
+            let bar = UINavigationBarAppearance()
+            bar.configureWithOpaqueBackground()
+            navigationItem.standardAppearance = bar
+            navigationItem.scrollEdgeAppearance = bar
+            navigationItem.compactAppearance = bar
             navigationItem.leftBarButtonItem = UIBarButtonItem(title: "취소", style: .plain, target: self, action: #selector(cancelTapped))
             targetWebView.removeFromSuperview()
             targetWebView.alpha = 1
@@ -2802,6 +3664,34 @@ final class WebViewModel: NSObject, ObservableObject {
                 targetWebView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 targetWebView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             ])
+            // 위젯만 남기는 처리가 끝나기 전에는 글쓰기 페이지가 보이지 않게 가림
+            cover.backgroundColor = .systemBackground
+            cover.translatesAutoresizingMaskIntoConstraints = false
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            let label = UILabel()
+            label.text = "보안 확인을 불러오는 중…"
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.textColor = .secondaryLabel
+            let stack = UIStackView(arrangedSubviews: [spinner, label])
+            stack.spacing = 8
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            cover.addSubview(stack)
+            view.addSubview(cover)
+            NSLayoutConstraint.activate([
+                cover.topAnchor.constraint(equalTo: targetWebView.topAnchor),
+                cover.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                cover.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                cover.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                stack.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
+                stack.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
+            ])
+        }
+
+        /// 위젯이 준비됐거나(체크박스만 보임) 끝내 못 찾았을 때(페이지를 그대로 보여 직접 누르게) 가림막을 걷음
+        func reveal() {
+            loadViewIfNeeded()
+            UIView.animate(withDuration: 0.15, animations: { self.cover.alpha = 0 }) { _ in self.cover.isHidden = true }
         }
 
         @objc private func cancelTapped() {
@@ -2891,13 +3781,134 @@ final class WebViewModel: NSObject, ObservableObject {
         Task {
             let r = await call("return window.__dcapp ? window.__dcapp.openWebFeature(k) : 'none';", ["k": kind]) as? String
             guard nativeWrite === s else { return }
-            if r == "opened" {
+            switch r {
+            case "opened":
                 s.webFeature = name
                 s.showingWeb = true
-            } else {
-                showToast("이 갤러리에서는 \(name)을(를) 쓸 수 없어요")
+            case "nofeature": showToast("이 갤러리에서는 \(Josa.eul(name)) 쓸 수 없어요")
+            default: showToast("\(name) 창을 열지 못했어요. 글쓰기 화면이 다 열린 뒤 다시 눌러 주세요", seconds: 3)
             }
         }
+    }
+
+    // MARK: 동영상
+
+    /// 새 글을 글쓰기 화면을 닫고 뒤에서 올릴 수 있는지
+    private func canPostInBackground(_ s: NativeWriteSession) -> Bool {
+        guard Self.backgroundPostEnabled, s.modifyPostURL == nil, !s.hasCaptcha, !s.quick, !isDetailPane,
+              let u = webView.url, u.host != "gall.dcinside.com", AutoImageStore.writeGalleryID(from: u) != nil else { return false }
+        return !s.images.contains { $0.rawHTML.map { !$0.hasPrefix("<!--dcapp-movie:") } ?? false }
+    }
+
+    /// 고른 영상: 본문에 카드를 바로 만들고 뒤에서 올림
+    func addMovie(_ item: PhotosPickerItem) {
+        guard let s = nativeWrite else { return }
+        guard s.movieCount < 3 else { showToast("동영상은 최대 3개까지 넣을 수 있어요"); return }
+        Task {
+            guard let file = try? await item.loadTransferable(type: PickedMovie.self) else { showToast("영상을 가져오지 못했어요"); return }
+            guard nativeWrite === s else { try? FileManager.default.removeItem(at: file.url); return }
+            startMovie(file.url, in: s)
+        }
+    }
+
+    func startMovie(_ file: URL, in s: NativeWriteSession) {
+        let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int ?? 0
+        var refuse: String?
+        if !MovieUploader.extensions.contains(file.pathExtension.lowercased()) { refuse = "지원하지 않는 영상 형식이에요" }
+        else if size > MovieUploader.maxBytes { refuse = "200MB 이하 영상만 올릴 수 있어요" }
+        if let refuse { try? FileManager.default.removeItem(at: file); showToast(refuse); return }
+        let job = MovieJob(fileURL: file)
+        var image = WriteImage(data: Data(), mime: "", ext: "", preview: nil, label: "동영상")
+        image.movie = job
+        appendBlocks([WriteBlock(image: image)], to: s)
+        job.task = Task { @MainActor [weak self] in await self?.runMovie(job, in: s) }
+    }
+
+    private func runMovie(_ job: MovieJob, in s: NativeWriteSession) async {
+        // 글쓰기 페이지에서 업로드 값을 읽음 (비회원 시간 제한·IP 확인도 디시 글쓰기 창과 같게)
+        let info = await jsResult("return window.__dcapp && window.__dcapp.movieContext ? await window.__dcapp.movieContext(p) : { msg: '글쓰기 화면이 아직 준비되지 않았어요' };",
+                                  ["p": ["anon": s.isAnon]], timeout: 30) as? [String: Any]
+        guard !Task.isCancelled else { return }
+        guard let info, (info["ok"] as? Bool) == true, let id = info["id"] as? String, let rkey = info["rkey"] as? String else {
+            let message = info?["msg"] as? String ?? "글쓰기 화면에서 업로드 준비를 못 했어요"
+            job.phase = .failed(message)
+            if IPBlock.matches(message) { handleIPBlock(message, .none) }
+            return
+        }
+        let context = MovieContext(isPC: info["isPC"] as? Bool ?? false, id: id, rkey: rkey,
+                                   userAgent: info["ua"] as? String ?? "")
+        let configuration = URLSessionConfiguration.ephemeral
+        if #available(iOS 17.0, *) { configuration.proxyConfigurations = Profile.websiteDataStore.proxyConfigurations }      // VPN(AppTunnel)을 켰으면 같은 길로
+        job.phase = .uploading(0)
+        let background = BackgroundTaskBox("dcapp.movie")
+        defer { background.end(); try? FileManager.default.removeItem(at: job.fileURL) }
+        do {
+            let data = try await MovieUploader.send(file: job.fileURL, id: context.id, rkey: context.rkey, origin: context.origin,
+                                                    userAgent: context.userAgent, configuration: configuration) { fraction in
+                Task { @MainActor in
+                    guard case .uploading = job.phase else { return }
+                    job.phase = fraction >= 1 ? .processing : .uploading(Int(fraction * 100))
+                }
+            }
+            guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw MovieUploader.Failure(message: "업로드 서버의 답을 읽지 못했어요") }
+            if let msg = json["msg"] as? String, !msg.isEmpty { throw MovieUploader.Failure(message: msg) }
+            job.phase = .processing
+            job.upload = json
+        } catch {
+            guard !Task.isCancelled else { return }
+            job.phase = .failed((error as? MovieUploader.Failure)?.message ?? "네트워크가 끊겨 업로드가 멈췄어요")
+            if job.detached == false, s.submitAfterMovies { s.submitAfterMovies = false; showToast("영상 업로드에 실패해 등록하지 않았어요. 쓰던 글은 남아 있어요", seconds: 5) }
+            return
+        }
+        if job.detached { return }      // 뒤에서 올리는 중 → 등록은 숨은 화면이 함
+        while job.editing, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(300)) }
+        guard !Task.isCancelled, nativeWrite === s else { return }
+        // 편집기를 잠깐 쓰므로 PC 1탭 채우기와 겹치지 않게
+        pcLiveBusy = true
+        let error = await registerMovie(job)
+        pcLiveBusy = false
+        pcLiveSynced = ""
+        guard nativeWrite === s, let i = s.blocks.firstIndex(where: { $0.image?.movie === job }), var image = s.blocks[i].image else { return }
+        if let error {
+            job.phase = .failed(error)
+            if s.submitAfterMovies { s.submitAfterMovies = false; showToast("영상을 넣지 못해 등록하지 않았어요. 쓰던 글은 남아 있어요", seconds: 5) }
+            return
+        }
+        image.movie = nil
+        image.rawHTML = job.html
+        image.remoteURL = ((job.upload?["thum_url_arr"] as? [String])?.first).flatMap(URL.init(string:))
+        s.blocks[i].image = image
+        loadRemotePreviews(s)
+        if s.submitAfterMovies, s.movieJobs.isEmpty {
+            s.submitAfterMovies = false
+            submitNative()
+        }
+    }
+
+    /// 올린 영상의 정보를 디시에 등록하고 본문에 넣을 칸을 받음. 실패하면 이유
+    private func registerMovie(_ job: MovieJob) async -> String? {
+        guard let up = job.upload else { return "영상 업로드가 끝나지 않았어요" }
+        job.phase = .registering
+        let thumbs = up["thum_url_arr"] as? [String] ?? []
+        func text(_ key: String) -> String { up[key].map { "\($0)" } ?? "" }
+        let p: [String: Any] = ["fileNo": text("file_no"), "width": text(up["o_width"] != nil ? "o_width" : "width"),
+                                "height": text(up["o_height"] != nil ? "o_height" : "height"), "thumb": thumbs.first ?? "",
+                                "desc": job.desc, "tags": job.tagList, "download": job.allowDownload, "full": job.fullRegister]
+        let r = await jsResult("return window.__dcapp && window.__dcapp.movieRegister ? await window.__dcapp.movieRegister(p) : { msg: '글쓰기 화면이 아니에요' };",
+                               ["p": p], timeout: 90) as? [String: Any]
+        guard let r, (r["ok"] as? Bool) == true, let html = r["html"] as? String, !html.isEmpty else {
+            return r?["msg"] as? String ?? "영상 등록 응답이 없어요"
+        }
+        job.html = html
+        return nil
+    }
+
+    func removeMovie(_ job: MovieJob) {
+        guard let s = nativeWrite, let i = s.blocks.firstIndex(where: { $0.image?.movie === job }) else { return }
+        job.cancel()
+        s.blocks.remove(at: i)
+        s.normalize()
+        if s.submitAfterMovies { s.submitAfterMovies = false }
     }
 
     /// 디시 화면에서 넣은 것(디시콘·동영상 등)을 앱 글쓰기 끝에 붙이고 앱 화면으로
@@ -2910,7 +3921,7 @@ final class WebViewModel: NSObject, ObservableObject {
             s.showingWeb = false
             guard !added.isEmpty else { return }
             appendBlocks(added, to: s)
-            showToast("\(name)을(를) 넣었어요")
+            showToast("\(Josa.eul(name)) 넣었어요")
         }
     }
 
@@ -2931,6 +3942,26 @@ final class WebViewModel: NSObject, ObservableObject {
             if current == "0" { items = RecentDccon.merged(with: items) }
         }
         return (all, current, items)
+    }
+
+    /// 구입한 디시콘 전체(사용 중 + 미사용). 읽지 못하면 nil
+    func dcconSetting() async -> DcconSetting? {
+        guard let r = await call("return window.__dcapp && window.__dcapp.dcconSetting ? await window.__dcapp.dcconSetting() : null;") as? [String: Any] else { return nil }
+        func tabs(_ key: String) -> [DcconTab] {
+            (r[key] as? [[String: Any]] ?? []).compactMap { t in
+                guard let idx = t["idx"] as? String, !idx.isEmpty else { return nil }
+                return DcconTab(idx: idx, folder: "", name: t["name"] as? String ?? "",
+                                thumb: (t["thumb"] as? String).flatMap(URL.init(string:)))
+            }
+        }
+        return DcconSetting(use: tabs("use"), notUse: tabs("notuse"), max: (r["max"] as? NSNumber)?.intValue ?? 50,
+                            complete: r["complete"] as? Bool ?? false, shape: r["shape"] as? String ?? "")
+    }
+
+    /// 쓸 디시콘(순서대로)을 디시에 저장. 성공하면 nil, 아니면 이유
+    func dcconSaveSetting(_ packages: [String]) async -> String? {
+        let r = await call("return window.__dcapp ? await window.__dcapp.dcconSaveSetting(w) : '페이지가 준비되지 않았어요';", ["w": packages]) as? String
+        return r == "ok" ? nil : (r ?? "저장하지 못했어요")
     }
 
     func dcconItems(_ tab: DcconTab) async -> [DcconItem] {
@@ -2972,9 +4003,34 @@ final class WebViewModel: NSObject, ObservableObject {
                                                     remoteURL: (p["src"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) },
                                                     label: p["label"] as? String))
             }
+            if let paragraphs = p["parts"] as? [[String: Any]] { return Self.richBlock(paragraphs) }
             if let t = p["text"] as? String { return WriteBlock(text: t) }
             return nil
         }
+    }
+
+    /// 글 수정의 문단들 → 꾸밈을 살린 글자 칸 하나 (문단마다 원본을 함께 둠)
+    private static func richBlock(_ paragraphs: [[String: Any]]) -> WriteBlock {
+        let all = NSMutableAttributedString()
+        var originals: [RichOriginal] = []
+        for (i, p) in paragraphs.enumerated() {
+            let runs: [DraftRun] = (p["runs"] as? [[String: Any]] ?? []).compactMap { r in
+                guard let start = (r["start"] as? NSNumber)?.intValue, let length = (r["length"] as? NSNumber)?.intValue else { return nil }
+                return DraftRun(start: start, length: length, bold: r["bold"] as? Bool, italic: r["italic"] as? Bool, strike: r["strike"] as? Bool,
+                                size: (r["size"] as? NSNumber)?.doubleValue, color: r["color"] as? String,
+                                underline: r["underline"] as? Bool, link: r["link"] as? String)
+            }
+            let piece = RichText.restore(p["text"] as? String ?? "", runs: runs)
+            if let html = p["html"] as? String {
+                originals.append(RichOriginal(key: RichText.key(piece), lines: piece.string.components(separatedBy: "\n").count, html: html))
+            }
+            if i > 0 { all.append(RichText.plain("\n")) }
+            all.append(piece)
+        }
+        var block = WriteBlock()
+        block.rich = all
+        block.originals = originals
+        return block
     }
 
     /// 글 끝(마지막 빈 글자 칸 앞)에 칸 붙이기 → 길게 눌러 끌어서 옮길 수 있음
@@ -3012,6 +4068,167 @@ final class WebViewModel: NSObject, ObservableObject {
         return !own.contains { message.contains($0) }
     }
 
+    /// VPN 기록에 쓰는 갤러리 ID (미니 mi$, 인물 pr$ — 앱 글쓰기의 galleryID와 같은 꼴)
+    nonisolated static func vpnKey(_ url: URL?) -> String? {
+        guard let url else { return nil }
+        let parts = url.pathComponents
+        if let id = AutoImageStore.writeGalleryID(from: url) {
+            let bare = DCGalleryID.bare(id)
+            if parts.contains("writemini") || parts.contains("mini") { return "mi$" + bare }
+            if parts.contains("writepr") || parts.contains("person") { return "pr$" + bare }
+            return bare
+        }
+        guard let g = Gallery.parse(url) else { return nil }
+        let bare = DCGalleryID.bare(g.id)
+        switch g.kind {
+        case .board: return bare
+        case .mini: return "mi$" + bare
+        case .person: return "pr$" + bare
+        }
+    }
+
+    /// 앱 글쓰기의 갤러리를 VPN 기록과 같은 꼴(미니 mi$, 인물 pr$)로. 글쓰기 화면의 galleryID에는 접두어가 없음
+    private func vpnKey(of s: NativeWriteSession) -> String {
+        let url = [webView.url, lastWriteURL].compactMap({ $0 }).first { AutoImageStore.writeGalleryID(from: $0) == s.galleryID }
+        return Self.vpnKey(url) ?? s.galleryID
+    }
+
+    /// IP 차단 때문에 켠 VPN이 다른 갤러리의 것이면 끄고 알림
+    func releaseVPN(for gallery: String?) async {
+        if await AppTunnelManager.shared.releaseIPBlockVPN(for: gallery) { showToast("다른 갤러리 작성으로 VPN을 껐어요", seconds: 3) }
+    }
+    /// 웹 화면이 붙잡아 둔 댓글 요청 (id → 전송 중 표시)
+    private var webSends: [String: UUID] = [:]
+
+    // MARK: 글·댓글이 통신사 IP 등으로 막혔을 때 → VPN(AppTunnel) 켜기
+
+    /// 막힌 곳. 어느 경우에도 앱이 다시 등록하지 않음 (글·댓글이 두 번 올라가지 않게 사용자가 직접 누름)
+    enum IPBlockPlace {
+        case write(NativeWriteSession)      // 쓰던 화면 그대로, 양식만 새 IP로 다시 받음
+        case comment                        // 쓰던 댓글은 보관하고 글을 다시 받음
+        case reopen(() -> Void)             // 이미 닫힌 글쓰기·다른 글 → 누르면 다시 엶
+        case none
+    }
+
+    /// VPN을 켜는 동안 이 글쓰기 화면을 떠나는 이동을 막음
+    private var vpnHold: NativeWriteSession?
+    /// 같은 실패를 여러 경로(안내창·응답·팝업)가 함께 알리므로 한 번만 안내
+    private var ipBlockBusy = false
+    private var ipBlockDoneAt = Date.distantPast
+
+    /// declined: VPN을 켜지 않았을 때 할 일
+    func handleIPBlock(_ message: String, title: String? = nil, gallery: String? = nil, _ place: IPBlockPlace, declined: @escaping () -> Void = {}) {
+        // 어느 갤러리에서 막혔는지 (VPN을 켠 이유로 기록)
+        var from = gallery ?? Self.vpnKey(webView.url) ?? Self.vpnKey(lastWriteURL)
+        if case .write(let s) = place { from = vpnKey(of: s) }
+        if case .comment = place { keepCommentForIPBlock() }
+        if case .write(let s) = place {
+            s.quick = false            // 퀵 글쓰기·재시도가 남아 있으면 양식을 다시 읽은 뒤 저절로 등록됨 → 멈춤
+            retrySession = nil
+        }
+        guard !ipBlockBusy, Date().timeIntervalSince(ipBlockDoneAt) > 1.5 else { return }
+        ipBlockBusy = true
+        if case .write(let s) = place { vpnHold = s }
+        let plan = AppTunnelManager.shared.ipBlockPlan()
+        if plan == .auto { runIPBlockVPN(place, gallery: from, auto: true, declined: declined); return }
+
+        let note: String
+        switch plan {
+        case .offer, .auto: note = "VPN(AppTunnel)을 켜면 다른 IP로 쓸 수 있어요. 켠 뒤 '등록'은 다시 눌러 주세요."
+        case .alreadyOn: note = "VPN이 켜져 있는데도 막혔어요. 설정의 AppTunnel에서 다른 프로필로 바꿔 보세요."
+        case .noProfile: note = "설정의 AppTunnel에서 VPN 프로필을 만들어 두면 여기서 바로 켤 수 있어요."
+        case .unsupported: note = "와이파이 등 다른 연결로 바꿔서 다시 시도해 보세요."
+        }
+        let text = message.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+        let alert = UIAlertController(title: title ?? "IP가 막혀 있어요", message: text + "\n\n" + note, preferredStyle: .alert)
+        let once = PanelOnce()
+        let close = { [weak self] in once.run { self?.endIPBlock(); declined() } }
+        alert.addAction(UIAlertAction(title: plan == .offer ? "닫기" : "확인", style: .cancel) { _ in close() })
+        if plan == .offer {
+            let on = UIAlertAction(title: "VPN 켜기", style: .default) { [weak self] _ in once.run { self?.runIPBlockVPN(place, gallery: from, auto: false, declined: declined) } }
+            alert.addAction(on)
+            alert.preferredAction = on
+        }
+        presentPanel(alert, giveUp: close)
+    }
+
+    private func endIPBlock() {
+        ipBlockBusy = false
+        ipBlockDoneAt = Date()
+        vpnHold = nil
+    }
+
+    private func runIPBlockVPN(_ place: IPBlockPlace, gallery: String?, auto: Bool, declined: @escaping () -> Void) {
+        showToast(auto ? "IP가 막혀 있어 VPN을 켜는 중이에요…" : "VPN을 켜는 중이에요…", seconds: 12)
+        Task { @MainActor in
+            let failure = await AppTunnelManager.shared.startForIPBlock(gallery: gallery)
+            endIPBlock()
+            if let failure {
+                declined()
+                showToast("VPN을 켜지 못했어요\n\(failure)\n쓰던 내용은 남아 있어요", seconds: 6)
+                return
+            }
+            switch place {
+            case .write(let s):
+                guard nativeWrite === s, !s.closing else { showToast("VPN을 켰어요"); return }
+                reopenWriteForm(s)
+                showToast("VPN을 켰어요. 쓰던 글은 그대로예요\n'등록'을 다시 눌러 주세요", seconds: 5)
+            case .comment:
+                await refreshPostAfterVPN()
+                showToast("VPN을 켰어요. 쓰던 댓글은 남아 있어요\n댓글 칸을 열어 다시 등록해 주세요", seconds: 5)
+            case .reopen(let open):
+                if auto { showToast("VPN을 켰어요 · 탭해서 이어 쓰기", seconds: 10, onTap: open) }      // 다른 글을 보고 있을 수 있어 저절로 옮기지 않음
+                else { open(); showToast("VPN을 켰어요. 내용을 확인하고 '등록'을 눌러 주세요", seconds: 5) }
+            case .none:
+                showToast("VPN을 켰어요")
+            }
+        }
+    }
+
+    /// 글쓰기 화면·내용은 그대로 두고 디시 양식만 다시 받음 (등록은 하지 않음)
+    private func reopenWriteForm(_ s: NativeWriteSession) {
+        vpnHold = nil
+        guard nativeWrite === s, let u = [webView.url, lastWriteURL].compactMap({ $0 }).first(where: { AutoImageStore.writeGalleryID(from: $0) == s.galleryID }) else { return }
+        s.submitToken = UUID()
+        s.submitting = false
+        s.showingWeb = false
+        s.manualPC = false
+        s.manualClicked = false
+        pcCardShowing = false
+        // PC 글 수정은 비밀번호 확인을 다시 거쳐야 열림 → 지금 양식을 그대로 씀
+        if u.host == "gall.dcinside.com", s.modifyPostURL != nil { return }
+        autosaveNativeWrite(s, writeURL: u)
+        pcLiveRelease()
+        pcLiveSession = nil      // 새 양식은 비어 있음 → 처음부터 다시 채우게
+        writePageDirty = false
+        s.loaded = false
+        s.captcha = ""
+        nativeRecovery = (s, u)
+        nativeRecoveryRetries = 0
+        armNativeLoadTimeout(for: s, keepWritten: true)
+        webView.stopLoading()
+        webView.load(Self.writeRequest(for: u, galleryID: s.galleryID))
+    }
+
+    /// 쓰던 댓글을 보관하고 입력창을 다시 쓸 수 있게
+    private func keepCommentForIPBlock() {
+        guard let c = commentCompose else { return }
+        c.sending = false
+        CommentDraftStore.save(c)
+    }
+
+    /// 글을 새 IP로 다시 받음 (보안 확인·댓글 양식이 옛 IP 것이라 거절될 수 있음). 보관되지 않는 글(사진 댓글 등)이 쓰여 있으면 그대로 둠
+    private func refreshPostAfterVPN() async {
+        guard webView.url.flatMap({ PostKey.from($0) }) != nil else { return }
+        let typed = await call("""
+        var on = function (s) { return Array.prototype.some.call(document.querySelectorAll(s), function (t) { return t.value.trim(); }); };
+        return on('.img-comment textarea') ? 'image' : (on('#dcapp-m textarea, #comment_box textarea') ? 'main' : '');
+        """) as? String ?? ""
+        let saved = commentCompose != nil || lastSubmitDraftKey.flatMap(CommentDraftStore.text(for:)) != nil
+        if typed == "image" || (typed == "main" && !saved) { return }
+        reloadPost(commentsAnchor: true)
+    }
+
     /// 차단 안내: 디시가 준 문구만 그대로 보여 줌 (문구를 못 받았으면 짧게 알림)
     private func showBanAlert(message: String) {
         guard let vc = presenter(), !(vc is UIAlertController) else { return }
@@ -3022,7 +4239,7 @@ final class WebViewModel: NSObject, ObservableObject {
     }
 
     /// 새 글을 등록하고 글 목록으로 돌아왔을 때, 목록에서 방금 쓴 글(제목이 같은 글)을 찾아 오른쪽 화면에서 엶 (목록에 늦게 뜨면 몇 번 다시 찾음)
-    private func openWrittenPostFromList(title: String) {
+    func openWrittenPostFromList(title: String) {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         Task {
@@ -3040,6 +4257,13 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 글 수정 주소(/write/갤ID/modify/글번호) → 그 글 주소
     nonisolated static func postURL(fromModifyURL url: URL) -> URL? {
         let p = url.pathComponents.filter { $0 != "/" }
+        if url.host?.lowercased() == "gall.dcinside.com" {      // PC: /…/board/modify/?id=&no=
+            let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard p.contains("modify"), let id = q.first(where: { $0.name == "id" })?.value,
+                  let no = q.first(where: { $0.name == "no" })?.value.flatMap(Int.init) else { return nil }
+            let prefix = p.first == "mini" ? "mi$" : (p.first == "person" ? "pr$" : "")
+            return DCGalleryID.postURL(prefix + id, no: no, comments: false)
+        }
         guard p.count >= 4, p[2] == "modify", let no = Int(p[3]) else { return nil }
         let prefix = p[0] == "writemini" ? "mi$" : (p[0] == "writepr" ? "pr$" : "")
         return DCGalleryID.postURL(prefix + p[1], no: no, comments: false)
@@ -3062,7 +4286,7 @@ final class WebViewModel: NSObject, ObservableObject {
         s.submitToken = UUID()      // 진행 중이던 등록 호출이 페이지가 바뀌며 '오류'로 끝나도 결과를 무시하게
         showToast("글쓰기 페이지를 다시 불러와요…")
         webView.stopLoading()
-        webView.load(URLRequest(url: u))
+        webView.load(URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData))
         // 40초 안에 다시 열리지 않으면 '등록 중'을 풀어 직접 다시 등록할 수 있게
         Task {
             try? await Task.sleep(for: .seconds(40))
@@ -3117,7 +4341,7 @@ final class WebViewModel: NSObject, ObservableObject {
                DCGalleryID.bare(tg.id) == bareGID {
                 swipeBack()
             } else {
-                load(Self.galleryListURL(for: galleryID, writeURL: webView.url))
+                load(Self.galleryListURL(for: galleryID, writeURL: cur))
             }
             return
         }
@@ -3272,6 +4496,12 @@ final class WebViewModel: NSObject, ObservableObject {
     // MARK: - 갤러리 관리 내역
 
     func openManageLog() {
+        // PC 화면의 관리 내역 창은 숨겨 둔 화면 안에 떠서 안 보임 → 모바일 관리 내역 화면으로 (마이너 갤러리)
+        if let url = webView.url, url.host == "gall.dcinside.com", let g = Gallery.parse(url), g.kind == .board,
+           let target = URL(string: "https://m.dcinside.com/managehistory/minor/\(g.id)") {
+            load(target)
+            return
+        }
         Task {
             let r = await call("return window.__dcapp ? window.__dcapp.openManageLog() : 'none';") as? String
             if r == "none" || r == nil {
@@ -3382,6 +4612,34 @@ final class WebViewModel: NSObject, ObservableObject {
         Task { await call("if (window.__dcapp) window.__dcapp.clearPick(); return true;") }
     }
 
+    // MARK: - 알림: PC 화면에서는 앱이 직접 확인
+
+    private var alarmPollTask: Task<Void, Never>?
+    private static var lastAlarmPoll = Date.distantPast
+    /// 로그아웃 화면이 와서 한 번 다시 불러왔는지
+    private static var retriedLogin = false
+
+    /// 모바일 페이지와 같은 50초 간격. 창이 여러 개여도 한 번만 물어봄
+    private func startAlarmPolling() {
+        alarmPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self else { return }
+                // 설정에서 켰으면 고른 간격마다 모바일 웹에서도 받음 (보이는 창에서만, 아래 PC 확인과 별개)
+                if UIApplication.shared.applicationState == .active, self.webView.window != nil, DCNotify.foregroundDue(),
+                   let list = await DCNotify.foregroundList() {
+                    self.addAlarmsSkippingBlocked(AlarmStore.shared.takeOld(list))
+                }
+                guard UIApplication.shared.applicationState == .active, !DCRateLimit.active,
+                      self.webView.url?.host == "gall.dcinside.com", !self.webView.isLoading,
+                      Date().timeIntervalSince(Self.lastAlarmPoll) >= 50 else { continue }
+                Self.lastAlarmPoll = Date()
+                guard let list = await self.call("return window.__dcapp && window.__dcapp.pcAlarms ? await window.__dcapp.pcAlarms() : null;") as? [[String: Any]] else { continue }
+                self.addAlarmsSkippingBlocked(AlarmStore.shared.takeOld(list.map { a in var x = a; x["pc"] = true; return x }))
+            }
+        }
+    }
+
     // MARK: - 알림: 차단한 사람이 보낸 것 거르기
 
     /// 디시 알림에는 작성자가 없어서, 새 알림마다 그 글을 한 번 불러와 해당 댓글 작성자를 확인
@@ -3413,7 +4671,9 @@ final class WebViewModel: NSObject, ObservableObject {
     func diagnose() async -> String {
         let page = (await call("return window.__dcapp ? window.__dcapp.diagnose() : '스크립트가 로드되지 않았어요: ' + location.href;") as? String)
             ?? "진단 정보를 가져오지 못했어요."
-        return StatusBarStyler.diagnostics() + "\n" + barHideDiagnostics() + "\n" + commentDiagnostics() + "\n" + shareDiagnostics() + "\n" + page
+        let web = webView
+        let place = "webview: parent=\(web.superview.map { "\(type(of: $0))" } ?? "없음") inWindow=\(web.window != nil) frame=\(web.frame) alpha=\(web.alpha) hidden=\(web.isHidden) url=\(web.url?.host ?? "없음")"
+        return place + "\n" + StatusBarStyler.diagnostics() + "\n" + barHideDiagnostics() + "\n" + commentDiagnostics() + "\n" + shareDiagnostics() + "\n" + page
     }
 
     /// 진단: 공유 기능 상태 (현재 URL, 윈도우/프레젠터 준비 여부, 마지막 공유 시도 결과)
@@ -3485,7 +4745,7 @@ final class WebViewModel: NSObject, ObservableObject {
         loginCover = "로그인 중…"
         loginCoverTask?.cancel()
         loginCoverTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(20))
+            try? await Task.sleep(for: .seconds(Self.loginTimeout + 3))
             guard !Task.isCancelled else { return }
             self?.loginCover = nil
         }
@@ -3501,11 +4761,30 @@ final class WebViewModel: NSObject, ObservableObject {
         if manualLogin { return }
         let switching = pendingLogin != nil
         guard let cred = pendingLogin ?? CredentialStore.load() else { return }
+        if switching, loginSubmitted {
+            // 이미 한 번 눌렀는데 로그인 칸이 다시 나옴 = 실패. 다시 누르지 않고 채우기만
+            Task {
+                let result = await call("return window.__dcapp ? window.__dcapp.fillLogin(id, pw, false, 0, false) : 'none';",
+                                        ["id": cred.id, "pw": cred.password]) as? String
+                if result == "filled", pendingLogin?.id == cred.id {
+                    abortLogin("자동 로그인에 실패했어요. 비밀번호나 추가 인증을 확인해 주세요", forgetForm: true)
+                }
+            }
+            return
+        }
         let auto = switching || Profile.defaults.bool(forKey: "autoLogin")
         Task {
-            let result = await call("return window.__dcapp ? window.__dcapp.fillLogin(id, pw, auto, 0, force) : 'none';",
+            var result: String?
+            // 화면이 열린 직후엔 앱 스크립트가 아직 없을 수 있음 → 잠깐씩 기다려 다시
+            for attempt in 0..<4 {
+                if attempt > 0 { try? await Task.sleep(for: .milliseconds(400)) }
+                guard Self.isLoginURL(webView.url), !manualLogin else { return }
+                result = await call("return window.__dcapp ? window.__dcapp.fillLogin(id, pw, auto, 0, force) : 'none';",
                                     ["id": cred.id, "pw": cred.password, "auto": auto, "force": switching]) as? String
+                if result != "none" { break }
+            }
             // 자동 입력을 할 수 없었으면(앱 스크립트가 없음) 가림막을 풀어 디시 화면이 보이게. 칸을 기다리는 중('waiting')이면 그대로 둠
+            if switching, result == "submitted" { loginSubmitted = true }
             if switching, result == "none" || result == "skipped" { hideLoginCover() }
         }
     }
@@ -3607,15 +4886,21 @@ extension WebViewModel: WKScriptMessageHandler {
                 if !blocked { blocked = await filters.checkSimilarImage(key: key, src: urlString) }
                 await call("if (window.__dcapp && window.__dcapp.finishImageCheck) window.__dcapp.finishImageCheck(k, b); else if (b && window.__dcapp) window.__dcapp.markBlockedImageKey(k); return true;", ["k": key, "b": blocked])
             }
-        case "headfunnel":   // 말머리 줄 깔때기의 자리 (없으면 on = false) → 불러오는 링을 그 위에 그림
-            if body["on"] as? Bool == true, let x = body["x"] as? NSNumber, let top = body["top"] as? NSNumber, let dy = body["dy"] as? NSNumber {
-                funnelSpot = FunnelSpot(x: x.doubleValue, top: top.doubleValue, dy: dy.doubleValue, dark: body["dark"] as? Bool ?? false)
-            } else {
-                funnelSpot = nil
-            }
         case "homebusy":   // 홈 순위를 받는 중인지
             let on = body["on"] as? Bool ?? false
             if homeDataLoading != on { homeDataLoading = on }
+        case "vpngate":   // 댓글 요청 직전: 다른 갤러리면 VPN을 끄고 나서 보내게 함
+            guard message.frameInfo.isMainFrame, ["gall.dcinside.com", "www.dcinside.com"].contains(message.frameInfo.securityOrigin.host),
+                  let id = body["id"] as? String else { break }
+            let gallery = Self.vpnKey(webView.url)
+            Task {
+                let released = AppTunnelManager.shared.needsRelease(for: gallery)
+                await releaseVPN(for: gallery)
+                webSends[id] = AppTunnelManager.shared.beginSend(limit: 40)
+                await call("if (window.__dcapp && window.__dcapp.vpnGateDone) window.__dcapp.vpnGateDone(id, released); return true;", ["id": id, "released": released])
+            }
+        case "vpnsent":
+            if let id = body["id"] as? String, let send = webSends.removeValue(forKey: id) { AppTunnelManager.shared.endSend(send) }
         case "listfilter":   // 말머리 줄 맨 왼쪽 깔때기 버튼 → 게시물 필터 시트
             listFilterTick += 1
         case "headnames":   // 글 목록 말머리 이름들 → 필터 시트의 말머리 고르기
@@ -3643,6 +4928,21 @@ extension WebViewModel: WKScriptMessageHandler {
             } else if body["kind"] as? String == "pw" { AnonStore.password = v } else { AnonStore.nick = v }
             // 페이지 스크립트에 넣어 둔 설정은 설치할 때 값이라, 다시 설치해야 다음 페이지(로그아웃 후 등)에서 새 값으로 채움
             installUserScript()
+        case "attachfile":   // 글 아래 '원본 첨부파일' 링크 → 앱이 받아서 공유 시트(파일에 저장 등)로
+            guard let s = body["url"] as? String, let url = URL(string: s),
+                  url.scheme == "https", url.host?.lowercased().hasSuffix("dcinside.com") == true else { break }
+            let name = body["name"] as? String ?? ""
+            showToast("파일을 받는 중이에요…", seconds: 3)
+            Task {
+                guard let file = await PostPhotoOriginals.downloadAttachment(url, name: name) else {
+                    showToast("파일을 받지 못했어요. 잠시 뒤 다시 눌러 주세요")
+                    return
+                }
+                presentShare(file)
+            }
+        case "pctsopen":   // PC Turnstile 오버레이 열림 → 앱 댓글 입력창·키보드 즉시 내리기
+            commentCompose = nil
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         case "adpause":   // 댓글 칸을 누름 → 등록할 때까지 광고 차단 끄기
             pauseAdBlock()
         case "nativewrite":   // Cloudflare 체크가 끝나 디시 화면에서 이어서 등록함 → 앱 화면으로 돌아옴
@@ -3652,6 +4952,44 @@ extension WebViewModel: WKScriptMessageHandler {
                 } else {
                     nativeWrite?.showingWeb = false
                     nativeWrite?.submitting = true
+                    // 디시가 거절하면(안내창) 화면이 안 넘어감 → 다시 누를 수 있게 '등록 중'을 풂
+                    let s = nativeWrite
+                    Task {
+                        try? await Task.sleep(for: .seconds(15))
+                        if let s, nativeWrite === s { s.submitting = false }
+                    }
+                }
+            }
+        case "pcupload":   // PC 글쓰기: 사진 올리는 진행
+            let total = body["total"] as? Int ?? 0, done = body["done"] as? Int ?? 0
+            nativeWrite?.uploadStatus = total > 0 ? "사진 \(done + 1)/\(total) 올리는 중…" : nil
+            if let note = body["note"] as? String { showToast(note, seconds: 6) }
+        case "pcwrtrace":   // 글쓰기 화면의 안내창이 뜨기 직전 기록 ('진단 복사'용)
+            lastWriteTrace = body["trace"] as? String ?? ""
+        case "pcmanual":   // PC 글쓰기(실험): 사용자가 PC 화면의 '등록'을 직접 누름
+            guard let s = nativeWrite, PCWrite.enabled else { break }
+            let state = body["state"] as? String
+            if state == "back" {             // 카드의 '앱 화면으로'
+                cancelWebSubmit()
+            } else if state == "revealed" {  // 눌렀는데 넘어가지 않아 디시 화면을 다시 보임
+                s.manualRevealed = true
+                s.showingWeb = true
+                pcCardShowing = true
+                s.submitting = false
+            } else if state == "needcheck" {
+                showToast("Cloudflare 확인이 끝난 뒤에 '등록'을 눌러 주세요")
+            } else {
+                s.manualPC = true
+                s.submitting = true
+                s.manualClicked = true
+                DraftStore.shared.autosave(galleryID: s.galleryID, title: s.title, body: s.body,
+                                           preview: String(s.body.prefix(200)), isHTML: false, writeURL: webView.url,
+                                           parts: s.draftParts(), head: s.head.isEmpty ? nil : s.head)
+                pcLivePlaced = nil
+                // 분할 화면의 글 수정을 1탭으로 올린 경우: 등록 뒤 수정한 글을 오른쪽에 다시 띄움 (카드는 submitNative에서 이미 챙김)
+                if isDetailPane, let u = s.modifyPostURL { pendingModifyReturn = (u, Date()) }
+                if let gid = currentWriteGalleryID {
+                    pendingWritten = (gid, body["title"] as? String ?? "", body["nick"] as? String ?? "", Date())
                 }
             }
         case "websubmit":   // 글쓰기 등록을 누름 (앱 글쓰기·디시 원래 화면 모두)
@@ -3691,15 +5029,15 @@ extension WebViewModel: WKScriptMessageHandler {
                 resumeAdBlock(after: 1)
                 // 0 = 연결이 끊기거나 제한 시간(20초)을 넘김 → 알리고, 입력창은 다시 쓸 수 있게 풀어 둠
                 if st == 0, commentCompose?.sending == true {
-                    showToast("연결이 느려 댓글을 등록하지 못했어요\n데이터 속도가 느리거나 연결이 불안정해요. 잠시 뒤 다시 등록을 눌러 주세요.")
+                    showToast("댓글이 올라갔는지 확인하지 못했어요\n연결이 불안정해요. 댓글을 확인해 보고, 없으면 다시 등록을 눌러 주세요.")
                 }
                 commentCompose?.sending = false      // 성공이면 이미 닫혔고, 실패면 입력창을 다시 쓸 수 있게
             }
         case "cmtsubmit":   // 페이지가 만든 댓글 등록 요청 → 앱이 대신 보냄 (사용자 쿠키를 붙이므로 디시 본 화면에서 온 것만)
-            guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "m.dcinside.com" else { break }
+            guard message.frameInfo.isMainFrame, ["m.dcinside.com", "gall.dcinside.com", "www.dcinside.com"].contains(message.frameInfo.securityOrigin.host) else { break }
             sendCommentInBackground(body)
         case "vote":   // 추천·비추천 요청 → 앱이 대신 보냄 (글을 옮겨도 끝까지)
-            guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "m.dcinside.com" else { break }
+            guard message.frameInfo.isMainFrame, ["m.dcinside.com", "gall.dcinside.com", "www.dcinside.com"].contains(message.frameInfo.securityOrigin.host) else { break }
             sendVoteInBackground(body)
         case "cmtjobsync":   // 뒤로 가기로 되살아난 페이지가, 떠나 있던 사이 끝난 등록의 결과를 물어봄
             for id in body["ids"] as? [String] ?? [] {
@@ -3761,6 +5099,17 @@ extension WebViewModel: WKScriptMessageHandler {
             }
         case "banned":   // 디시가 등록을 막는 안내 창(차단된 IP·매니저 차단)을 띄움 → 웹 안내는 숨기고, 같은 문구를 앱이 띄우고 이전 화면으로
             let msg = body["msg"] as? String ?? ""
+            if IPBlock.matches(msg) {
+                if let s = nativeWrite, s.startDone {
+                    s.submitting = false
+                    handleIPBlock(msg, .write(s)) { [weak self] in self?.forceCloseNativeWrite(quiet: true) }
+                    break
+                }
+                if nativeWrite == nil, webView.url.flatMap(AutoImageStore.writeGalleryID) == nil {
+                    handleIPBlock(msg, .comment) { [weak self] in self?.commentCompose = nil }
+                    break
+                }
+            }
             commentCompose = nil
             if nativeWrite != nil {
                 forceCloseNativeWrite(quiet: true)
@@ -3777,10 +5126,44 @@ extension WebViewModel: WKScriptMessageHandler {
                 s.sending = false
                 showToast((body["wrong"] as? Bool ?? false) ? "코드가 달라요. 다시 입력해 주세요" : "코드를 입력한 뒤 다시 등록해 주세요")
             }
+        case "cmtsending":   // PC 화면이 등록 버튼을 누름 → 입력창은 닫고 아래 입력 칸에 '등록 중'
+            if pcComment == nil { watchPCComment() }
+            if commentCompose?.sending == true { closeComposerForCheck(clearDraft: false) }
+            backgroundCommentStatus = "댓글 등록 중…"
+        case "cmtfail":
+            // why: 디시가 안내창을 띄우지 않는 실패의 사유 (없으면 안내창이 따로 뜸)
+            if let text = (body["why"] as? String) ?? (body["res"] as? String), IPBlock.matches(text) {
+                endPCComment()
+                handleIPBlock(text, .comment)
+            } else if let why = body["why"] as? String, !why.isEmpty {
+                pcComment = nil
+                backgroundCommentStatus = nil
+                commentCompose?.sending = false
+                showToast(why + "\n쓰던 내용은 남아 있어요", seconds: 6)
+                endHeldNavigation()
+            } else {
+                endPCComment()
+            }
+        case "cmtrecaptcha":   // 디시가 추가 인증(reCAPTCHA)을 요구함 → 화면에 띄운 칸을 사용자가 누름
+            endPCComment()
+            commentCompose = nil
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            showToast("보안 확인을 눌러 주세요 (누르면 이어서 등록돼요)", seconds: 4)
         case "cmtok":   // 댓글 등록 성공 → 입력창 닫기
+            // 보안 확인으로 입력창이 먼저 닫힌 경우에도 보낸 글의 임시저장은 지움
+            if let k = lastSubmitDraftKey { CommentDraftStore.remove(k); lastSubmitDraftKey = nil }
             if let k = commentCompose?.draftKey { CommentDraftStore.remove(k) }
             commentCarry = nil
             if commentCompose != nil { withAnimation(.easeOut(duration: 0.2)) { commentCompose = nil } }
+            let moving = heldNavigation != nil      // 등록 중에 누른 이동이 있으면 새로고침하지 않고 그리로 감
+            endPCComment()
+            // PC 화면: 디시가 응답 처리를 마친 뒤 댓글만 새로 받고, 다음 댓글을 이어 달 수 있게 상태를 비움
+            if !moving, webView.url?.host == "gall.dcinside.com" {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    _ = await call("return window.__dcappResetComments ? window.__dcappResetComments() : false;")
+                }
+            }
         case "voteCopy":   // 투표 '공유하기' → 팝업 없이 <iframe src="…"></iframe> 소스만 클립보드에
             if let text = body["text"] as? String, !text.isEmpty {
                 UIPasteboard.general.string = text
@@ -3852,6 +5235,7 @@ extension WebViewModel: WKScriptMessageHandler {
 struct PageLoadFailure: Equatable {
     enum Kind: Equatable {
         case failed           // 새 페이지를 열지 못함
+        case crashed          // 웹 화면이 거듭 죽음
         case blank            // 응답은 왔는데 내용이 없음
         case slow             // 응답이 늦음 (계속 불러오는 중)
         case status(Int)      // 차단·서버 오류 응답 (화면은 그대로 보임)
@@ -3864,13 +5248,14 @@ struct PageLoadFailure: Equatable {
     var hasPageBelow: Bool
 
     /// 화면 전체를 덮는 안내인지 (아니면 말풍선 모양)
-    var coversPage: Bool { kind == .failed || kind == .blank }
-    var canClose: Bool { kind == .failed ? hasPageBelow : true }
+    var coversPage: Bool { kind == .failed || kind == .blank || kind == .crashed }
+    var canClose: Bool { kind == .failed || kind == .crashed ? hasPageBelow : true }
     var backReturnsBelow: Bool { hasPageBelow && (kind == .failed || kind == .slow) }
 
     var title: String {
         switch kind {
         case .failed: return "페이지를 불러오지 못했어요"
+        case .crashed: return "페이지가 계속 멈춰요"
         case .blank: return "빈 페이지가 왔어요"
         case .slow: return "연결이 지연되고 있어요"
         case .status(let code): return [403, 407, 451, 511].contains(code) ? "접속이 막힌 것 같아요" : "서버 오류가 왔어요"
@@ -3915,13 +5300,41 @@ struct PageLoadFailure: Equatable {
 extension WebViewModel: WKNavigationDelegate {
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        if let held = vpnHold, held === nativeWrite, !held.closing, navigationAction.targetFrame?.isMainFrame ?? false { return .cancel }
+        // 다른 갤러리 글쓰기 화면은 VPN을 끈 다음에 엶 (양식을 VPN IP로 받고 통신사 IP로 보내지 않게)
+        if !isUploader, navigationAction.targetFrame?.isMainFrame ?? false, navigationAction.request.httpMethod == "GET",
+           let u = navigationAction.request.url, AutoImageStore.writeGalleryID(from: u) != nil,
+           AppTunnelManager.shared.needsRelease(for: Self.vpnKey(u)) {
+            let request = navigationAction.request
+            Task {
+                await releaseVPN(for: Self.vpnKey(u))
+                webView.load(request)
+            }
+            return .cancel
+        }
+        // 분할 오른쪽 글 화면 안의 목록·검색 링크도 왼쪽에서
+        if nativeWrite == nil, let inMain = openListInMain, let u = navigationAction.request.url,
+           navigationAction.targetFrame?.isMainFrame ?? false, navigationAction.request.httpMethod == "GET",
+           navigationAction.navigationType == .linkActivated || navigationAction.navigationType == .formSubmitted,
+           Self.isListURL(u), inMain(u) {
+            return .cancel
+        }
         noteLinkBetweenPosts(navigationAction)
-        // 미니·인물 갤러리에서 등록한 뒤 /board/ 로 옮겨 가면 다른 갤러리가 열림 → 미니·인물 주소로
-        if navigationAction.targetFrame?.isMainFrame ?? true, let from = webView.url, let to = navigationAction.request.url {
-            let fixed = Self.fixSection(to, from: from)
-            if fixed != to {
-                webView.load(URLRequest(url: fixed))
-                return .cancel
+        // PC 화면은 'PC버전' 쿠키가 있어야 열림 (없으면 디시가 모바일로 돌려보냄)
+        if navigationAction.request.url?.host == "gall.dcinside.com" { await PCVersionCookie.ensure() }
+        // 모바일 홈·검색의 글/갤러리 링크는 PC 주소로 바꿔 열고, PC 홈(www)은 모바일 홈으로
+        if navigationAction.targetFrame?.isMainFrame ?? false, navigationAction.request.httpMethod == "GET",
+           navigationAction.navigationType != .backForward, let u = navigationAction.request.url {
+            let pc = Self.toPCURL(u)
+            if pc != u {
+                await PCVersionCookie.ensure()
+                // 글 링크면 여기서 글 화면으로 넘김. 아래에서 다시 불러오면 webView.url이 이미 그 글이라 가로채기 조건이 거짓이 됨 (홈에서 누른 글)
+                if let interceptor = postInterceptor, PostKey.from(pc) != nil, webView.url.flatMap({ PostKey.from($0) }) == nil,
+                   interceptor(pc) { return .cancel }
+                webView.load(URLRequest(url: pc)); return .cancel
+            }
+            if u.host?.lowercased() == "www.dcinside.com", u.path.isEmpty || u.path == "/" {
+                webView.load(URLRequest(url: DC.home)); return .cancel
             }
         }
         // 뒤로·앞으로 간 페이지는 예전에 연 화면이라 메모 설정이 옛날 것일 수 있음 → 열린 뒤 설정을 다시 넣음
@@ -3933,6 +5346,25 @@ extension WebViewModel: WKNavigationDelegate {
                 _ = try? await webView.evaluateJavaScript(js)
             }
         }
+        // 미니·인물 갤러리에서 등록한 뒤 /board/ 로 옮겨 가면 다른 갤러리가 열림 → 미니·인물 주소로
+        if navigationAction.targetFrame?.isMainFrame ?? true, let from = webView.url, let to = navigationAction.request.url {
+            let fixed = Self.fixSection(to, from: from)
+            if fixed != to {
+                pendingNavURL = fixed
+                webView.load(URLRequest(url: fixed))
+                return .cancel
+            }
+        }
+        // 마이너 갤러리 글쓰기를 /board/write/ 로 열면(정식 앱에서 가져온 임시저장 등) 디시가 /mgallery/ 목록으로 보냄 → /mgallery/ 글쓰기로
+        if navigationAction.targetFrame?.isMainFrame ?? true,
+           let from = pendingNavURL, from.host == "gall.dcinside.com", from.path.hasPrefix("/board/write"),
+           let to = navigationAction.request.url, to.path.hasPrefix("/mgallery/board/lists"),
+           let id = Gallery.parse(from)?.id, Gallery.parse(to)?.id == id,
+           let fixed = URL(string: "https://gall.dcinside.com/mgallery/board/write/?id=\(id)") {
+            pendingNavURL = fixed
+            webView.load(URLRequest(url: fixed))
+            return .cancel
+        }
         if navigationAction.targetFrame?.isMainFrame ?? true {
             pendingNavURL = navigationAction.request.url
             pendingNavIsPost = navigationAction.request.httpMethod?.uppercased() == "POST"
@@ -3940,6 +5372,7 @@ extension WebViewModel: WKNavigationDelegate {
         guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else {
             return .allow
         }
+        if holdForPCComment(navigationAction) { return .cancel }
         // 다른 글·목록으로 가면 앱 댓글 입력창은 닫음 (같은 페이지를 다시 불러오는 건 그대로 둠 — 쓰던 글이 남아 있고 새 댓글칸에 이어서 등록)
         // (대댓글 입력창도 등록할 때 그 댓글의 답글 칸을 다시 열어 연결함)
         if let c = commentCompose, navigationAction.targetFrame?.isMainFrame ?? true,
@@ -3952,7 +5385,13 @@ extension WebViewModel: WKNavigationDelegate {
             }
         }
         if !["http", "https", "about", "data", "blob", "javascript"].contains(scheme) {
-            _ = await UIApplication.shared.open(url)
+            // 다른 앱을 여는 주소: 본 화면에서 사용자가 누른 링크만 바로. 광고 칸(iframe)이 스스로 보낸 것은 막고, 나머지는 물어봄
+            // (sourceFrame은 비어 있을 수 있어 값으로 꺼내 확인)
+            let source = navigationAction.value(forKey: "sourceFrame") as? WKFrameInfo
+            let tapped = navigationAction.navigationType == .linkActivated
+            let fromPage = (source?.isMainFrame ?? true) && (navigationAction.targetFrame?.isMainFrame ?? true)
+            if fromPage && tapped { _ = await UIApplication.shared.open(url) }
+            else if fromPage || tapped { askOpenExternal(url) }
             return .cancel
         }
         // 디시 밖 링크(본 화면 이동만 — 광고·유튜브 같은 칸 안 이동은 그대로) → 물어보고 기본 브라우저로
@@ -3967,8 +5406,9 @@ extension WebViewModel: WKNavigationDelegate {
            PostKey.from(url) != nil, webView.url.flatMap({ PostKey.from($0) }) == nil, interceptor(url) {
             return .cancel
         }
-        // 글쓰기 주소로 이동을 시작하면 앱 글쓰기 화면부터 띄움 (양식은 로딩이 끝난 뒤 읽음)
+        // 글쓰기 주소로 이동을 시작하면 앱 글쓰기 화면부터 띄움 (단, PC웹 글쓰기는 PC 웹 에디터를 직접 사용)
         if navigationAction.targetFrame?.isMainFrame ?? true, Self.nativeWriteEnabled, !isUploader, nativeSkipURL != url,
+           !url.path.contains("/board/modify"),
            let gid = AutoImageStore.writeGalleryID(from: url),
            nativeWrite?.galleryID != gid, nativeWrite?.submitting != true {
             beginNativeWrite(gid)
@@ -3979,7 +5419,8 @@ extension WebViewModel: WKNavigationDelegate {
     /// 디시 주소인지 (m.dcinside.com, msign.dcinside.com, dcimg*.dcinside.co.kr 등)
     /// 디시 모바일 홈 주소인지 (https://m.dcinside.com/ 또는 /index.php)
     nonisolated static func isDCHomeURL(_ url: URL?) -> Bool {
-        guard let u = url, u.scheme == "https", u.host?.lowercased() == "m.dcinside.com" else { return false }
+        guard let u = url, u.scheme == "https",
+              ["m.dcinside.com", "www.dcinside.com"].contains(u.host?.lowercased() ?? "") else { return false }
         return u.path.isEmpty || u.path == "/" || u.path == "/index.php"
     }
 
@@ -3990,7 +5431,7 @@ extension WebViewModel: WKNavigationDelegate {
 
     /// 홈·글 목록·글 주소 (정상이라면 디시 밖으로 돌려지지 않는 화면)
     nonisolated static func isDCContentPage(_ url: URL) -> Bool {
-        isDCHomeURL(url) || (isDCWebPage(url) && ["/board/", "/mini/", "/person/"].contains { url.path.hasPrefix($0) })
+        isDCHomeURL(url) || (isDCWebPage(url) && ["/board/", "/mgallery/", "/mini/", "/person/"].contains { url.path.hasPrefix($0) })
     }
 
     nonisolated static func isDCURL(_ url: URL) -> Bool {
@@ -4004,7 +5445,9 @@ extension WebViewModel: WKNavigationDelegate {
         if vc is UIAlertController { return }      // 이미 묻는 중 (연달아 오는 이동)
         var shown = url.absoluteString
         if shown.count > 120 { shown = String(shown.prefix(120)) + "…" }
-        let alert = UIAlertController(title: "외부 링크 열기", message: "\(url.host ?? "")\n\n\(shown)\n\n기본 웹브라우저에서 열까요?", preferredStyle: .alert)
+        let web = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        let alert = UIAlertController(title: web ? "외부 링크 열기" : "다른 앱 열기",
+                                      message: web ? "\(url.host ?? "")\n\n\(shown)\n\n기본 웹브라우저에서 열까요?" : "\(shown)\n\n이 페이지가 다른 앱을 열려고 해요. 열까요?", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "취소", style: .cancel))
         alert.addAction(UIAlertAction(title: "링크 복사", style: .default) { _ in UIPasteboard.general.url = url })
         alert.addAction(UIAlertAction(title: "열기", style: .default) { _ in UIApplication.shared.open(url) })
@@ -4014,6 +5457,7 @@ extension WebViewModel: WKNavigationDelegate {
 
     /// 다른 페이지로 가거나 새로고침 시작 → 꺼 둔 광고 차단 다시 켜기 (새 페이지는 차단된 채로 불러옴)
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if isDetailPane { armTransitionCover(timeout: 0.7) }
         // 원격 필터(백그라운드 갱신)가 새로 적용됐으면 이 웹뷰에도 새 차단 규칙을 붙임
         if AdFilterStore.shared.version != appliedFilterVersion {
             appliedFilterVersion = AdFilterStore.shared.version
@@ -4051,10 +5495,7 @@ extension WebViewModel: WKNavigationDelegate {
         }
     }
 
-    /// 새 페이지가 글 목록이면 깔때기 자리를 그대로 두어 링이 끊기지 않게 함 (새 페이지가 곧 자리를 다시 알려 줌).
-    /// 글·홈 등으로 바뀌면 치움 (그 화면의 불러오는 표시는 제목 옆 스피너)
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if !isGalleryListPage { funnelSpot = nil }
         if homeDataLoading { homeDataLoading = false }      // 새 페이지가 홈이면 다시 알려 줌
         if navigation === openingNavigation { openingURL = nil }      // 응답이 옴
         if loadFailure != nil { loadFailure = nil }
@@ -4068,12 +5509,15 @@ extension WebViewModel: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === self.webView { WebViewContainer.heal(self) }
+        clearTransitionCover()
         endRefreshing()
         slowLoadTask?.cancel()
         if loadFailure?.kind == .slow { loadFailure = nil }
         checkStatusProblem()
         warnIfBlankPage()
         syncTopInset()                     // 새 페이지에도 상단바 높이를 넘겨 고정 창이 바 밑으로 잘리지 않게
+        pushDuoFlags()                     // 새 페이지(뒤로 가기로 되살린 것 포함)의 옆 줄 여백도 지금 자리에 맞춤
         if barInsetL > 0 || barInsetR > 0 { applyBarInset() }     // 새 페이지에도 컨트롤바 비움 폭 다시 넣음
         if commentBusyText != nil { syncCommentBusy() }          // 새 페이지에도 등록 중 표시 다시 넣음
         retryIfTooManyRequests()
@@ -4103,27 +5547,40 @@ extension WebViewModel: WKNavigationDelegate {
         }
         let host = webView.url?.host
 
-        if lastHost == DC.loginHost, host != DC.loginHost {
+        let wasLoginHost = lastHost == DC.loginHost || lastHost == "msign.dcinside.com"
+        let isLoginHost = host == DC.loginHost || host == "msign.dcinside.com"
+        if wasLoginHost, !isLoginHost {
             // 로그인 완료
+            loginWatchTask?.cancel()
             NotificationCenter.default.post(name: DC.sessionChanged, object: self)
             offerToSaveCredential()
+            let ret = loginReturnURL
+            loginReturnURL = nil
             // 쓰던 글이 있는데 디시가 원래 글쓰기 화면으로 돌려보내지 않았으면(메인 등으로 감) 글쓰기 화면을 다시 열어 쓰던 내용을 채움
             if let k = keptWrite, Date().timeIntervalSince(k.at) < 1800, let w = k.draft.writeURL,
                webView.url.flatMap(AutoImageStore.writeGalleryID) == nil {
                 load(w)
+            } else if let ret, let cur = webView.url, Self.isDCHomeURL(cur), !Self.isDCHomeURL(ret) {
+                load(ret)
             }
         }
-        if host != DC.loginHost { manualLogin = false; hideLoginCover() }      // 로그인 화면을 벗어나면 원래대로 (가림막도 풀기)
-        if host == DC.loginHost {
+        if !isLoginHost { manualLogin = false; hideLoginCover() }      // 로그인 화면을 벗어나면 원래대로 (가림막도 풀기)
+        if isLoginHost {
             autofillLogin()
         }
         // 웹페이지의 로그아웃 링크로 로그아웃한 경우 → 앱이 기억하는 '지금 계정'도 비움
-        if host == "m.dcinside.com", CredentialStore.currentAccountID != nil {
+        if ["m.dcinside.com", "gall.dcinside.com", "www.dcinside.com"].contains(host), CredentialStore.currentAccountID != nil {
             Task {
                 let state = await call("return window.__dcapp ? window.__dcapp.loginState() : 'unknown';") as? String
-                if state == "out", CredentialStore.currentAccountID != nil {
-                    CredentialStore.currentAccountID = nil
+                if state == "in" { Self.retriedLogin = false }
+                guard state == "out", CredentialStore.currentAccountID != nil else { return }
+                // 앱을 켠 직후에는 쿠키가 늦게 실려 로그아웃 화면을 받을 때가 있음 → 되살려 둔 쿠키가 있으면 한 번 다시 불러온 뒤에 판단
+                if !Self.retriedLogin, await SessionKeeper.shared.reapply() {
+                    Self.retriedLogin = true
+                    webView.reloadFromOrigin()
+                    return
                 }
+                CredentialStore.currentAccountID = nil
             }
         }
         if isPickMode { setPickMode(true) }   // 새 페이지에도 선택 모드 유지
@@ -4195,12 +5652,19 @@ extension WebViewModel: WKNavigationDelegate {
                 } else {
                     showToast("글쓰기 페이지로 돌아가지 못했어요")
                 }
+            } else if s.manualPC, !s.manualClicked {
+                // PC 글쓰기에서 '등록'을 누르지 않고 다른 화면으로 감 → 올라간 것이 아니므로 쓰던 글을 남김
+                keepNativeWrite(s, writeURL: lastWriteURL)
+                showToast("등록하지 않았어요. 쓰던 글은 임시저장에 있어요")
             } else if s.submitting {
                 DraftStore.shared.removeAuto(galleryID: s.galleryID)   // 등록됨 → 자동 저장본 지움
+                Self.suspendedWrites[s.galleryID] = nil
                 if s.quick, let list = s.quickListURL {
                     // 퀵 글쓰기: 등록 뒤 글 화면 대신 목록으로 돌아가 새로고침 (지금 넘어가는 글 화면 요청을 목록이 덮음)
                     showToast("퀵 글쓰기 등록했어요")
                     Task { @MainActor in self.load(list) }
+                } else if let u = webView.url, PostKey.from(u) == nil, writeEndedOnList?(u, s.title, s.modifyPostURL) == true {
+                    // 오른쪽 칸에서 올린 글: 목록은 왼쪽으로 넘겼음
                 } else if s.modifyPostURL == nil, openWrittenPost != nil { openWrittenPostFromList(title: s.title) }   // 분할 화면: 방금 쓴 글을 오른쪽에
             }
             if s.closing {
@@ -4272,20 +5736,31 @@ extension WebViewModel: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        clearTransitionCover()
         endRefreshing()
         if retryNativeRecoveryIfNeeded(error) { return }
         dropUnreadNativeWrite(error)
         endSlowWatch(navigation)
+        abortLoginIfFailed(error)
         checkStatusProblem()
         warnIfBlankPage(after: error as NSError)      // 내용을 받기 전에 끊겨 빈 화면이 된 경우
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        clearTransitionCover()
         endRefreshing()
         if retryNativeRecoveryIfNeeded(error) { return }
         dropUnreadNativeWrite(error)
         endSlowWatch(navigation)
+        abortLoginIfFailed(error)
         noteLoadFailure(error as NSError)
+    }
+
+    /// 계정 전환 중 페이지를 열지 못함 (다른 이동으로 끊긴 것은 빼고)
+    private func abortLoginIfFailed(_ error: Error) {
+        let e = error as NSError
+        if e.code == NSURLErrorCancelled || (e.domain == "WebKitErrorDomain" && e.code == 102) { return }
+        abortLogin("로그인 중 연결이 끊겼어요. 연결을 확인하고 다시 시도해 주세요", forgetForm: true)
     }
 
     /// 지금 이동이 실패·취소로 끝남 → 지연 감시와 지연 안내를 거둠
@@ -4452,7 +5927,16 @@ extension WebViewModel: WKNavigationDelegate {
         nativeWrite = nil
     }
 
+    /// 웹 화면이 1분 안에 3번 죽으면 true → 저절로 다시 여는 것을 멈춤 (열 때마다 죽는 페이지면 끝없이 되풀이함)
+    private func isCrashLooping() -> Bool {
+        let now = Date()
+        crashTimes = crashTimes.filter { now.timeIntervalSince($0) < 60 } + [now]
+        return crashTimes.count >= 3
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let looping = isCrashLooping()
+        abortLogin("로그인 중에 화면이 다시 시작됐어요. 다시 시도해 주세요", forgetForm: true)
         // 앱 글쓰기 중 웹 프로세스가 (백그라운드에서) 종료됐으면: 화면·내용은 그대로 두고 쓰던 글을 임시저장, 글쓰기 페이지만 다시 열어 양식을 다시 읽음
         if let s = nativeWrite,
            let u = [webView.url, lastWriteURL].compactMap({ $0 }).first(where: { AutoImageStore.writeGalleryID(from: $0) == s.galleryID }) {
@@ -4463,14 +5947,19 @@ extension WebViewModel: WKNavigationDelegate {
                 s.submitting = false
                 showToast("등록 중에 화면이 다시 시작됐어요. 글이 올라갔는지 확인한 뒤 필요하면 다시 등록해 주세요")
             }
-            autosaveNativeWrite(s, writeURL: u)
+            if !s.closing { autosaveNativeWrite(s, writeURL: u) }
             s.loaded = false              // 양식을 다시 읽기 전에는 등록하지 못하게
             nativeRecovery = (s, u)
             nativeRecoveryRetries = 0
             nativeWriteNeedsReread = false      // 다시 읽기는 nativeRecovery가 맡음 (didFinish에서 양식이 준비되길 기다린 뒤 읽음)
             nativeSkipURL = nil
             retrySession = nil                  // 끊긴 재시도는 이어가지 않음 (화면·내용은 위에서 그대로 유지)
-            if UIApplication.shared.applicationState != .active {
+            if looping {
+                crashTimes = []
+                nativeLoadTimeout?.cancel()
+                pendingWriteRecovery = (s, u)
+                showToast("글쓰기 화면이 계속 멈춰서 다시 열기를 쉬어요. 쓰던 글은 임시저장에 있어요\n앱을 나갔다 돌아오면 다시 시도해요", seconds: 8)
+            } else if UIApplication.shared.applicationState != .active {
                 // 백그라운드 상태에서는 네트워크가 불안정할 수 있어 바로 로드하지 않고 포그라운드 복귀 시 지연 복구
                 nativeLoadTimeout?.cancel()
                 pendingWriteRecovery = (s, u)
@@ -4478,6 +5967,11 @@ extension WebViewModel: WKNavigationDelegate {
                 armNativeLoadTimeout(for: s, keepWritten: true)     // 이전 타이머는 취소하고 지금부터 새로 맞춤
                 webView.load(Self.writeRequest(for: u, galleryID: s.galleryID))
             }
+            return
+        }
+        if looping, !isUploader, let url = webView.url {
+            crashTimes = []      // '다시 시도'를 누르면 처음부터 다시 셈
+            loadFailure = PageLoadFailure(kind: .crashed, url: url, message: "이 페이지를 여는 동안 화면이 여러 번 멈췄어요. 잠시 뒤 다시 시도하거나 다른 페이지로 이동해 주세요.", hasPageBelow: false)
             return
         }
         webView.reload()
@@ -4505,6 +5999,15 @@ extension WebViewModel: WKUIDelegate {
                  createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // PC 글쓰기의 동영상 창: 같은 화면에서 열면 쓰던 글쓰기 화면이 사라지고 영상을 넘겨받을 곳도 없어짐 → 시트로
+        if MoviePopupController.isMovieURL(navigationAction.request.url) {
+            guard let host = presenter() else { return nil }
+            let popup = MoviePopupController(configuration: configuration) {}      // 디시 원래 글쓰기 화면에서만 씀: 영상은 그 편집기에 그대로
+            let nav = UINavigationController(rootViewController: popup)
+            nav.presentationController?.delegate = popup
+            host.present(nav, animated: true)
+            return popup.webView
+        }
         if navigationAction.targetFrame == nil {
             // 새 창으로 여는 디시 밖 링크도 물어보고 기본 브라우저로
             if let url = navigationAction.request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), !Self.isDCURL(url) {
@@ -4527,19 +6030,80 @@ extension WebViewModel: WKUIDelegate {
             if uploaderAlertMessage == nil { uploaderAlertMessage = message }
             return
         }
+        // PC 글쓰기(실험)가 한 번이라도 거절되면 스스로 끔 (반복하면 IP 차단) → 쓰던 글은 남기고 모바일 방식으로
+        if PCWrite.enabled, let s = nativeWrite, webView.url?.host == "gall.dcinside.com", PCWrite.isRejection(message) {
+            PCWrite.disable()
+            s.submitting = false
+            s.showingWeb = false
+            keepNativeWrite(s, writeURL: (webView.url ?? lastWriteURL).map(PlatformURL.mobile))
+            nativeWrite = nil
+            showWriteRejected(message)
+            leaveWritePageSafely(for: s.galleryID)
+            return
+        }
+        if message.contains("사람인지 확인") {
+            endPCComment()
+            commentCompose = nil
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            webView.evaluateJavaScript("window.__dcappShowPCTurnstile && window.__dcappShowPCTurnstile()", completionHandler: nil)
+            showToast("Cloudflare 보안 확인 체크박스를 눌러 주세요")
+            return
+        }
         // 로그인 화면에서 안내창이 뜨면(아이디·비밀번호 틀림 등) 가림막을 풀어 디시 화면과 안내를 보이게
-        if webView.url?.host == DC.loginHost { hideLoginCover() }
+        if Self.isLoginURL(webView.url) {
+            abortLogin("자동 로그인을 멈췄어요. 디시 안내를 확인한 뒤 다시 시도해 주세요", forgetForm: true)
+            hideLoginCover()
+        }
+        if let s = nativeWrite, s.hasCaptcha, s.submitting {
+            Task {
+                try? await Task.sleep(for: .milliseconds(1200))
+                if nativeWrite === s { refreshNativeCaptcha() }
+            }
+        }
+        // 거절된 PC 글쓰기 양식에는 지난 시도의 값(reCAPTCHA 칸 등)이 남음 → 다음 등록 전에 새로 불러옴
+        if nativeWrite != nil, webView.url?.host == "gall.dcinside.com" { writePageDirty = true }
+        endPCComment()      // 등록이 거절되면 디시가 안내창을 띄움
         nativeWrite?.submitting = false      // 디시가 안내창을 띄우면(입력 누락 등) 앱 글쓰기 '등록 중' 풀기
         commentCompose?.sending = false
         // 글·댓글을 쓰는 중에 차단 안내가 오면 → 디시 문구를 그대로 보여 주고, 쓰던 화면은 닫고 이전 화면으로 (막지는 않음)
         // 앱 글쓰기가 양식을 불러오는 중(아직 입력 전)에 디시가 안내창을 띄우면 문구에 상관없이 글쓰기를 막는 안내(차단 등)로 봄
         let opening = nativeWrite.map { !$0.loaded && !$0.submitting && !$0.startDone && !$0.hasText && !$0.hasUserImages } ?? false
         let closeAfter = (nativeWrite != nil || commentCompose != nil) && (Self.looksLikeBan(message) || opening)
+        // 통신사 IP 등으로 막힘: 디시 안내창에는 바로 답하고, 앱이 'VPN 켜기'가 있는 안내를 띄움 (쓰던 화면은 닫지 않음)
+        if IPBlock.matches(message) {
+            if let s = nativeWrite {
+                if s.startDone {
+                    // 답한 뒤 디시가 목록 등으로 넘겨 쓰던 화면이 닫히는 것은 handleIPBlock의 vpnHold가 막음
+                    handleIPBlock(message, .write(s)) { [weak self] in
+                        if closeAfter { self?.forceCloseNativeWrite(quiet: true) } else { self?.reopenWriteForm(s) }
+                    }
+                } else {
+                    let page = webView.url.flatMap { AutoImageStore.writeGalleryID(from: $0) == nil ? nil : $0 } ?? lastWriteURL
+                    keepNativeWrite(s, writeURL: page)
+                    forceCloseNativeWrite(quiet: true)
+                    handleIPBlock(message, page.map { u in .reopen { [weak self] in self?.load(u) } } ?? .none)
+                }
+                return
+            }
+            if webView.url.flatMap({ PostKey.from($0) }) != nil {
+                handleIPBlock(message, .comment) { [weak self] in if closeAfter { self?.commentCompose = nil } }
+                return
+            }
+        }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             let once = PanelOnce()
             let shown = Self.slowNetworkNote(for: message).map { message + "\n\n" + $0 } ?? message
             let alert = UIAlertController(title: nil, message: shown, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in once.run { cont.resume() } })
+            // 안내창을 띄운 문서 (닫은 뒤에는 디시가 다른 페이지로 넘길 수 있어 지금 적어 둠)
+            let source = "\(frame.request.httpMethod ?? "?") \(frame.request.url?.path ?? "?")"
+            // PC 글쓰기가 이유 없이 거절되면: 그때 오간 기록(값은 길이만)을 복사해서 원인을 볼 수 있게
+            if webView.url?.host == "gall.dcinside.com", message.contains("올바른 방법") {
+                alert.addAction(UIAlertAction(title: "진단 복사", style: .default) { _ in
+                    once.run { cont.resume() }      // 안내창이 닫혀야 페이지 스크립트가 다시 돎
+                    self.copyWriteTrace(message, from: source)
+                })
+            }
             presentPanel(alert) {
                 self.showToast(shown)
                 once.run { cont.resume() }
@@ -4590,7 +6154,17 @@ extension WebViewModel: WKUIDelegate {
                  runJavaScriptTextInputPanelWithPrompt prompt: String,
                  defaultText: String?,
                  initiatedByFrame frame: WKFrameInfo) async -> String? {
-        await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
+        // 댓글 등록 직전(동기 요청): 다른 갤러리면 VPN을 끈 뒤 답함. 답은 전송 중 표시 번호 (전송이 끝나면 'vpnsent'로 돌려받음)
+        if prompt == "__dcapp_vpngate__" {
+            guard frame.isMainFrame, ["gall.dcinside.com", "www.dcinside.com"].contains(frame.securityOrigin.host) else { return nil }
+            let gallery = Self.vpnKey(webView.url)
+            let released = AppTunnelManager.shared.needsRelease(for: gallery)
+            await releaseVPN(for: gallery)
+            let id = "sync" + UUID().uuidString
+            webSends[id] = AppTunnelManager.shared.beginSend(limit: 40)
+            return released ? "wait:" + id : id      // 껐으면 페이지가 새 연결을 확인한 뒤 보냄
+        }
+        return await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
             let once = PanelOnce()
             let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
             alert.addTextField { $0.text = defaultText }
@@ -4622,6 +6196,8 @@ final class WebViewContainer: UIView {
 
     init(model: WebViewModel) {
         self.model = model
+        Self.lastSerial += 1
+        serial = Self.lastSerial
         super.init(frame: .zero)
         backgroundColor = .clear
         attachWebView()
@@ -4630,27 +6206,74 @@ final class WebViewContainer: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// 살아 있는 상자들 (웹뷰를 잃은 화면에 돌려주려고 약하게 기억)
+    private static let all = NSHashTable<WebViewContainer>.weakObjects()
+    /// 만들어진 순서 (클수록 새 화면)
+    private static var lastSerial = 0
+    private let serial: Int
+    /// 살아 있는 앱 창에 붙어 있는지 (연결이 끊긴 창에 남은 옛 상자는 아님)
+    private var onScreen: Bool {
+        guard let scene = window?.windowScene else { return false }
+        return scene.activationState != .unattached
+    }
+
+    /// 웹뷰가 화면에서 빠졌으면(떼어진 채 남음·창에 없는 옛 상자가 들고 있음) 지금 보이는 상자에 돌려줌.
+    /// 웹뷰가 빠지면 뒤에 깔린 남색 바탕만 보이고, 화면을 다시 만들기 전까지 돌아올 길이 없었음.
+    /// 보안 확인 시트처럼 일부러 다른 뷰에 옮겨 둔 것은 건드리지 않음
+    static func heal(_ model: WebViewModel) {
+        let web = model.webView
+        if let sv = web.superview {
+            guard let box = sv as? WebViewContainer else { return }
+            if box.onScreen, !box.bounds.isEmpty { box.attachWebView(); return }
+        }
+        all.allObjects
+            .filter { $0.model === model && $0.onScreen && !$0.bounds.isEmpty }
+            .max { $0.serial < $1.serial }?
+            .attachWebView()
+    }
+
     /// 웹뷰를 이 상자의 자식으로 (다른 상자에 있으면 옮겨 옴), 상자 크기에 맞춤
     func attachWebView() {
+        Self.all.add(self)
         let web = model.webView
         if web.superview !== self {
             // 이미 창(window)에 붙어 있는 다른 상자가 들고 있는데 이 상자는 아직 창에 안 붙었으면(분기 전환 중 해제될 옛 상자) 빼앗지 않음
             if let sv = web.superview, sv.window != nil, self.window == nil { return }
+            // 화면 전환 애니메이션 동안은 옛 상자와 새 상자가 둘 다 창에 있고 둘 다 갱신됨 → 옛 상자가 새 상자에서 도로 뺏지 않음
+            // (뺏은 채 사라지면 새 화면에 웹뷰가 없어 뒤의 남색만 보였음). 새 상자가 먼저 사라지면 heal이 남은 상자에 돌려줌
+            if let other = web.superview as? WebViewContainer, other.model === model, other.onScreen, other.serial > serial { return }
             web.removeFromSuperview()
             addSubview(web)
         }
         web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        web.frame = bounds
+        Self.fit(web, in: bounds)
+        // 화면에 보이는 상자에서는 늘 또렷하고 눌려야 함 (PC 글쓰기 '등록' 자리 맞춤으로 옮겨 둔 동안만 예외)
+        if window != nil, !model.pcLiveMoved {
+            if web.alpha < 1 { web.alpha = 1 }
+            if web.isHidden { web.isHidden = false }
+            if !web.isUserInteractionEnabled { web.isUserInteractionEnabled = true }
+            if !web.transform.isIdentity { web.transform = .identity }
+        }
+    }
+
+    /// frame 대신 bounds·center: PC 글쓰기가 가려진 웹뷰를 옮겨 둔 동안(transform)에도 제자리 크기가 어긋나지 않음
+    private static func fit(_ web: UIView, in bounds: CGRect) {
+        web.bounds = CGRect(origin: web.bounds.origin, size: bounds.size)
+        web.center = CGPoint(x: bounds.midX, y: bounds.midY)
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { attachWebView() }
+        if window != nil { attachWebView(); return }
+        // 웹뷰를 든 채 화면에서 내려감(접기·펴기 때 옛 상자가 다시 가져간 경우 포함) → 남은 상자에 넘김
+        let model = model
+        DispatchQueue.main.async { Self.heal(model) }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if model.webView.superview === self { model.webView.frame = bounds }
+        if model.webView.superview === self { Self.fit(model.webView, in: bounds) }
+        else if window != nil { Self.heal(model) }
     }
 }
 
@@ -4661,9 +6284,15 @@ extension WebViewModel: UIGestureRecognizerDelegate {
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         true
     }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        prepareSwipe(startX: touch.location(in: webView).x, content: touch.location(in: webView.scrollView))
+        return true
+    }
 }
 
-/// 앱에서 쓴 디시콘 (껐다 켜도 남게 프로필별로 저장)
+/// 최근 사용 디시콘: 디시 웹페이지 저장소에만 두면 앱을 다시 켰을 때 비어 보여 앱에 따로 저장 (프로필별, 최근 24개)
+@MainActor
 enum RecentDccon {
     static let key = "recentDccon"
 
@@ -4689,5 +6318,33 @@ enum RecentDccon {
         let mine = load()
         let seen = Set(mine.map(\.id))
         return Array((mine + server.filter { !seen.contains($0.id) }).prefix(24))
+    }
+}
+
+/// 디시 모바일의 'PC버전' 버튼이 넣는 것과 같은 쿠키. 브라우저 정보는 아이폰 그대로 두고 디시 PC 화면을 받음
+enum PCVersionCookie {
+    static func ensure() async {
+        let store = Profile.websiteDataStore.httpCookieStore
+        if await store.allCookies().contains(where: { $0.name == "m_dcinside_web" && $0.value == "done" }) { return }
+        guard let cookie = HTTPCookie(properties: [
+            .name: "m_dcinside_web", .value: "done", .domain: ".dcinside.com", .path: "/",
+            .expires: Date().addingTimeInterval(365 * 24 * 3600)
+        ]) else { return }
+        await store.setCookie(cookie)
+    }
+}
+
+/// PC 글쓰기(실험): 새 글을 디시 PC 글쓰기 화면에서 올림. 앱은 칸을 채우기만 하고 보안 확인과 '등록'은 사용자가 직접
+enum PCWrite {
+    static let key = "pcWriteExperiment"
+    static var enabled: Bool { Profile.defaults.bool(forKey: key) }
+    static func disable() { Profile.defaults.set(false, forKey: key) }
+    /// 켠 뒤 처음 글을 쓸 때의 안내를 확인했는지
+    static var noticeShown: Bool {
+        get { Profile.defaults.bool(forKey: "pcWriteNoticeShown") }
+        set { Profile.defaults.set(newValue, forKey: "pcWriteNoticeShown") }
+    }
+    static func isRejection(_ message: String) -> Bool {
+        ["비공식 확장", "올바른 방법", "비정상"].contains { message.contains($0) }
     }
 }

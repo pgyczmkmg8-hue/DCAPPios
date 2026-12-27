@@ -43,6 +43,8 @@ struct WriteImage: Identifiable {
     var originalData: Data? = nil
     /// 지금 사진을 준비한 크기 (nil이면 알 수 없음: 자짤·예전 임시저장 사진)
     var size: WriteImageSize? = nil
+    /// 올리는 중인 영상 (본문의 자리 표시 카드). 끝나면 rawHTML 칸으로 바뀜
+    var movie: MovieJob? = nil
 
     /// 크기를 고를 수 있는 사진인지 — 앱이 가진 사진만 (글 수정으로 불러온 기존 칸·디시콘·동영상·유튜브·투표 제외, 움짤은 그대로 올림)
     var isResizable: Bool { rawHTML == nil && label != "디시콘" && mime != "image/gif" && !data.isEmpty }
@@ -62,6 +64,8 @@ struct WriteBlock: Identifiable {
     /// 글자 칸 내용 (꾸미기 포함)
     var rich: NSAttributedString
     var image: WriteImage?
+    /// 글 수정으로 불러온 문단들의 원본 (고치지 않은 줄은 원본 HTML 그대로 올림)
+    var originals: [RichOriginal] = []
 
     init(text: String = "", image: WriteImage? = nil) {
         rich = RichText.plain(text)
@@ -150,6 +154,8 @@ final class NativeWriteSession: ObservableObject {
     @Published var title = ""
     /// 본문: 글자 칸과 사진 칸을 순서대로 (사진은 길게 눌러 끌어서 옮김)
     @Published var blocks: [WriteBlock] = [WriteBlock()]
+    /// 영상이 끝나면 이어서 등록
+    @Published var submitAfterMovies = false
     @Published var heads: [WriteHead] = []
     @Published var head = ""
     /// 디시 기본 안내 문구 (#placeholder0): 고른 말머리에 안내가 없을 때 씀
@@ -180,6 +186,13 @@ final class NativeWriteSession: ObservableObject {
     var submitToken = UUID()
     /// 디시 화면을 보여주는 중 (Cloudflare 체크, 또는 동영상·디시콘 등 디시 기능 쓰는 중)
     @Published var showingWeb = false
+    /// PC 글쓰기(실험): 채운 PC 화면에서 사용자가 직접 등록하는 중 / '등록'을 눌렀는지
+    @Published var manualPC = false
+    var manualClicked = false
+    /// PC 글쓰기: '사진 1/3 올리는 중…'
+    @Published var uploadStatus: String?
+    /// 등록을 눌렀는데 화면이 안 넘어가 디시 화면 전체를 다시 보인 상태 (이때만 위에 '앱 화면으로')
+    @Published var manualRevealed = false
     /// 디시 화면에서 쓰는 중인 기능 이름 (nil이면 Cloudflare 체크)
     @Published var webFeature: String?
 
@@ -438,6 +451,7 @@ final class NativeWriteSession: ObservableObject {
         for b in blocks {
             if b.image == nil, let last = out.last, last.image == nil {
                 if !b.text.isEmpty {
+                    out[out.count - 1].originals += b.originals
                     if last.text.isEmpty {
                         out[out.count - 1].rich = b.rich
                     } else {
@@ -465,9 +479,15 @@ final class NativeWriteSession: ObservableObject {
     }
 
     /// 임시저장용: 본문을 칸 순서대로 (사진은 파일로 저장해 두고 이름만)
+    /// 올리는 중이거나 실패한 영상 카드
+    var movieJobs: [MovieJob] { blocks.compactMap { $0.image?.movie } }
+    /// 본문에 든 영상 수 (올리는 중 포함, 디시는 3개까지)
+    var movieCount: Int { blocks.filter { $0.image?.movie != nil || $0.image?.rawHTML?.contains("board/movie/movie") == true || $0.image?.rawHTML?.contains("data-movie") == true }.count }
+
     func draftParts() -> [DraftPart] {
         blocks.compactMap { b -> DraftPart? in
-            guard let img = b.image else { return b.text.isEmpty ? nil : DraftPart(text: b.text, runs: RichText.draftRuns(b.rich)) }
+            if b.image?.movie != nil { return nil }      // 올리는 중인 영상은 임시저장에 남지 않음
+            guard let img = b.image else { return b.text.isEmpty ? nil : DraftPart(text: b.text, runs: RichText.draftRuns(b.rich), originals: b.originals.isEmpty ? nil : b.originals) }
             if let raw = img.rawHTML {
                 return DraftPart(rawHTML: raw, remoteURL: img.remoteURL, label: img.label)
             }
@@ -499,6 +519,7 @@ final class NativeWriteSession: ObservableObject {
                 if let t = p.text {
                     var block = WriteBlock()
                     block.rich = RichText.restore(t, runs: p.runs)
+                    block.originals = p.originals ?? []
                     return block
                 }
                 if let raw = p.rawHTML {
@@ -555,18 +576,31 @@ private struct NativeWriteContainer: View {
     var body: some View {
         if session.closing {
             QuickWriteBusyView(message: "목록으로 돌아가는 중…")   // ← 로 나갈 때: 목록이 열릴 때까지 가림막
+        } else if session.showingWeb, session.manualPC, session.webFeature == nil {
+            // PC 글쓰기(실험): 확인 칸·'등록' 카드는 페이지가 그림. 디시 화면이 다시 드러난 때만 나가는 버튼
+            if session.manualRevealed {
+                VStack {
+                    Spacer()
+                    Button("앱 화면으로") { model.cancelWebSubmit() }
+                        .font(fonts.styleFont(.subheadline, weight: .bold))
+                        .buttonStyle(.borderedProminent)
+                        .tint(DCTheme.navy)
+                        .padding(.bottom, 24)
+                }
+            }
         } else if session.showingWeb {
             // 디시 화면 위에 안내만 (Cloudflare 체크 / 디시 기능 쓰는 중)
+            // 체크 안내는 위쪽에 (확인 칸이 화면 가운데라 아래에 두면 낮은 화면·키보드에서 가림). 디시 기능 안내는 아래쪽
             VStack {
-                Spacer()
+                if session.webFeature != nil { Spacer() }
                 HStack(spacing: 10) {
                     Image(systemName: session.webFeature == nil ? "checkmark.shield" : "square.and.arrow.down")
-                    Text(session.webFeature.map { "\($0)을(를) 넣은 뒤 눌러 주세요" } ?? "체크박스를 누르면 이어서 등록돼요")
+                    Text(session.webFeature.map { "\(Josa.eul($0)) 넣은 뒤 눌러 주세요" } ?? "체크박스를 누르면 이어서 등록돼요")
                         .font(fonts.styleFont(.subheadline))
                         .lineLimit(2)
                     Spacer(minLength: 4)
                     Button(session.webFeature == nil ? "앱 화면으로" : "다 넣었어요") {
-                        if session.webFeature != nil { model.finishWebFeature() } else { session.showingWeb = false }
+                        if session.webFeature != nil { model.finishWebFeature() } else { model.cancelWebSubmit() }
                     }
                     .font(fonts.styleFont(.subheadline, weight: .bold))
                     .buttonStyle(.borderedProminent)
@@ -574,7 +608,8 @@ private struct NativeWriteContainer: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(.regularMaterial, in: Capsule())
-                .padding(.horizontal, 16).padding(.bottom, 24)
+                .padding(.horizontal, 16).padding(.bottom, 24).padding(.top, 8)
+                if session.webFeature == nil { Spacer() }
             }
         } else if session.quick {
             QuickWriteBusyView()     // 퀵 글쓰기: 글쓰기 화면 없이 등록 중 (막히면 quick이 꺼지고 아래 화면이 나옴)
@@ -591,6 +626,7 @@ struct NativeWriteView: View {
 
     private enum Field: Hashable { case nick, pw, title, captcha }
     @FocusState private var focus: Field?
+    @State private var showPCNotice = false
     /// 글자 크기 창 (도구 줄의 글자 크기 버튼)
     @State private var showSizeSlider = false
     /// 글자 크기 창을 열 때 본문에 커서가 있었는지 (숫자 칸에 입력하고 닫으면 본문 커서를 되돌림)
@@ -598,6 +634,8 @@ struct NativeWriteView: View {
     /// 글자 크기 창을 열 때의 크기
     @State private var sizeAtOpen = RichText.baseSize
     @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showMoviePicker = false
+    @State private var movieItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     /// 앱 전용 사진 고르기 (한 장씩 눌러서만 선택)
     @State private var showGridPicker = false
@@ -607,6 +645,7 @@ struct NativeWriteView: View {
     /// 기본 사진 크기 (설정과 같은 값 — 도구열 일괄 메뉴와 사진 배지가 바로 따라가게)
     @AppStorage(WriteImageSize.key, store: Profile.defaults) private var defaultImageSizeRaw = WriteImageSize.original.rawValue
     @ObservedObject private var draftStore = DraftStore.shared     // 헤더의 '저장 N' 개수
+    @ObservedObject private var display = DisplayState.shared
     @State private var didFocus = false
     @State private var dropTarget: UUID?
     @State private var showDcconPicker = false
@@ -629,9 +668,128 @@ struct NativeWriteView: View {
     @Environment(\.verticalSizeClass) private var vSizeClass
     @Environment(\.colorScheme) private var colorScheme
 
+    /// 접은 듀오의 가로 상태바: 시스템 상단바는 시계를 빼면 자리가 거의 없어 '등록'까지 '⋯'로 접힘 → 목록 화면처럼 상태바 줄 왼쪽에 한 줄로.
+    /// 이때는 RootView가 이 화면 전체를 상태바까지 넓혀 둠 (화면 틀 밖으로 삐져나오게 그리면 실기기에서 터치가 오지 않았음)
+    private var drawsStatusRow: Bool {
+        systemBarWidth != nil && DuoStatusBar.isHorizontal && display.outerDisplay
+    }
+
+    // MARK: 옆 세로 줄에 '뒤로'·'계정'·'등록' (접은 듀오 — 세로·가로 상태바 공통)
+
+    /// 이 화면의 자리 (창 좌표, 키보드가 올라오면 그 위까지)
+    @State private var screenFrame = CGRect.zero
+    @State private var toolbarHeight: CGFloat = 0
+    /// 옆 줄 위쪽은 시계·배터리·신호 자리. 다이나믹 아일랜드(음악 등)가 펼쳐지면 더 내려오므로 넉넉히 비움
+    private static let columnStatusRoom: CGFloat = 244
+    /// 가로 상태바에는 시스템 옆 줄이 없어 앱이 오른쪽에 직접 비우는 폭
+    private static let statusColumnWidth: CGFloat = 68
+
+    /// close = '뒤로'도 옆 줄에, tight = 높이가 빠듯해 간격을 줄임, drafts = 임시저장·불러오기 묶음 버튼도 옆 줄에
+    private struct SideColumn { let left: Bool; let width: CGFloat; let close: Bool; let tight: Bool; var drafts = false }
+
+    /// 옆 줄에 버튼을 둘 자리. 둘 수 없으면 nil (위쪽 상단바에 그대로)
+    private var sideColumn: SideColumn? {
+        // 가로 상태바: 시계·다이나믹 아일랜드가 윗줄을 넓게 차지하므로 누르는 버튼은 모두 아래 오른쪽에
+        if drawsStatusRow { return SideColumn(left: false, width: Self.statusColumnWidth, close: true, tight: false, drafts: true) }
+        guard systemBarWidth == nil, BrowserView.hasSideColumnOnly,
+              !DuoStatusBar.isHorizontal,
+              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .flatMap(\.windows).first(where: \.isKeyWindow) else { return nil }
+        let left = BrowserView.windowLeftColumn
+        let width = left ? window.safeAreaInsets.left : window.safeAreaInsets.right
+        // 분할 화면에서 줄에 닿지 않는 칸이면 제외
+        let touches = left ? screenFrame.minX <= window.bounds.minX + width + 2 : screenFrame.maxX >= window.bounds.maxX - width - 2
+        let room = screenFrame.maxY - Self.columnStatusRoom - 8      // 키보드 위에 남은 높이
+        // 셋(140) → 좁게 셋(118) → 계정·등록만(92, '뒤로'는 상단바) → 모두 상단바
+        guard width >= 56, touches, room >= 92 else { return nil }
+        return SideColumn(left: left, width: width, close: room >= 118, tight: room < 140)
+    }
+
+    @ViewBuilder
+    private var sideColumnButtons: some View {
+        if let column = sideColumn {
+            let small = column.tight
+            Color.clear
+                .overlay(alignment: column.left ? .bottomLeading : .bottomTrailing) {
+                    VStack(spacing: small ? 2 : 6) {
+                        if column.close {
+                            Button { model.closeNativeWrite() } label: {
+                                Image(systemName: "chevron.backward").font(.system(size: 22, weight: .semibold))
+                                    .foregroundStyle(DCTheme.accent)
+                                    .frame(width: 52, height: small ? 36 : 42)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("뒤로")
+                        }
+                        if column.drafts {
+                            Menu {
+                                Button { model.saveNativeDraft() } label: { Label("임시저장", systemImage: "square.and.arrow.down") }
+                                Button { showDraftPicker = true } label: { Label("불러오기 (\(draftStore.drafts.count))", systemImage: "tray.full") }
+                            } label: {
+                                VStack(spacing: 1) {
+                                    Image(systemName: "tray.full").font(.system(size: 20, weight: .medium))
+                                    Text("저장 \(draftStore.drafts.count)").font(.system(size: 10, weight: .semibold)).lineLimit(1).fixedSize()
+                                }
+                                .foregroundStyle(DCTheme.accent)
+                                .frame(width: 52, height: 42)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("임시저장·불러오기")
+                        }
+                        accountMenu
+                            .foregroundStyle(DCTheme.accent)
+                            .frame(width: 52, height: small ? 38 : 42)
+                        Button { dismissKeyboard(); model.submitNative() } label: {
+                            Text("등록").font(fonts.styleFont(.callout, weight: .bold)).lineLimit(1).fixedSize()
+                                .foregroundStyle(.white)
+                                .frame(width: 56, height: small ? 40 : 44)
+                                .background(DCTheme.navy, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(session.submitting)
+                        // PC 글쓰기(실험): 1탭 판도 '등록'을 따라 옮김 (판의 자리를 창 좌표로 읽어 디시 버튼을 맞춤)
+                        .overlay { if PCWrite.enabled && !session.submitting { PCSubmitTapThrough(model: model) } }
+                    }
+                    .frame(width: column.width)
+                    .padding(.bottom, 8)
+                }
+                .ignoresSafeArea(.container, edges: .horizontal)
+        }
+    }
+
+    private var statusRowScreen: some View {
+        let top = max(BrowserView.windowTopInset, 60)
+        return VStack(spacing: 0) {
+            Color.clear.frame(height: top)
+            if session.isAnon {
+                anonFields
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .background(DCTheme.navy, ignoresSafeAreaEdges: [])
+            }
+            content
+                .padding(.trailing, Self.statusColumnWidth)      // 옆 줄 버튼 자리
+        }
+        // 버튼 줄은 목록 화면처럼 맨 위에 덮어 그림. 위에 쌓기만 하면(VStack) 아래의 스크롤 뷰가 안전 영역(상태바 줄)까지 늘어나
+        // 버튼을 투명하게 덮어 터치를 가져감 (닉네임 칸이 없는 로그인 상태에서 아무 버튼도 안 눌렸던 원인)
+        .overlay(alignment: .top) {
+            headerButtons(compact: true)
+                .padding(.horizontal, 10)
+                .frame(width: floor(UIScreen.main.bounds.width * 0.56), height: BrowserView.compactTouchSize)      // 목록 화면의 상태바 줄과 같은 폭·높이
+                .offset(y: top * 0.08)                                                                              // 시스템 시계의 가운데 높이에 맞춤
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: top)
+                .background(DCTheme.navy, ignoresSafeAreaEdges: [])
+        }
+    }
+
     var body: some View {
         Group {
-            if let usable = systemBarWidth {
+            if drawsStatusRow {
+                statusRowScreen
+            } else if let usable = systemBarWidth {
                 systemBarScreen(usable)
             } else if vSizeClass == .compact {
                 // 가로로 눕힌 폰: 키보드가 화면 대부분을 가려서 위쪽(닉네임·말머리)이 잘리므로 상단바 아래 전체를 한 번에 스크롤
@@ -654,8 +812,38 @@ struct NativeWriteView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in refreshHeaderLayout() }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in refreshHeaderLayout() }
         .background(Color(uiColor: Self.pageBackground).ignoresSafeArea())
-        .safeAreaInset(edge: .bottom, spacing: 0) { toolbar }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            toolbar.padding(.trailing, drawsStatusRow ? Self.statusColumnWidth : 0)
+                .background {
+                    // 툴바의 높이·자리: 스크롤 여백과 커서 따라가기에 씀
+                    GeometryReader { g in
+                        let f = g.frame(in: .global)
+                        Color.clear
+                            .onAppear { toolbarHeight = f.height; RichTextView.Coordinator.toolbarTop = f.minY }
+                            .onChangeCompat(of: f) { _, f in toolbarHeight = f.height; RichTextView.Coordinator.toolbarTop = f.minY }
+                            .onDisappear { RichTextView.Coordinator.toolbarTop = 0 }
+                    }
+                }
+        }
+        .background {
+            GeometryReader { g in
+                let f = g.frame(in: .global)
+                Color.clear
+                    .onAppear { screenFrame = f }
+                    .onChangeCompat(of: f) { _, f in screenFrame = f }
+            }
+        }
+        .overlay { sideColumnButtons }
         .overlay { if session.submitting { submittingCover } }
+        .overlay(alignment: .top) {
+            if let status = session.uploadStatus {
+                HStack(spacing: 8) { ProgressView(); Text(status).font(fonts.styleFont(.subheadline)) }
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 52)
+                    .allowsHitTesting(false)
+            }
+        }
         .confirmationDialog(submitChoice == .retry ? "글쓰기 페이지를 다시 불러와 재시도할까요?" : "글쓰기를 취소하고 나갈까요?",
                             isPresented: Binding(get: { submitChoice != nil }, set: { if !$0 { submitChoice = nil } }),
                             titleVisibility: .visible) {
@@ -709,11 +897,22 @@ struct NativeWriteView: View {
         .onAppear {
             guard !didFocus else { return }
             didFocus = true
-            Task {
-                try? await Task.sleep(for: .milliseconds(80))
-                if focus == nil {
-                    if session.title.isEmpty { focus = .title } else { session.focusFirstText() }
+            // PC 글쓰기(실험)를 켜고 처음 쓸 때 안내. 안내가 닫힌 뒤에 커서를 넣음 (먼저 넣으면 키보드와 안내창이 겹침)
+            if PCWrite.enabled, !session.quick, !PCWrite.noticeShown {
+                showPCNotice = true
+            } else {
+                focusAtStart()
+            }
+        }
+        // 다른 안내창과 섞이지 않게 따로 붙임
+        .background {
+            Color.clear.alert("PC 글쓰기 (실험)", isPresented: $showPCNotice) {
+                Button("확인") {
+                    PCWrite.noticeShown = true
+                    focusAtStart()
                 }
+            } message: {
+                Text("디시 PC 화면으로 글을 쓰는 실험 기능이에요.\n\n오류나 거절이 뜨면 설정 → 실험적 기능에서 'PC 글쓰기 (실험)'을 꺼 주세요. 디시가 거절하면 자동으로 꺼지고, 쓰던 글은 임시저장에 남아요.")
             }
         }
         // 제목 칸에 커서가 있을 때 본문 칸을 눌러 편집이 시작되면 제목 포커스를 풀어 커서를 본문으로 옮김
@@ -725,6 +924,16 @@ struct NativeWriteView: View {
                     try? await Task.sleep(for: .milliseconds(80))
                     session.refocusActiveText()
                 }
+            }
+        }
+    }
+
+    /// 글쓰기 화면이 뜬 직후 커서 넣기 (제목이 비었으면 제목, 아니면 본문)
+    private func focusAtStart() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(80))
+            if focus == nil {
+                if session.title.isEmpty { focus = .title } else { session.focusFirstText() }
             }
         }
     }
@@ -762,17 +971,21 @@ struct NativeWriteView: View {
     private var fieldsInRow: Bool { session.isAnon && inlineFields != nil }
 
     private func headerButtons(compact: Bool, fields: Bool = false) -> some View {
-        HStack(spacing: compact ? 7 : 12) {
-            closeButton(compact: compact)
-            accountMenu
+        let column = sideColumn
+        return HStack(spacing: compact ? 7 : 12) {
+            if column?.close != true { closeButton(compact: compact) }
+            // 옆 줄을 쓸 때 윗줄에는 임시저장·불러오기만 왼쪽에 (오른쪽은 시계·다이나믹 아일랜드 자리)
+            if let column { if !column.drafts { draftButtons(compact: false) } } else { accountMenu }
             if fields {
                 anonFields
                     .frame(maxWidth: 420)      // 펼친 화면에서 칸이 너무 길어지지 않게
                     .layoutPriority(1)
             }
             Spacer(minLength: compact ? 0 : 4)   // 버튼은 오른쪽(시계·카메라 바로 왼쪽)에 붙임
-            draftButtons(compact: compact)
-            submitButton
+            if column == nil {
+                draftButtons(compact: compact)
+                submitButton
+            }
         }
         .foregroundStyle(.white)
         .buttonStyle(.plain)
@@ -828,6 +1041,8 @@ struct NativeWriteView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .disabled(session.submitting)
+        // PC 글쓰기(실험): 준비가 되면 이 자리의 터치가 뒤의 디시 '등록' 버튼으로 감
+        .overlay { if PCWrite.enabled && !session.submitting { PCSubmitTapThrough(model: model) } }
     }
 
     // MARK: 듀오: 시스템 상단바에 버튼 두기
@@ -845,7 +1060,7 @@ struct NativeWriteView: View {
     private func systemBarScreen(_ usable: CGFloat) -> some View {
         // 닉네임·비밀번호는 아주 넓을 때만 상단바에 (자리가 모자라면 iOS가 버튼을 전부 '···'로 접어 버림). 평소엔 아래 줄(fieldsRow)
         let inline = session.isAnon && usable >= 520
-        let compact = usable < (inline ? 640 : 340)
+        let compact = usable < (inline ? 640 : 400)      // 빠듯하면 임시저장·불러오기를 ⋯ 로 (넘치면 iOS가 '등록'까지 접어 버림)
         let fieldWidth = min(max((usable - (compact ? 200 : 300)) / 2, 80), 150)
         return NavigationStack {
             Group {
@@ -862,6 +1077,8 @@ struct NativeWriteView: View {
                         .safeAreaInset(edge: .top, spacing: 0) { if session.isAnon && !inline { fieldsRow } }
                 }
             }
+            // 바깥에 붙인 툴바의 여백은 NavigationStack 안의 스크롤까지 오지 않아, 글 마지막 줄이 툴바 밑에 들어갔음
+            .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: toolbarHeight).allowsHitTesting(false) }
             .background(Color(uiColor: Self.pageBackground))
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -985,14 +1202,14 @@ struct NativeWriteView: View {
             if !others.isEmpty {
                 Section(current == nil ? "저장된 계정으로 로그인" : "다른 계정으로 전환") {
                     ForEach(others) { acc in
-                        Button { model.loginHere(acc) } label: { Label(acc.id, systemImage: "person.crop.circle") }
+                        Button { model.loginHere(acc) } label: { Label { Text(acc.id) } icon: { AccountStyleStore.shared.menuImage(for: acc.id) } }
                     }
                 }
             }
             Button { model.loginHere(nil) } label: { Label("로그인 페이지 열기", systemImage: "person.badge.key") }
         } label: {
-            Image(systemName: current == nil ? "person.crop.circle.badge.plus" : "person.crop.circle.fill")
-                .font(.system(size: fieldsInRow && inlineFields == true ? 21 : 24))
+            AccountIcon(id: current, symbol: current == nil ? "person.crop.circle.badge.plus" : "person.crop.circle.fill",
+                        size: fieldsInRow && inlineFields == true ? 21 : 24)
                 .frame(width: 36, height: 36)
         }
     }
@@ -1002,6 +1219,12 @@ struct NativeWriteView: View {
     private var content: some View {
         ScrollView { contentBody }
             .scrollDismissesKeyboard(.interactively)
+            .photosPicker(isPresented: $showMoviePicker, selection: $movieItem, matching: .videos, preferredItemEncoding: .compatible)
+            .onChangeCompat(of: movieItem) { _, item in
+                guard let item else { return }
+                movieItem = nil
+                model.addMovie(item)
+            }
     }
 
     private var contentBody: some View {
@@ -1075,7 +1298,10 @@ struct NativeWriteView: View {
                 ForEach(session.blocks) { block in
                     VStack(alignment: .leading, spacing: 0) {
                         dropLine(active: dropTarget == block.id)
-                        if let img = block.image {
+                        if let job = block.image?.movie {
+                            MovieCard(job: job, order: "[\((session.movieJobs.firstIndex { $0 === job } ?? 0) + 1)/\(session.movieJobs.count)]") { model.removeMovie(job) }
+                                .padding(.horizontal, 14).padding(.vertical, 6)
+                        } else if let img = block.image {
                             imageBlock(img, blockID: block.id)
                         } else {
                             // 안내 문구는 첫 글자 칸에만 (빈 칸일 때만 보이고, 커서가 들어가면 사라짐 — RichText.swift)
@@ -1346,7 +1572,7 @@ struct NativeWriteView: View {
                     }
                     .accessibilityLabel("사진 크기")
                     tool("face.smiling", "디시콘") { dismissKeyboard(); showDcconPicker = true }
-                    tool("video", "동영상") { dismissKeyboard(); model.openWebFeature("video", name: "동영상") }
+                    tool("video", "동영상") { dismissKeyboard(); showMoviePicker = true }
                     tool("chart.bar", "투표") { dismissKeyboard(); showVoteCompose = true }   // 앱 투표 화면 (디시 투표 창 대신)
                     tool("rectangle.stack", "시리즈") { dismissKeyboard(); showSeriesCompose = true }   // 앱 시리즈 화면
 
@@ -1668,6 +1894,8 @@ enum DcconOrderStore {
     static let orderKey = "dcconTabOrder"
     static let hiddenKey = "dcconTabHidden"
     static let changed = Notification.Name("DCApp.DcconOrderChanged")
+    /// 디시의 사용 설정이 바뀜 → 디시콘 창이 목록을 새로 받음
+    static let serverChanged = Notification.Name("DCApp.DcconServerChanged")
 
     static var order: [String] {
         get { (Profile.defaults.array(forKey: orderKey) as? [String]) ?? [] }
@@ -1705,29 +1933,51 @@ enum DcconOrderStore {
     }
 }
 
-/// 디시콘 순서·표시 설정 시트 (공식 앱과 동일한 드래그 정렬 + 체크박스 숨김/표시)
+/// 구입한 디시콘의 사용 설정 (디시 계정에 저장됨)
+struct DcconSetting {
+    let use: [DcconTab]
+    let notUse: [DcconTab]
+    let max: Int
+    /// 사용 중 목록을 빠짐없이 읽었는지 (아니면 저장하지 않음)
+    let complete: Bool
+    /// 구조 요약 (문제를 알릴 때 복사)
+    let shape: String
+}
+
+/// 디시콘 설정 시트 (공식 앱처럼 구입 목록 전체를 체크·순서 변경). 디시에서 목록을 못 읽으면 이 기기에서의 순서·숨김만 바꿈
 struct DcconOrderSheet: View {
     let rawTabs: [DcconTab]
+    let model: WebViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var list: [DcconTab] = []
     @State private var hiddenSet: Set<String> = []
+    @State private var server: DcconSetting?
+    @State private var loading = true
+    @State private var saving = false
+    @State private var message: String?
+    @State private var copied = false
+
+    private static let recentID = "0|"
+    /// 체크된 디시콘 수 ('최근' 칸은 앱에만 있는 것이라 세지 않음)
+    private var checked: Int { list.filter { $0.idx != "0" && !hiddenSet.contains($0.id) }.count }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
+                    if loading {
+                        HStack { Text("구입 목록을 불러오는 중…"); Spacer(); ProgressView() }
+                    }
                     ForEach(list) { t in
                         let isHidden = hiddenSet.contains(t.id)
                         HStack(spacing: 12) {
-                            Button {
-                                if isHidden { hiddenSet.remove(t.id) }
-                                else if list.count - hiddenSet.count > 1 { hiddenSet.insert(t.id) }
-                            } label: {
+                            Button { toggle(t) } label: {
                                 Image(systemName: isHidden ? "square" : "checkmark.square.fill")
                                     .font(.system(size: 20))
                                     .foregroundStyle(isHidden ? Color.secondary : DCTheme.accent)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("\(t.idx == "0" ? "최근 사용" : t.name) \(isHidden ? "사용 안 함" : "사용")")
                             if t.idx == "0" {
                                 Image(systemName: "clock")
                                     .font(.system(size: 18))
@@ -1747,7 +1997,23 @@ struct DcconOrderSheet: View {
                         list.move(fromOffsets: from, toOffset: to)
                     }
                 } footer: {
-                    Text("체크 해제 시 디시콘 목록에서 숨겨집니다. 오른쪽 손잡이(≡)를 끌어 순서를 바꿀 수 있어요.")
+                    if let server {
+                        Text("사용 중 \(checked) / \(server.max)\n체크한 디시콘만 디시콘 창에 나와요. 저장하면 디시 계정 설정이 바뀌어 디시 웹·공식 앱에도 적용돼요. 오른쪽 손잡이(≡)로 순서를 바꿀 수 있어요."
+                             + (server.complete ? "" : "\n목록을 정확히 읽지 못해 저장을 막았어요. 아래 '진단 복사'를 눌러 알려 주세요."))
+                    } else if !loading {
+                        Text("구입 목록을 불러오지 못해 지금 쓰는 디시콘만 보여요. 체크 해제하면 이 기기의 디시콘 창에서만 숨겨져요.")
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let server, !server.complete, !server.shape.isEmpty {
+                    let shape = server.shape
+                    Button(copied ? "진단을 복사했어요" : "진단 복사") {
+                        UIPasteboard.general.string = shape
+                        copied = true
+                    }
+                    .font(.footnote)
+                    .padding(.vertical, 6)
                 }
             }
             .environment(\.editMode, .constant(.active))
@@ -1757,23 +2023,79 @@ struct DcconOrderSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
-                        Button("초기화") {
-                            list = rawTabs
-                            hiddenSet = []
+                        Button("초기화") { fill() }
+                        if saving {
+                            ProgressView()
+                        } else {
+                            Button("저장") { save() }
+                                .fontWeight(.bold)
+                                .disabled(loading || server?.complete == false)
                         }
-                        Button("저장") {
-                            DcconOrderStore.save(order: list.map(\.id), hidden: hiddenSet)
-                            dismiss()
-                        }
-                        .fontWeight(.bold)
                     }
                 }
             }
+            .alert("디시콘 설정", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("확인", role: .cancel) {}
+            } message: {
+                Text(message ?? "")
+            }
         }
         .sheetUnderBlueBar(medium: false)
-        .onAppear {
+        .presentationBackgroundCompat(Color(uiColor: .systemGroupedBackground))      // 뒤의 글·사진이 비치지 않게
+        .task {
+            fill()
+            server = await model.dcconSetting()
+            fill()
+            loading = false
+        }
+    }
+
+    /// 화면 목록 채우기: 디시에서 읽었으면 사용 중(디시 순서) + 미사용, 아니면 지금 탭
+    private func fill() {
+        let hidden = DcconOrderStore.hidden
+        guard let server else {
             list = DcconOrderStore.sorted(rawTabs, includeHidden: true)
-            hiddenSet = DcconOrderStore.hidden
+            hiddenSet = hidden
+            return
+        }
+        var items = server.use + server.notUse.filter { n in !server.use.contains { $0.idx == n.idx } }
+        // '최근' 칸은 앱에만 있음: 저장해 둔 자리에
+        if let recent = rawTabs.first(where: { $0.idx == "0" }) {
+            let at = DcconOrderStore.order.firstIndex(of: Self.recentID) ?? 0
+            items.insert(recent, at: min(at, items.count))
+        }
+        list = items
+        hiddenSet = Set(server.notUse.map(\.id)).union(hidden.intersection(items.map(\.id)))
+    }
+
+    private func toggle(_ t: DcconTab) {
+        if hiddenSet.contains(t.id) {
+            if let server, t.idx != "0", checked >= server.max { message = "\(server.max)개까지 쓸 수 있어요. 다른 디시콘을 먼저 해제해 주세요."; return }
+            hiddenSet.remove(t.id)
+        } else if t.idx == "0" || checked > 1 {
+            hiddenSet.insert(t.id)
+        } else {
+            message = "1개 이상은 골라야 해요."
+        }
+    }
+
+    private func save() {
+        let order = list.map(\.id)
+        guard server != nil else {
+            DcconOrderStore.save(order: order, hidden: hiddenSet)
+            dismiss()
+            return
+        }
+        let packages = list.filter { $0.idx != "0" && !hiddenSet.contains($0.id) }.map(\.idx)
+        saving = true
+        Task {
+            let error = await model.dcconSaveSetting(packages)
+            saving = false
+            if let error { message = error; return }
+            // 사용 여부는 이제 디시에 있음 → 기기에는 순서와 '최근' 칸 숨김만
+            DcconOrderStore.save(order: order, hidden: hiddenSet.intersection([Self.recentID]))
+            NotificationCenter.default.post(name: DcconOrderStore.serverChanged, object: nil)
+            dismiss()
         }
     }
 }
@@ -1950,7 +2272,15 @@ struct DcconPickerSheet: View {
         }
         .sheetUnderBlueBar(medium: true)
         .sheet(isPresented: $showOrder) {
-            DcconOrderSheet(rawTabs: rawTabs)
+            DcconOrderSheet(rawTabs: rawTabs, model: model)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.serverChanged)) { _ in
+            Task {
+                guard let r = await model.dcconTabs() else { return }
+                rawTabs = r.tabs
+                tabs = DcconOrderStore.sorted(r.tabs)
+                if !tabs.contains(where: { $0.idx == current }), let first = tabs.first { select(first) }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.changed)) { _ in
             tabs = DcconOrderStore.sorted(rawTabs)

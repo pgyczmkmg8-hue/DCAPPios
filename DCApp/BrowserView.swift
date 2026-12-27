@@ -112,33 +112,63 @@ enum GallerySection {
 }
 
 extension Gallery {
-    /// 개념글 목록
-    var recommendURL: URL { URL(string: url.absoluteString + "?recommend=1")! }
+    /// PC웹 경로 prefix (현재 보고 있는 URL이 /mgallery/이면 마이너 갤러리 경로 유지)
+    func pcPrefix(currentURL: URL? = nil) -> String {
+        switch kind {
+        case .mini: return "/mini"
+        case .person: return "/person"
+        case .board:
+            if let cur = currentURL, cur.path.hasPrefix("/mgallery/"),
+               let curID = Gallery.parse(cur)?.id, DCGalleryID.bare(curID) == DCGalleryID.bare(galleryID) {
+                return "/mgallery"
+            }
+            return ""
+        }
+    }
+    func listURL(currentURL: URL? = nil) -> URL {
+        URL(string: "https://gall.dcinside.com\(pcPrefix(currentURL: currentURL))/board/lists/?id=\(galleryID)")!
+    }
+    /// 개념글 목록 (PC웹: exception_mode=recommend)
+    var recommendURL: URL { recommendURL(currentURL: nil) }
+    func recommendURL(currentURL: URL?) -> URL {
+        let base = listURL(currentURL: currentURL)
+        var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        var items = comps?.queryItems ?? []
+        items.removeAll { $0.name == "exception_mode" || $0.name == "recommend" }
+        items.append(URLQueryItem(name: "exception_mode", value: "recommend"))
+        comps?.queryItems = items
+        return comps?.url ?? base
+    }
     /// 공지 목록 (주소 형식이 다르면 여기만 고치면 됨)
     var noticeURL: URL { URL(string: url.absoluteString + "?notice=1")! }
-    /// 갤러리 내 검색 (제목+내용)
+    /// 갤러리 내 검색 (PC웹: s_type=search_subject_memo 등, s_keyword=...)
     func searchURL(_ keyword: String, type: GallerySearchType = .subjectMemo, recommendOnly: Bool = false,
-                   head: HeadTab? = nil) -> URL {
-        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
-        var items = [
-            URLQueryItem(name: "s_type", value: type.rawValue),
-            URLQueryItem(name: "serval", value: keyword),
-        ]
-        if recommendOnly { items.insert(URLQueryItem(name: "recommend", value: "1"), at: 0) }
-        // 말머리: 말머리 탭 링크에 붙어 있던 값(headid 등)을 그대로 붙임
+                   head: HeadTab? = nil, currentURL: URL? = nil) -> URL {
+        let base = listURL(currentURL: currentURL)
+        guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
+        var items = (comps.queryItems ?? []).filter { !["page", "s_type", "s_keyword", "serval", "recommend", "exception_mode"].contains($0.name) }
+        let pcType: String = {
+            switch type {
+            case .subjectMemo: return "search_subject_memo"
+            case .subject: return "search_subject"
+            case .memo: return "search_memo"
+            case .name: return "search_name"
+            case .comment: return "search_comment"
+            }
+        }()
+        if recommendOnly { items.append(URLQueryItem(name: "exception_mode", value: "recommend")) }
         if let head, let headItems = URLComponents(url: head.url, resolvingAgainstBaseURL: false)?.queryItems {
-            items.insert(contentsOf: headItems.filter { !["page", "s_type", "serval", "recommend"].contains($0.name) }, at: 0)
+            items.append(contentsOf: headItems.filter { !["id", "page", "s_type", "s_keyword", "serval", "recommend", "exception_mode"].contains($0.name) })
         }
+        items.append(URLQueryItem(name: "s_type", value: pcType))
+        items.append(URLQueryItem(name: "s_keyword", value: keyword))
         comps.queryItems = items
-        return comps.url ?? url
+        return comps.url ?? base
     }
-    /// 글쓰기
-    var writeURL: URL {
-        switch kind {
-        case .board: URL(string: "https://m.dcinside.com/write/\(galleryID)")!
-        case .mini:  URL(string: "https://m.dcinside.com/writemini/\(galleryID)")!   // 미니는 /writemini/ (디시 웹과 같게)
-        case .person: URL(string: "https://m.dcinside.com/writepr/\(galleryID)")!    // 인물은 /writepr/
-        }
+    /// 글쓰기 (PC웹)
+    var writeURL: URL { writeURL(currentURL: nil) }
+    func writeURL(currentURL: URL?) -> URL {
+        URL(string: "https://gall.dcinside.com\(pcPrefix(currentURL: currentURL))/board/write/?id=\(galleryID)")!
     }
 }
 
@@ -501,6 +531,7 @@ struct BrowserView: View {
 
     // 글쓰기 화면의 계정 버튼에 표시할 현재 계정
     @State private var currentAccount: String? = CredentialStore.currentAccountID
+    @ObservedObject private var accountStyles = AccountStyleStore.shared
 
     // 글 보관 버튼: 폴더 고르기 / 이미 보관한 글 메뉴
     @State private var showSaveFolderPicker = false
@@ -569,6 +600,7 @@ struct BrowserView: View {
     /// 듀오를 돌려서 시계·배터리 세로 줄이 왼쪽에 있는 상태
     private var leftColumn: Bool {
         _ = viewSize   // 화면 크기(회전)가 바뀌면 다시 계산
+        guard Self.isDuoSizedScreen else { return false }
         // 웹 화면이 실제로 받은 안전 영역 (분할 화면에서 왼쪽에 놓인 앱은 창 값이 아니라 웹 화면 값에만 왼쪽 여백이 잡힘)
         if webInsets.left >= 56 && webInsets.right < 20 { return true }
         let ws = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -583,11 +615,13 @@ struct BrowserView: View {
     /// 듀오처럼 오른쪽에만 세로 줄(안전 영역)이 있는 상태 — 가로로 눕힌 일반 아이폰은 양쪽에 생김
     /// 듀오를 돌려 창 전체의 왼쪽에 세로 줄이 생긴 상태 (분할 화면에서 왼쪽에 놓인 앱은 창 자체의 줄이 없어 해당 없음)
     static var windowLeftColumn: Bool {
+        guard isDuoSizedScreen else { return false }      // 일반 아이폰 가로(회전 중 한쪽만 안전 영역이 잡히는 순간 포함)는 옆 세로 줄이 아님
         let ws = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).filter { $0.windowLevel == .normal && !$0.isHidden }
         return (ws.map(\.safeAreaInsets.left).max() ?? 0) >= 56 && (ws.map(\.safeAreaInsets.right).max() ?? 0) < 20
     }
     static var hasSideColumnOnly: Bool {
+        guard isDuoSizedScreen else { return false }
         let ws = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).filter { $0.windowLevel == .normal && !$0.isHidden }
         let r = ws.map(\.safeAreaInsets.right).max() ?? 0, l = ws.map(\.safeAreaInsets.left).max() ?? 0
@@ -605,7 +639,8 @@ struct BrowserView: View {
     /// 방식 2에서 댓글 영역에 닿으면 다시 나오는 건 '한 번 꺼내 주는' 동작(WebViewModel cmtview)이지 숨김 잠금이 아님
     /// (예전엔 댓글이 화면에 걸쳐 있는 동안 숨김을 통째로 막아서, 큰 화면·짧은 글에서는 영영 안 숨었음)
     private var barTucked: Bool {
-        guard autoHideBar else { return false }
+        // 부채꼴은 버튼 하나뿐이라 스크롤 중에도 두어 둠
+        guard autoHideBar, !oneButtonBar else { return false }
         let src = barScrollModel
         if autoHideStyle == ControlBarItem.autoHideStyleDirection { return src.barHiddenByDirection }
         return src.isScrolling
@@ -646,13 +681,8 @@ struct BrowserView: View {
     }
     /// 세로 컨트롤바가 웹 화면 위에 떠서 가리는 폭 (듀오 옆 세로 줄 안에 있으면 줄 여백이 이미 비워 주므로 0)
     private var barCoverWidth: CGFloat {
-        guard usesSideBar, !barCollapsed, !(fillsTrailing && Self.hasSideColumnOnly) else { return 0 }
+        guard usesSideBar, !barCollapsed, !oneButtonBar, !model.pcCardShowing, !(fillsTrailing && Self.hasSideColumnOnly) else { return 0 }
         return 64 + barEdge + 8
-    }
-    /// 앱 댓글 입력창(디시콘 목록 등)이 세로 컨트롤바에 겹치지 않게 비울 폭 (듀오 옆 세로 줄 안의 막대는 줄 폭만큼)
-    private var composerBarInset: CGFloat {
-        guard usesSideBar, !barCollapsed else { return 0 }
-        return barCoverWidth     // 옆 세로 줄 안의 막대는 0 (줄 자리는 디시콘·글자콘 목록이 따로 비움)
     }
     /// 글 아래 수정·삭제 버튼 줄이 컨트롤바에 겹치지 않게 웹 화면에 비울 폭을 알림
     private func applyBarInset() {
@@ -661,7 +691,9 @@ struct BrowserView: View {
             if router.barOverlayLeft != barMirrored { router.barOverlayLeft = barMirrored }
         }
         let detailW = router.barOverlayWidth > 0 ? router.barOverlayWidth : ((usesSideBar && !barCollapsed) ? barCoverWidth : 0)
-        let w: CGFloat = model.isDetailPane ? detailW : ((showsMenuButton && !router.splitActive) ? barCoverWidth : 0)
+        // 분할이어도 홈·갤로그는 전체 폭이라 컨트롤바가 그 위에 뜸
+        let fullWidth = !router.splitActive || router.homeFullWidth || router.isGallogFullScreen
+        let w: CGFloat = model.isDetailPane ? detailW : ((showsMenuButton && fullWidth) ? barCoverWidth : 0)
         let left = model.isDetailPane ? router.barOverlayLeft : barMirrored
         model.setBarInset(left: left ? w : 0, right: left ? 0 : w)
     }
@@ -737,7 +769,7 @@ struct BrowserView: View {
     /// 디시 모바일 첫 화면인지 (아직 아무 페이지도 안 열렸을 때 포함)
     private var isHomeScreen: Bool {
         guard let u = model.url else { return fallbackTitle == "홈" }
-        return u.host == "m.dcinside.com" && (u.path.isEmpty || u.path == "/")
+        return (u.host == "m.dcinside.com" || u.host == "www.dcinside.com") && (u.path.isEmpty || u.path == "/")
     }
 
     /// 상단바 제목: 갤러리 안이면 갤러리 이름, 아니면 페이지 제목
@@ -754,6 +786,7 @@ struct BrowserView: View {
     /// 상단 갤러리 이름: '갤러리' 글자는 빼고, 마이너(Ⓜ)·미니(mi)·인물(사람) 표시를 따로
     private enum GalleryBadge { case minor, mini, person }
     private var titleParts: (name: String, badge: GalleryBadge?) {
+        if let host = model.url?.host, host == DC.loginHost || host == "msign.dcinside.com" { return ("로그인", nil) }
         if model.isDetailPane { return (titleText, nil) }
         guard let g = gallery else { return (titleText, nil) }
         let raw = g.name
@@ -778,11 +811,14 @@ struct BrowserView: View {
     /// 위쪽 띠 안에 상단바를 그릴지 — 일반 휴대폰은 항상, 듀오는 옆 세로 줄이 있을 때만(90도 돌려 줄이 없으면 0.9.19(3)처럼 시스템 상단바). 글쓰기 화면은 자기 상단바가 따로 있음
     private var compactRaw: Bool {
         _ = viewSize      // 접기·펴기·회전으로 크기가 바뀌면 다시 계산
-        return compactTopBarSetting && (Self.isDuoSizedScreen ? Self.hasSideColumnOnly : Self.isPhone) && !model.isWritePage
+        return compactTopBarSetting && (Self.isDuoSizedScreen ? (Self.hasSideColumnOnly || (DuoStatusBar.isHorizontal && display.outerDisplay)) : Self.isPhone) && !model.isWritePage      // 접은 듀오의 가로 상태바는 위쪽 띠. 펼친 화면은 가로 상태바여도 원래 상단바
     }
     /// 돌리는 도중 안전 영역 값이 잠깐 흔들려도 시스템 상단바가 켜졌다 꺼지지 않게: 값이 0.6초 동안 그대로일 때만 바꿈
     @State private var compactStable: Bool?
     private var compactTopBar: Bool { compactStable ?? compactRaw }
+    /// 접은 듀오의 가로 상태바에서 앱 글쓰기: 글쓰기 화면이 상태바 줄에 버튼을 그림.
+    /// 글쓰기 페이지는 위쪽 띠 대신 시스템 상단바를 쓰는데, 그 상단바가 상태바 줄에 남아 글쓰기 버튼의 터치를 가져갔음 → 숨김
+    private var writeUsesStatusRow: Bool { DuoStatusBar.isHorizontal && display.outerDisplay && model.nativeWrite != nil }
     private func settleCompact() {
         let raw = compactRaw
         guard raw != compactStable else { return }
@@ -813,7 +849,7 @@ struct BrowserView: View {
         return Self.compactTopBarHeight
     }
     /// 띠가 상태바 줄부터 그려지는지 (가로에서 띠를 쓰는 동안)
-    private var barInStatusRow: Bool { compactTopBar && Self.windowIsLandscape && !Self.isDuoLayout }
+    private var barInStatusRow: Bool { compactTopBar && Self.windowIsLandscape && !Self.isDuoSizedScreen }      // 듀오는 올리지 않음 (올리면 화면 밖·안전 영역에 잘려 상단바가 통째로 안 보였음)
     /// 가로 일반 휴대폰(듀오 같은 큰 화면 제외)에서 시스템 상태바가 안 보이므로 띠 양끝에 시계·배터리를 직접 넣음
     private var bandShowsClock: Bool { barInStatusRow && Self.isPhone && !Self.isDuoSizedScreen }
     /// 띠 양끝 시계·배터리 칸 폭 (양쪽 같게 넣어 제목이 가운데 오게)
@@ -830,6 +866,7 @@ struct BrowserView: View {
     private func topBandBottom(measured top: CGFloat) -> CGFloat {
         if Self.isDuoLayout { return top }
         if barInStatusRow { return compactBarHeight }
+        if duoStatusRow { return Self.windowTopInset }
         return compactTopBar ? Self.windowTopInset + compactBarHeight : top
     }
     /// 누르는 칸 한 변 (손가락 목표 44pt). 띠보다 커서 위아래로 조금 삐져나가고, 그만큼도 눌림
@@ -844,6 +881,10 @@ struct BrowserView: View {
         let vertical = Profile.defaults.object(forKey: key) as? Bool ?? (landscape ? true : ControlBarItem.defaultVerticalInPortrait)
         return !vertical
     }
+    /// 듀오에서 컨트롤바를 접어 둔 상태 — 옆 세로 줄 여백을 두지 않음
+    static var duoColumnReleased: Bool {
+        hasSideColumnOnly && (Profile.defaults.bool(forKey: ControlBarItem.collapsedKey) || Profile.defaults.bool(forKey: ControlBarItem.fanKey) || ControlBarItem.swipeBarOn)      // 부채꼴·새 컨트롤바는 버튼 하나라 접은 것과 같음
+    }
     /// 창의 좌우 안전 영역 중 큰 값 (휴대폰을 가로로 눕히면 노치 쪽 여백)
     static var windowSideInsetMax: CGFloat {
         let ws = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -852,7 +893,7 @@ struct BrowserView: View {
     }
     /// 오른쪽에 놓이는 버튼 수 (제목을 가운데에 두려고 왼쪽 칸도 같은 폭으로 맞춤)
     private var compactRightCount: Int {
-        if showsMenuButton { return (showsListFilterInBar ? 1 : 0) + (menuInTopBarShown ? 1 : 0) }
+        if showsMenuButton { return menuInTopBarShown ? 1 : 0 }
         return (currentGallery != nil ? 1 : 0) + 1
     }
     private var compactSideWidth: CGFloat {
@@ -869,7 +910,12 @@ struct BrowserView: View {
         return (s, s)
     }
     /// 위쪽 띠: [뒤로] 제목 [필터·⋮ / 즐겨찾기·⋮]. 시스템 상단바의 버튼과 같은 기능
+    @ViewBuilder
     private var compactTopBarView: some View {
+        if !duoStatusRow { compactBandView }      // 가로 상태바의 접은 듀오는 상태바 줄에 덮어 그림 (duoStatusRowView)
+    }
+
+    private var compactBandView: some View {
         // 듀오는 0.9.19(3)과 같은 칸 크기(28pt)·간격(6pt)·로고(36pt)를 씀. 휴대폰은 낮은 띠라 칸을 44pt로 둠
         let duo = Self.isDuoLayout
         let slot: CGFloat = duo ? Self.topSlotWidth : Self.compactTouchSize
@@ -885,38 +931,7 @@ struct BrowserView: View {
                 Color.clear.frame(width: duo ? Self.topSlotWidth : side, height: duo ? Self.topSlotWidth : 1)
             }
             titleView(logo: logo).frame(maxWidth: .infinity, alignment: .center)
-            HStack(spacing: duo ? 6 : Self.topSlotSpacing) {
-                if showsMenuButton {
-                    if showsListFilterInBar {
-                        Button { showListFilter = true } label: {
-                            ListFilterIcon(active: listFilter.filter.activeIn(model.galleryFilterKey), loading: model.isLoading, slot: slot)
-                        }
-                        .accessibilityLabel("게시물 필터")
-                    }
-                    if menuInTopBarShown {
-                        MorePopoverButton { close in morePopover(dismiss: close) } label: {
-                            Image(systemName: "ellipsis").rotationEffect(.degrees(90))
-                                .frame(width: slot, height: slot)
-                                .contentShape(Rectangle())
-                        }
-                    }
-                } else if !model.isDetailPane {
-                    if currentGallery != nil {
-                        Button { toggleFavorite() } label: {
-                            Image(systemName: isFavorite ? "star.fill" : "star")
-                                .frame(width: slot, height: slot)
-                                .contentShape(Rectangle())
-                        }
-                    }
-                    MorePopoverButton { close in morePopover(dismiss: close) } label: {
-                        Image(systemName: "ellipsis").rotationEffect(.degrees(90))
-                            .frame(width: slot, height: slot)
-                            .contentShape(Rectangle())
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
+            topTrailingButtons(duo: duo, slot: slot)
             .frame(minWidth: duo ? Self.topSlotWidth : side, alignment: .trailing)
             if bandShowsClock { BandBatteryText().frame(width: Self.bandSideItemWidth, alignment: .trailing) }
         }
@@ -931,25 +946,148 @@ struct BrowserView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// 위쪽 띠 오른쪽 버튼 (필터·⋮ / 즐겨찾기·⋮)
+    private func topTrailingButtons(duo: Bool, slot: CGFloat) -> some View {
+        HStack(spacing: duo ? 6 : Self.topSlotSpacing) {
+            if showsMenuButton {
+                if menuInTopBarShown {
+                    MorePopoverButton { close in morePopover(dismiss: close) } label: {
+                        Image(systemName: "ellipsis").rotationEffect(.degrees(90))
+                            .frame(width: slot, height: slot)
+                            .contentShape(Rectangle())
+                    }
+                }
+            } else if !model.isDetailPane {
+                if currentGallery != nil {
+                    Button { toggleFavorite() } label: {
+                        Image(systemName: isFavorite ? "star.fill" : "star")
+                            .frame(width: slot, height: slot)
+                            .contentShape(Rectangle())
+                    }
+                }
+                MorePopoverButton { close in morePopover(dismiss: close) } label: {
+                    Image(systemName: "ellipsis").rotationEffect(.degrees(90))
+                        .frame(width: slot, height: slot)
+                        .contentShape(Rectangle())
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
+
+    /// 접은 듀오의 가로 상태바: 시계·배터리·다이내믹 아일랜드는 오른쪽 절반에 모이므로, 왼쪽 빈 곳에 [뒤로] 제목을 같은 줄로
+    private var duoStatusRow: Bool {
+        DuoStatusBar.isHorizontal && display.outerDisplay && compactTopBar && splitListWidth == nil && Self.windowTopInset >= 60
+    }
+    /// 그 줄에서 앱이 쓰는 폭: 화면의 56% (시계는 62%쯤에서 시작)
+    private static let duoRowTitleWidth: CGFloat = 140
+    private var duoStatusRowWidth: CGFloat { floor(UIScreen.main.bounds.width * 0.56) }
+
+    /// 접은 듀오에서 뒤로가기를 빼 둔 것은 옆 세로 줄에 겹치던 탓 → 가로 상태바에는 그 줄이 없어 글 화면에 보여 줌
+    private var duoRowShowsBack: Bool { isPostPage || showsKeyboardBack }
+
+    private var duoStatusRowView: some View {
+        let top = Self.windowTopInset
+        let slot: CGFloat = 36
+        // 제목의 가운데는 목록·글 화면 모두 같은 자리(화면 폭의 25%) → 오갈 때 갤러리 이름이 좌우로 튀지 않음.
+        // [←]는 왼쪽 끝에 따로, ⋮는 제목 옆에. 긴 이름은 [←]에 닿지 않는 폭(140pt)에서 '…'
+        return ZStack(alignment: .leading) {
+            titleView(logo: 24)
+                .overlay(alignment: .trailing) {
+                    topTrailingButtons(duo: false, slot: slot).fixedSize()
+                        .alignmentGuide(.trailing) { d in d[.leading] - 4 }
+                }
+                .frame(width: Self.duoRowTitleWidth)
+                .padding(.leading, floor(UIScreen.main.bounds.width * 0.25) - Self.duoRowTitleWidth / 2)
+                .frame(width: duoStatusRowWidth, height: Self.compactTouchSize, alignment: .leading)
+            if duoRowShowsBack {
+                backButton { Image(systemName: "arrow.left").frame(width: Self.topSlotWidth, height: Self.compactTouchSize).contentShape(Rectangle()) }
+                    .accessibilityIdentifier("duoRowBack")
+                    .buttonStyle(.plain)
+                    .padding(.leading, 10)
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // 시스템 시계의 가운데 높이(상태바 높이의 58%)에 맞춤
+        .offset(y: top * 0.08)
+        .frame(height: top)
+    }
+
+    /// 펼친 듀오 분할 화면: 양쪽 상단바를 앱이 그림 (왼쪽은 앱 띠, 오른쪽은 시스템 상단바였을 때 높이가 어긋났음)
+    private var duoSplitBand: Bool {
+        !compactTopBar && Self.isDuoSizedScreen && router.splitActive && (splitListWidth != nil || fullWidthSplitBar || model.isDetailPane)
+    }
+    /// 분할 화면 띠 높이 (아이패드 등)
+    private var splitBandHeight: CGFloat {
+        if Self.isDuoLayout { return Self.duoTopBarHeight }
+        return max(router.splitTopHeight, Self.duoTopBarHeight + Self.windowTopInset)
+    }
+
+    /// 펼친 듀오 띠의 아래 끝 (화면 맨 위부터). 상태바 줄이 높으면(가로 상태바, 82pt) 그 줄 안에 제목을 넣고, 낮으면 그 아래에 44pt 띠
+    private var duoBandBottom: CGFloat {
+        let top = Self.windowTopInset
+        return top >= 60 ? top : top + Self.duoTopBarHeight
+    }
+    /// 이 칸의 본문이 화면 맨 위에서 이미 내려온 높이 (분할의 오른쪽 칸은 안전 영역 아래에서 시작함 → 빼지 않으면 상태바 높이가 두 번 들어감)
+    @State private var duoPaneTop: CGFloat = 0
+
+    /// 본문 위에 비워 두는 자리: 띠 아래 끝까지 모자라는 만큼만
+    private var duoSplitSpacer: some View {
+        Color.clear
+            .frame(height: max(duoBandBottom - duoPaneTop, 0))
+            .frame(maxWidth: .infinity)
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { duoPaneTop = max(g.frame(in: .global).minY, 0) }
+                    .onChangeCompat(of: g.frame(in: .global).minY) { _, y in duoPaneTop = max(y, 0) }
+            })
+    }
+
+    /// 펼친 듀오의 상단바 (좌우 같은 높이). 화면 맨 위부터 그려서 바깥에서 덮어 올림
+    private var duoSplitRow: some View {
+        let detail = model.isDetailPane
+        let top = Self.windowTopInset
+        let inStatusRow = top >= 60
+        return HStack(spacing: 8) {
+            if detail && showsTopBack {
+                backButton { Image(systemName: "arrow.left").frame(width: Self.topSlotWidth, height: Self.compactTouchSize).contentShape(Rectangle()) }
+            } else if !detail {
+                Color.clear.frame(width: Self.topSlotWidth, height: 1)
+            }
+            topTitle.frame(maxWidth: .infinity, alignment: detail && showsTopBack ? .leading : .center)
+            if !detail {
+                Color.clear.frame(width: Self.topSlotWidth, height: 1)
+            }
+            // 상태바 줄의 오른쪽 끝은 시계·배터리·신호 자리
+            if detail && DuoStatusBar.isHorizontal { Color.clear.frame(width: 130, height: 1) }
+        }
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .frame(height: Self.compactTouchSize)
+        // 상태바 줄 안: 시계의 가운데 높이(58%)에 맞춤 / 그 밖: 상태바 아래 44pt 띠의 가운데
+        .offset(y: inStatusRow ? top * 0.08 : 0)
+        .frame(height: inStatusRow ? duoBandBottom : Self.duoTopBarHeight)
+        .padding(.top, inStatusRow ? 0 : top)
+        .background(DCTheme.navy)
+        // 왼쪽 화면의 틀은 전체 폭이라 목록 칸 폭만큼만 그림
+        .frame(width: detail ? nil : splitListWidth)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var splitTopBar: some View {
         HStack(spacing: 8) {
             Color.clear.frame(width: Self.topSlotWidth, height: Self.topSlotWidth)
             topTitle.frame(maxWidth: .infinity, alignment: .center)
-            if showsListFilterInBar {
-                Button { showListFilter = true } label: {
-                    ListFilterIcon(active: listFilter.filter.activeIn(model.galleryFilterKey), loading: model.isLoading, slot: Self.topSlotWidth)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("게시물 필터")
-            } else {
-                Color.clear.frame(width: Self.topSlotWidth, height: Self.topSlotWidth)
-            }
+            Color.clear.frame(width: Self.topSlotWidth, height: Self.topSlotWidth)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
         // 듀오 분할 화면은 44pt 고정, 아이패드 분할 화면은 오른쪽 시스템 상단바 높이(상태바 포함)에 맞춰 좌우 두께·제목 높이를 통일
         .padding(.top, Self.isDuoLayout ? 0 : Self.windowTopInset)
-        .frame(width: fullWidthSplitBar ? nil : (splitListWidth ?? 0), height: Self.isDuoLayout ? Self.duoTopBarHeight : max(router.splitTopHeight, Self.duoTopBarHeight + Self.windowTopInset))
+        .frame(width: fullWidthSplitBar ? nil : (splitListWidth ?? 0), height: splitBandHeight)
         .frame(maxWidth: fullWidthSplitBar ? .infinity : nil)
         .background(DCTheme.navy)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -983,16 +1121,24 @@ struct BrowserView: View {
         return nil
     }
 
-    /// 갤러리 내 검색 결과 목록일 때 상단바 바로 아래에 뜨는 얇은 띠 ("검색어" 검색 결과 · 전체 글목록)
+    /// 공지 목록을 보는 중인지. 디시 PC의 공지 목록에는 말머리 줄이 없어 '전체'로 돌아갈 버튼도 없음 → 띠로 알려 줌
+    private var isNoticeList: Bool {
+        guard let url = model.url, url.path.contains("/board/lists"),
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return false }
+        return items.contains { ($0.name == "exception_mode" && $0.value == "notice") || ($0.name == "notice" && $0.value == "1") }
+    }
+
+    /// 갤러리 내 검색 결과·공지 목록일 때 상단바 바로 아래에 뜨는 얇은 띠 ("검색어" 검색 결과 / 공지 목록 · 전체 글목록)
     @ViewBuilder
     private var gallerySearchResultBanner: some View {
-        if let keyword = gallerySearchKeyword, let g = currentGallery {
+        let keyword = gallerySearchKeyword
+        if keyword != nil || isNoticeList, let g = currentGallery {
             let pad = compactSidePad
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
+                Image(systemName: keyword == nil ? "megaphone" : "magnifyingglass")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Text("\"\(keyword)\" 검색 결과")
+                Text(keyword.map { "\"\($0)\" 검색 결과" } ?? "공지 목록")
                     .font(fonts.styleFont(.footnote, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -1000,7 +1146,7 @@ struct BrowserView: View {
                 Spacer(minLength: 8)
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    model.load(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
+                    model.open(listOrPost: Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "list.bullet")
@@ -1020,7 +1166,7 @@ struct BrowserView: View {
             .padding(.vertical, 6)
             .frame(width: splitListWidth)
             .frame(maxWidth: splitListWidth == nil ? .infinity : nil)
-            .background(.ultraThinMaterial)
+            .background(.ultraThinMaterial, ignoresSafeAreaEdges: [])      // 안전 영역까지 번지면 상태바 줄의 남색이 뿌옇게 바램
             .overlay(alignment: .bottom) { Divider() }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1028,7 +1174,7 @@ struct BrowserView: View {
 
     /// 디시 첫 화면인지 (하단 바 홈 강조용)
     private var isDCHome: Bool {
-        guard let url = model.url, url.host == "m.dcinside.com" else { return false }
+        guard let url = model.url, (url.host == "m.dcinside.com" || url.host == "www.dcinside.com") else { return false }
         return url.path.isEmpty || url.path == "/"
     }
 
@@ -1037,7 +1183,7 @@ struct BrowserView: View {
         guard let url = model.url else { return .home }
         if AutoImageStore.writeGalleryID(from: url) != nil { return .write }
         let q = url.query ?? ""
-        if q.contains("recommend=1") { return .recommend }
+        if q.contains("recommend=1") || q.contains("exception_mode=recommend") { return .recommend }
         if q.contains("notice=") { return .notice }
         if q.contains("serval=") || q.contains("s_keyword=") { return .search }
         return .home
@@ -1054,16 +1200,28 @@ struct BrowserView: View {
     /// 웹뷰 + 상단바 + 하단 바 + 키보드 감지
     private var layer1: some View {
         WebView(model: model)
+            .overlay {
+                if model.transitionCover {
+                    Color(uiColor: .dcPage)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay { PageProblemOverlay(model: model) }
+            // 분할 화면의 빈 글 칸 안내: 상단바 아래 본문 자리에만 덮음
+            .overlay { if model.isDetailPane { DetailPlaceholder(model: model) } }
             .modifier(SplitPane(width: splitListWidth))
             // 로딩 게이지(topOverlay)는 상단바 안쪽에 붙여서, 상단바 제일 아래(웹뷰 맨 위)에 나오게 함
             .overlay(alignment: .top) { topOverlay }
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
-                    if compactTopBar { compactTopBarView } else if splitListWidth != nil || fullWidthSplitBar { splitTopBar }
+                    if compactTopBar { compactTopBarView } else if duoSplitBand { duoSplitSpacer } else if splitListWidth != nil || fullWidthSplitBar { splitTopBar }
                     gallerySearchResultBanner
                 }
             }   // 듀오: 낮은 상단바 / 분할 화면의 목록·전체 폭 홈: 시스템 내비게이션 바 대신 / 갤러리 검색 결과: 전체 글목록 띠
+            // 상태바 줄은 NavigationStack 안에서 그리면 잘림 → 띠를 바깥(DCApp)으로 넘겨 그림
+            .preference(key: DuoStatusRowKey.self, value: duoStatusRow ? DuoStatusRowContent(view: AnyView(duoStatusRowView))
+                        : (duoSplitBand ? DuoStatusRowContent(view: AnyView(duoSplitRow)) : nil))
             .ignoresSafeArea(.keyboard, edges: .bottom)   // 키보드 처리는 웹뷰(WebKit)에 맡김
             // 하단 바 뒤 화면 아래 끝까지 웹페이지가 쓰도록. 좌우 안전 영역(듀오의 시계·카메라 줄)은 사파리처럼 비워 둠
             // 화면을 돌려 세로 줄이 왼쪽에 생기면(듀오) 왼쪽도 같은 방식으로 웹페이지가 줄 아래까지 깔리게 (파란 상단바만 튀어나와 보이지 않게)
@@ -1149,7 +1307,11 @@ struct BrowserView: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 Group {
-                    if usesSideBar {
+                    if model.pcCardShowing {
+                        // 등록 확인 카드('디시 등록'을 직접 누르는 화면) 동안에는 컨트롤바를 치움: 버튼에 겹치지 않게
+                    } else if oneButtonBar && showsMenuButton {
+                        fanBarOverlay
+                    } else if usesSideBar {
                         if !keyboardVisible {
                             if barCollapsed {
                                 collapsedSideButton
@@ -1179,19 +1341,19 @@ struct BrowserView: View {
             }
             // 휴대폰·듀오: 시스템 상단바는 숨기고 위쪽 띠에 직접 그림 (스크롤해도 고정)
             // 분할 화면의 목록(splitListWidth)도 같은 이유로 숨김: 위쪽 띠(splitTopBar)가 제목·필터를 맡고, 시스템 상단바는 스크롤할 때 얇아지며 제목·뒤로가기를 가림
-            .toolbar(compactTopBar || splitListWidth != nil ? .hidden : .automatic, for: .navigationBar)
+            .toolbar(compactTopBar || splitListWidth != nil || duoSplitBand || writeUsesStatusRow ? .hidden : .automatic, for: .navigationBar)
             .keepsTopStatusBar()   // 듀오: 시계·버튼을 오른쪽 세로 줄로 보내지 않고 위쪽 가로로
             .toolbarBackground(DCTheme.navy, for: .navigationBar)
             // 시스템 상단바(분할 화면 창·아이패드 포함)는 항상 남색 불투명 띠로 고정: 스크롤할 때 얇아지거나 반투명해져서
             // 뒤로가기 화살표가 본문·댓글 위에 겹쳐 보이는 일을 막음 (휴대폰·듀오 띠 모드는 시스템 상단바가 숨겨져 영향 없음)
-            .modifier(PinnedNavBar(pinned: !compactTopBar))
+            .modifier(PinnedNavBar(pinned: !compactTopBar && !duoSplitBand && !writeUsesStatusRow))      // 앱 띠를 쓰는 칸에 시스템 상단바 배경선이 남지 않게
             .toolbarColorScheme(.dark, for: .navigationBar)
             // 하단 바: 페이지를 잘라내지 않고 그 위에 띄움 (리퀴드 글래스 너머로 페이지가 비침)
             .overlay(alignment: .bottom) {
                 if !keyboardVisible {
                     VStack(spacing: 0) {
                         modeBanner
-                        if showsMenuButton && !usesSideBar {
+                        if showsMenuButton && !usesSideBar && !model.pcCardShowing && !oneButtonBar {
                             Group { if barCollapsed { if !collapsedInColumn { collapsedBarButton } } else { galleryBar } }
                                 // 스크롤하는 동안 화면 아래로 들어갔다가 멈추면 다시 나옴 (바 높이를 재서 그만큼 내림)
                                 .offset(y: barTucked ? bottomTuckDistance : 0)
@@ -1328,7 +1490,7 @@ struct BrowserView: View {
                                 UIPasteboard.general.url = url
                                 model.showToast("링크를 복사했어요")
                             }
-                            Button("링크로 이동") { model.commentLink = nil; model.load(url) }
+                            Button("링크로 이동") { model.commentLink = nil; model.open(listOrPost: url) }
                             Button("취소", role: .cancel) { model.commentLink = nil }
                         }
                     } message: { url in
@@ -1535,7 +1697,7 @@ struct BrowserView: View {
         AnyView(layer5)
             .sheet(isPresented: $showGallerySearch) {
                 if let g = gallery {
-                    GallerySearchSheet(gallery: g, heads: galleryHeads, onSearch: { url in model.load(url) }, onFindInPage: { query in
+                    GallerySearchSheet(gallery: g, heads: galleryHeads, onSearch: { url in model.open(listOrPost: url) }, onFindInPage: { query in
                         let target = (router.splitActive && router.detailBrowser.url.flatMap(SavedPostStore.postInfo) != nil) ? router.detailBrowser : model
                         target.findCount = 0
                         target.findIndex = 0
@@ -1584,12 +1746,12 @@ struct BrowserView: View {
     private var layer7: some View {
         // 뷰 타입이 너무 깊게 중첩되면 실행하자마자 스택이 넘쳐 튕김 → 단계마다 AnyView로 끊음
         AnyView(layer6)
-            .overlay(alignment: .bottom) { CommentComposerHost(model: model, barInset: composerBarInset, barLeft: barMirrored).ignoresSafeArea(.keyboard, edges: .bottom) }   // 앱 댓글 입력창 (키보드가 내려가는 동안 입력창·어두운 막이 키보드 높이만큼 줄어 아래 흰 바탕이 보이지 않게 화면 맨 아래까지 유지)
+            .overlay(alignment: .bottom) { CommentComposerHost(model: model).ignoresSafeArea(.keyboard, edges: .bottom) }   // 앱 댓글 입력창 (키보드가 내려가는 동안 입력창·어두운 막이 키보드 높이만큼 줄어 아래 흰 바탕이 보이지 않게 화면 맨 아래까지 유지)
             // 사진 보기·댓글 내용 보기는 RootView가 맡음 (분할 전환 중에도 창이 끊기지 않게). 단독 브라우저만 여기서 띄움
             .background { if ownsCovers { BrowserCovers(model: model) } }
             .overlay { commentTextPromptButton }
             .sheet(item: $idSearchTarget) { t in
-                IdPostSearchSheet(gallery: t.gallery, code: t.code) { url in model.load(url) }
+                IdPostSearchSheet(gallery: t.gallery, code: t.code) { url in model.open(listOrPost: url) }
             }
             .overlay(alignment: .top) {
                 // 뒤에서 작성글을 찾는 중이거나 끝났을 때 알림 칸 (누르면 결과 창)
@@ -1653,7 +1815,12 @@ struct BrowserView: View {
         }
         .onChangeCompat(of: Double(barCoverWidth) + (barMirrored ? 1000 : 0)) { _, _ in applyBarInset() }
         .onChangeCompat(of: router.barOverlayWidth) { _, _ in applyBarInset() }
+        .onChangeCompat(of: barCollapsed) { _, _ in barSwitchedAt = Date(); model.pushDuoFlags() }
+        .onChangeCompat(of: fanBarSetting) { _, _ in fanOpen = false; applyBarInset(); model.pushDuoFlags() }
+        .onChangeCompat(of: swipeBarSetting) { _, _ in fanOpen = false; applyBarInset(); model.pushDuoFlags() }
         .onChangeCompat(of: router.barOverlayLeft) { _, _ in applyBarInset() }
+        .onChangeCompat(of: router.homeFullWidth) { _, _ in applyBarInset() }
+        .onChangeCompat(of: router.isGallogFullScreen) { _, _ in applyBarInset() }
         .onChangeCompat(of: router.splitActive) { _, _ in
             applyBarInset()
             model.applyFilters()
@@ -1716,8 +1883,7 @@ struct BrowserView: View {
         let compact = compactSideBar
         return Menu { accountMenuItems } label: {
             VStack(spacing: 2) {
-                Image(systemName: currentAccount == nil ? "person.crop.circle.badge.plus" : "person.crop.circle.fill")
-                    .font(.system(size: 19, weight: .medium))
+                AccountIcon(id: currentAccount, symbol: currentAccount == nil ? "person.crop.circle.badge.plus" : "person.crop.circle.fill", size: 19)
                     .frame(height: 24)
                 if !compact {
                     Text(currentAccount == nil ? "로그인" : "계정").font(fonts.uiFont(size: 11, weight: .semibold, relativeTo: .caption2))
@@ -1725,17 +1891,16 @@ struct BrowserView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, compact ? 10 : 7)
-            .foregroundStyle(currentAccount == nil ? Color.primary : DCTheme.accent)
+            .foregroundStyle(currentAccount == nil ? Color.primary : (accountStyles.color(for: currentAccount) ?? DCTheme.accent))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .id("\(DCTheme.current.rawValue)-\(DCTheme.customHex)")
+        .id("\(DCTheme.current.rawValue)-\(DCTheme.customHex)-\(currentAccount ?? "")-\(accountStyles.revision)")
     }
 
     private var accountMenu: some View {
         Menu { accountMenuItems } label: {
-            Image(systemName: currentAccount == nil ? "person.crop.circle.badge.plus" : "person.crop.circle.fill")
-                .font(.system(size: 19))
+            AccountIcon(id: currentAccount, symbol: currentAccount == nil ? "person.crop.circle.badge.plus" : "person.crop.circle.fill", size: 19)
         }
     }
 
@@ -1754,7 +1919,7 @@ struct BrowserView: View {
                 Section(currentAccount == nil ? "저장된 계정으로 로그인" : "다른 계정으로 전환") {
                     ForEach(others) { acc in
                         Button { model.loginHere(acc) } label: {
-                            Label(acc.id, systemImage: "person.crop.circle")
+                            Label { Text(acc.id) } icon: { accountStyles.menuImage(for: acc.id) }
                         }
                     }
                 }
@@ -1770,7 +1935,7 @@ struct BrowserView: View {
     @ViewBuilder
     private var modeBanner: some View {
             // 글쓰기: 로그인 / 임시저장 / 불러오기 / 등록은 상단바로 옮김 → 여기엔 자짤만
-            if model.isWritePage, let gid = writeGalleryID,
+            if model.isWritePage, !model.pcCardShowing, let gid = writeGalleryID,
                autoImages.effective(for: gid, account: autoScopeAccount).enabled || !autoImages.settings.images.isEmpty {
                 HStack(spacing: 8) {
                     Spacer()
@@ -1853,7 +2018,7 @@ struct BrowserView: View {
             } else {
                 Text(titleParts.name)
                     .lineLimit(1)
-                    .minimumScaleFactor(BrowserView.windowIsLandscape ? 0.8 : 1)   // 가로의 낮은 띠에서 이름이 길면 조금 줄여서 한 줄에
+                    .truncationMode(.tail)      // 글자 크기는 늘 같게, 넘치면 '…'
                 if let b = titleParts.badge { badgeView(b) }
             }
         }
@@ -1866,18 +2031,6 @@ struct BrowserView: View {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 compactMode.toggle()
             }
-            .overlay(alignment: .trailing) {
-                if showsTitleRing {
-                    LoadingRing().frame(width: 18, height: 18).offset(x: 24)
-                }
-            }
-    }
-
-    /// 제목 옆 링(필터 버튼의 링과 같은 모양)을 띄울지. 홈은 불러오는 중이거나 순위를 받는 중일 때, 글 등 다른 화면은 불러오는 중일 때.
-    /// 필터 버튼(상단바 또는 웹의 말머리 줄)이 있으면 그 테두리의 링이 대신함
-    private var showsTitleRing: Bool {
-        if WebViewModel.isDCHomeURL(model.url) { return model.isLoading || model.homeDataLoading }
-        return model.isLoading && !listFilterVisible && !model.pageHasFunnel && model.url != nil
     }
 
     @ToolbarContentBuilder
@@ -1901,7 +2054,7 @@ struct BrowserView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     HStack(spacing: 16) {
                         if showsKeyboardBack { backButton { Image(systemName: "chevron.backward") } }
-                        accountMenu                          // 로그인 / 계정 (글쓰기 화면은 컨트롤바 대신 여기)
+                        if !model.pcCardShowing { accountMenu }      // 로그인 / 계정 (글쓰기 화면은 컨트롤바 대신 여기)
                         if menuInTopBarShown { topMoreMenu }     // 글쓰기 화면은 오른쪽이 임시저장·등록이라 ⋮는 왼쪽
                     }
                     .foregroundStyle(.white)
@@ -1958,13 +2111,6 @@ struct BrowserView: View {
                             ForEach(0..<(topSlots - topTrailingCount), id: \.self) { _ in
                                 Color.clear.frame(width: Self.topSlotWidth, height: Self.topSlotWidth)
                                     .accessibilityHidden(true)
-                            }
-                            // 글 목록(말머리 줄이 없을 때): 게시물 필터 깔때기
-                            if showsListFilterInBar {
-                                Button { showListFilter = true } label: {
-                                    ListFilterIcon(active: listFilter.filter.activeIn(model.galleryFilterKey), loading: model.isLoading, slot: Self.topSlotWidth)
-                                }
-                                .accessibilityLabel("게시물 필터")
                             }
                             // ⋮ 메뉴: 설정에서 '상단바에 두기'를 켰을 때만 (아니면 컨트롤바 안)
                             if menuInTopBarShown {
@@ -2104,11 +2250,8 @@ struct BrowserView: View {
     static let topSlotSpacing: CGFloat = 14
     /// ⋮를 실제로 상단바에 놓는지 — 설정이 켜져 있어도, 듀오처럼 옆 세로 줄(시계)이 상단바 오른쪽을 가리는 화면에서는 보이지 않으므로 컨트롤바에 둠
     private var menuInTopBarShown: Bool { menuInTopBar && !fillsTrailing }
-    /// 게시물 필터 깔때기를 상단바 우측에 둘지: 글 목록이고 말머리 줄이 없을 때 (말머리가 있으면 말머리 줄 맨 왼쪽)
-    private var showsListFilterInBar: Bool { isListPage && model.headNames.isEmpty }
-    /// 지금 상단바(낮은 띠·분할 화면 띠·시스템 상단바)에 필터 버튼이 실제로 그려지는지
-    private var listFilterVisible: Bool { showsListFilterInBar && (showsMenuButton || (!compactTopBar && splitListWidth != nil)) }
-    private var topTrailingCount: Int { (showsListFilterInBar ? 1 : 0) + (menuInTopBarShown ? 1 : 0) }
+    /// 게시물 필터(깔때기)는 상단바에 두지 않음: 웹의 말머리 줄에 있음 (말머리 없는 갤러리는 줄 없이 ⋮ 메뉴에서)
+    private var topTrailingCount: Int { menuInTopBarShown ? 1 : 0 }
     /// 하드웨어 키보드(트랙패드)용 뒤로가기 버튼 — 아이패드만. 아이폰(듀오 포함)은 키보드를 연결해도 쓸어서 뒤로가기만
     private var showsKeyboardBack: Bool {
         hwKeyboard.connected && UIDevice.current.userInterfaceIdiom != .phone
@@ -2152,7 +2295,13 @@ struct BrowserView: View {
     }
 
     /// 글 보기 → 댓글 새로고침, 글 목록 → 페이지 새로고침
+    /// 컨트롤바를 접거나 편 시각 — 직후의 새로고침은 버튼이 손가락 밑에 새로 나타나 눌린 것이라 무시
+    @State private var barSwitchedAt = Date.distantPast
+    private static let barSwitchGrace: TimeInterval = 0.45
+
     private func refreshTapped() {
+        // 막대를 미는 중이거나 접거나 편 직후의 눌림은 의도한 새로고침이 아님
+        guard !barGestureActive, Date().timeIntervalSince(barSwitchedAt) > Self.barSwitchGrace else { return }
         // 분할 화면: 버튼은 왼쪽(목록) 화면에 붙어 있지만 사용자가 보는 글은 오른쪽 → 오른쪽에 글이 열려 있으면 그 댓글을 새로고침
         if router.splitActive, model === router.mainBrowser,
            let u = router.detailBrowser.url, SavedPostStore.postInfo(u) != nil {
@@ -2199,6 +2348,16 @@ struct BrowserView: View {
     @State private var barGestureActive = false
     /// 컨트롤바를 동그란 버튼 하나로 접어 둠
     @AppStorage(ControlBarItem.collapsedKey, store: Profile.defaults) private var barCollapsed = false
+    @AppStorage(AppTunnelManager.barButtonKey, store: Profile.defaults) private var vpnBarButton = false
+    @AppStorage(ControlBarItem.fanKey, store: Profile.defaults) private var fanBarSetting = false
+    @AppStorage(FanOrder.key, store: Profile.defaults) private var fanOrderRaw = ""
+    @State private var fanOpen = false
+    @AppStorage(ControlBarItem.swipeKey, store: Profile.defaults) private var swipeBarSetting = true
+    /// 평소에 버튼 하나만 두는 방식(부채꼴·새 컨트롤바) — 예전 가로/세로 막대와 옆 줄 여백을 쓰지 않음
+    private var oneButtonBar: Bool { fanBarSetting || swipeBarSetting }
+    @State private var showFanAccount = false
+    @State private var showFanMore = false
+    @ObservedObject private var tunnel = AppTunnelManager.shared
     /// 가로 막대: 설정 ⋮만 보이는 상태
     @State private var barMenuMode = false
     /// 나무위키 검색: 검색어 입력 시트 / 인앱 사파리로 열 주소
@@ -2276,6 +2435,136 @@ struct BrowserView: View {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
+    // MARK: 부채꼴 컨트롤바 (실험)
+
+    /// 부채꼴의 칸: 컨트롤바 버튼 순서 다음에 새로고침·둘째 칸 버튼들
+    private var fanItems: [FanItem] {
+        let g = gallery
+        var list: [FanItem] = []
+        for item in [ControlBarItem.account, .gallery, .recommend, .search, .write] where !(model.isWritePage && item == .account) {
+            switch item {
+            case .account:
+                list.append(FanItem(id: "account", title: currentAccount == nil ? "로그인" : "계정", icon: "person.crop.circle",
+                                    iconView: AnyView(AccountIcon(id: currentAccount, symbol: currentAccount == nil ? "person.crop.circle.badge.plus" : "person.crop.circle.fill", size: 19)),
+                                    tint: currentAccount == nil ? nil : (accountStyles.color(for: currentAccount) ?? DCTheme.accent)) { showFanAccount = true })
+            case .gallery:
+                list.append(FanItem(id: "gallery", title: "메뉴", icon: "square.stack") { router.sheet = .library })
+            case .recommend:
+                if isPostPage && !router.splitActive && splitListWidth == nil {
+                    list.append(FanItem(id: "comment", title: "댓글작성", icon: "text.bubble") { model.openCommentComposer() })
+                } else if section == .recommend {
+                    list.append(FanItem(id: "all", title: "전체글", icon: "line.3.horizontal", selected: true, enabled: g != nil) {
+                        if let g { model.open(listOrPost: g.listURL(currentURL: model.url)) }
+                    })
+                } else {
+                    list.append(FanItem(id: "best", title: "개념글", icon: "star", enabled: g != nil) {
+                        if let g { model.open(listOrPost: g.recommendURL(currentURL: model.url)) }
+                    })
+                }
+            case .search:
+                list.append(FanItem(id: "search", title: "검색", icon: "magnifyingglass", doubleTap: true) { searchTapped(g) })
+            case .write:
+                list.append(FanItem(id: "write", title: "글쓰기", icon: "square.and.pencil", enabled: g != nil, doubleTap: true) { if let g { writeTapped(g) } })
+            case .menu:
+                break
+            }
+        }
+        if vpnBarButton {
+            let busy = tunnel.isApplying, on = tunnel.isRunning
+            list.append(FanItem(id: "vpn", title: busy ? "연결 중" : (on ? "VPN 켜짐" : "VPN 꺼짐"),
+                                icon: busy ? "arrow.triangle.2.circlepath" : (on ? "lock.shield.fill" : "lock.shield"),
+                                tint: busy ? .orange : (on ? .green : nil), enabled: !busy) { toggleVPNFromBar() })
+        }
+        // 홈에는 예전 컨트롤바처럼 새로고침이 없음 → 자리째 빼고 남은 칸을 넓게
+        if isHomeScreen {
+            list.append(.removed("gone-refresh"))
+        } else {
+            list.append(FanItem(id: "refresh", title: "새로고침", icon: "arrow.clockwise") { if showsRefresh { refreshTapped() } else { model.reload() } })
+        }
+        if menuInTopBarShown {
+            list.append(FanItem(id: "home", title: "홈", icon: "house") { model.load(DC.home) })
+        } else {
+            list.append(FanItem(id: "more", title: "설정", icon: "ellipsis") { showFanMore = true })
+        }
+        list.append(FanItem(id: "block", title: "차단·메모", icon: "hand.raised", selected: model.isBlockPickMode || model.isMemoPickMode) {
+            if model.isBlockPickMode || model.isMemoPickMode {
+                model.setBlockPickMode(false); model.setMemoPickMode(false)
+            } else {
+                showBlockMemoChoice = true
+            }
+        })
+        let splitPost: WebViewModel? = (router.splitActive && detailPane.url.flatMap(PostKey.from) != nil) ? detailPane : nil
+        if let target = splitPost ?? (isPostPage ? model : nil) {
+            list.append(FanItem(id: "keep", title: "보관함", icon: "folder.badge.plus") { Task { await target.savePost() } })
+        } else if currentGallery != nil {
+            // 켜짐은 별만 테마 강조색으로, 글자는 다른 칸과 같게
+            list.append(FanItem(id: "fav", title: "즐겨찾기", icon: isFavorite ? "star.fill" : "star", iconTint: isFavorite ? DCTheme.accent : nil) { toggleFavorite() })
+        }
+        list.append(FanItem(id: "namu", title: "나무위키", icon: "text.book.closed") { showNamuSearch = true })
+        list.append(FanItem(id: "share", title: "링크 공유", icon: "link", enabled: model.url != nil) { if let url = shareTarget { model.share(url) } })
+        // 화면에 따라 없는 항목은 빈 자리로 남김 → 다른 항목의 묶음·자리가 바뀌지 않음
+        if !list.contains(where: { $0.id == "account" }) { list.append(.empty("blank-account")) }
+        // 다크모드: 즐겨찾기·보관함 자리가 비는 화면(홈 등)은 그 칸에, 그 밖에는 두 묶음(12칸)에 자리가 남을 때만 (셋째 묶음을 만들지 않음)
+        let hasKeep = list.contains { $0.id == "keep" || $0.id == "fav" }
+        if !hasKeep || list.count < 12 {
+            let dark = darkFollowSystem ? DarkMode.isOn : darkMode
+            list.append(FanItem(id: hasKeep ? "dark" : "dark-keep", title: dark ? "라이트" : "다크모드",
+                                icon: dark ? "sun.max.fill" : "moon.fill") { DarkMode.quickToggle() })
+        }
+        // 부채꼴 전용 순서로 (칸 id → 순서 이름)
+        let order = FanOrder.order(from: fanOrderRaw)
+        func rank(_ id: String) -> Int {
+            let name: FanOrder? = switch id {
+            case "comment", "all", "best": .recommend
+            case "home": .more
+            case "gone-refresh": .refresh
+            case "fav", "dark-keep": .keep
+            case "blank-account": .account
+            default: FanOrder(rawValue: id)
+            }
+            return name.flatMap { order.firstIndex(of: $0) } ?? order.count
+        }
+        return list.sorted { rank($0.id) < rank($1.id) }
+    }
+
+    /// 부채꼴을 둘 때: 댓글 입력창·키보드·등록 확인 카드가 있으면 치움
+    private var fanBarOverlay: some View {
+        let inColumn = fillsTrailing && Self.hasSideColumnOnly && !barMirrored
+        return Group {
+            if !keyboardVisible && !model.pcCardShowing && model.commentCompose == nil {
+                Group {
+                    let side = inColumn ? max((trailingInset - 56) / 2, 4) : 14
+                    if fanBarSetting {
+                        FanBar(items: fanItems, mirrored: barMirrored, sidePadding: side + 16, bottomPadding: 12, open: $fanOpen)
+                    } else {
+                        SwipeBar(items: fanItems, mirrored: barMirrored, sidePadding: side, bottomPadding: 8, open: $fanOpen)
+                    }
+                }
+                    .popover(isPresented: $showFanAccount, attachmentAnchor: .point(barMirrored ? .bottomLeading : .bottomTrailing)) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if let cur = currentAccount {
+                                morePopoverHeader("현재 계정: \(cur)")
+                                morePopoverRow("로그아웃 (유동으로 쓰기)", systemImage: "rectangle.portrait.and.arrow.right", dismiss: { showFanAccount = false }) { model.logoutHere() }
+                            }
+                            ForEach(CredentialStore.all().filter { $0.id != currentAccount }) { acc in
+                                morePopoverRow(acc.id, systemImage: "person.crop.circle", dismiss: { showFanAccount = false }) { model.loginHere(acc) }
+                            }
+                            morePopoverRow("로그인 페이지 열기", systemImage: "person.badge.key", dismiss: { showFanAccount = false }) { model.loginHere(nil) }
+                        }
+                        .padding(.vertical, 8)
+                        .frame(minWidth: 240)
+                        .popoverAdaptationCompat()
+                    }
+                    .popover(isPresented: $showFanMore, attachmentAnchor: .point(barMirrored ? .bottomLeading : .bottomTrailing)) {
+                        morePopover(dismiss: { showFanMore = false })
+                            .foregroundStyle(Color.primary)
+                            .tint(Color.primary)
+                            .popoverAdaptationCompat()
+                    }
+            }
+        }
+    }
+
     /// 접어 둔 컨트롤바(전개 버튼) — 글 볼 때는 댓글 새로고침과 한 덩어리 (위: 새로고침, 아래: 펼치기)
     private var collapsedBarCore: some View {
         VStack(spacing: 0) {
@@ -2286,7 +2575,7 @@ struct BrowserView: View {
                 } label: {
                     collapsedIcon("arrow.clockwise")
                 }
-                Divider().frame(width: 28)
+                Divider().frame(width: 28).padding(.vertical, 7)      // 새로고침과 펼치기 사이를 벌려 잘못 누르지 않게
             }
             Button {
                 withAnimation(.spring(duration: 0.3)) { barCollapsed = false }
@@ -2300,8 +2589,10 @@ struct BrowserView: View {
         .glassBar()      // 한 칸이면 동그라미, 두 칸이면 세로 캡슐
         // 꾹 누를 필요 없이 그냥 밀면 바로 펼침 (탭은 그대로 버튼 동작)
         .simultaneousGesture(
-            DragGesture(minimumDistance: 15)
+            DragGesture(minimumDistance: 10)
+                .onChanged { _ in if !barGestureActive { barGestureChanged(true) } }      // 밀기 시작하면 새로고침은 눌리지 않게
                 .onEnded { v in
+                    barGestureChanged(false)
                     let t = v.translation
                     if t.width * (barMirrored ? -1 : 1) < -30 && abs(t.width) > abs(t.height) {
                         expandBar(vertical: false)        // 안쪽(보통 왼쪽, 좌우반전이면 오른쪽)으로 밀기 → 가로 막대
@@ -2407,9 +2698,13 @@ struct BrowserView: View {
         let bar = VStack(spacing: 2) {
             Group { barItems(horizontal: true) }.disabled(barGestureActive)
             if showsRefresh {
-                // 글 볼 때: 댓글 새로고침 / 글 목록: 페이지 새로고침
-                barItem("arrow.clockwise", "arrow.clockwise", "새로고침", selected: false) { refreshTapped() }
-                    .disabled(barGestureActive)
+                if barMenuMode && vpnBarButton {
+                    vpnBarItem.disabled(barGestureActive)
+                } else {
+                    // 글 볼 때: 댓글 새로고침 / 글 목록: 페이지 새로고침
+                    barItem("arrow.clockwise", "arrow.clockwise", "새로고침", selected: false) { refreshTapped() }
+                        .disabled(barGestureActive)
+                }
             }
             if showFloatingBar {
                 if hasSideColumn {
@@ -2421,6 +2716,7 @@ struct BrowserView: View {
             }
         }
         .padding(.vertical, 6)
+        .id(model.isWritePage)      // 글쓰기로 바뀌면 버튼 하나만 빼지 않고 알약째 새로 만듦 (빠진 '계정'이 밖에 남지 않게)
         if hasSideColumn {
             // 듀오: 오른쪽 빈 줄(안전 영역) 안, 맨 아래부터 세로로 (웹페이지는 그 줄을 쓰지 않음)
             // 리퀴드 글래스 없이 빈 줄 바탕에 그대로 (애플 시계·카메라 UI와 겹쳐 보이지 않게, 빈 줄과 한 몸처럼)
@@ -2581,7 +2877,7 @@ struct BrowserView: View {
             barItem("star", "star.fill", "즐겨찾기", selected: isFavorite) {
                 toggleFavorite()
             }
-        } else {
+        } else if !vpnBarButton {
             barItem("arrow.clockwise", "arrow.clockwise", "새로고침", selected: false) {
                 model.reload()
             }
@@ -2594,9 +2890,47 @@ struct BrowserView: View {
         }
         // 듀오 가로 바: 첫째 칸(새로고침 포함 6개)과 폭을 맞추려고 둘째 칸에도 새로고침
         // 빈 자리 새로고침(model.reload)은 갤러리 주소가 아닐 때만 나오고, 이 버튼은 글 보기·글 목록에서만 나와서 겹치지 않음
-        if Self.duoHorizontalBarNow && !usesSideBar && showsRefresh {
+        if vpnBarButton {
+            if !(usesSideBar && showsRefresh) { vpnBarItem }      // 세로 막대는 맨 아래 새로고침 자리에 이미 놓음
+        } else if Self.duoHorizontalBarNow && !usesSideBar && showsRefresh {
             barItem("arrow.clockwise", "arrow.clockwise", "새로고침", selected: false) { refreshTapped() }
         }
+    }
+
+    private func toggleVPNFromBar() {
+        tunnel.refreshState()
+        let on = tunnel.isRunning
+        if !AppTunnelManager.isSupported { model.showToast("VPN은 iOS 17 이상에서 쓸 수 있어요"); return }
+        if !on && !tunnel.hasProfile { model.showToast("설정 → AppTunnel에서 VPN 프로필을 먼저 만들어 주세요", seconds: 4); return }
+        tunnel.toggleTunnel(!on)
+        if let error = tunnel.lastError { model.showToast(error, seconds: 4) }
+    }
+
+    /// 둘째 칸의 VPN(AppTunnel) 켜기·끄기: 꺼짐 / 연결 중 / 켜짐. 직접 누른 것이라 다른 갤러리에서 저절로 꺼지지 않음
+    private var vpnBarItem: some View {
+        let busy = tunnel.isApplying, on = tunnel.isRunning
+        let color: Color = busy ? .orange : (on ? .green : .primary)
+        return Button {
+            guard !busy else { return }
+            toggleVPNFromBar()
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: busy ? "arrow.triangle.2.circlepath" : (on ? "lock.shield.fill" : "lock.shield"))
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(height: 24)
+                if !compactSideBar {
+                    Text(busy ? "연결 중" : (on ? "VPN 켜짐" : "VPN 꺼짐")).font(fonts.uiFont(size: 11, weight: .semibold, relativeTo: .caption2))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, compactSideBar ? 8 : 7)
+            .foregroundStyle(color)
+            .background { if on && !busy { Capsule().fill(Color.green.opacity(0.14)) } }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("vpnBarButton")
     }
 
     /// 밀어서 둘째 칸을 열 수 있는지
@@ -2628,11 +2962,11 @@ struct BrowserView: View {
             // 전체글 보는 중 → "개념글" / 개념글 보는 중 → "전체글"(≡)로 바뀜
             } else if section == .recommend {
                 barItem("line.3.horizontal", "line.3.horizontal", "전체글", selected: true, enabled: g != nil) {
-                    if let g { model.load(g.url) }
+                    if let g { model.open(listOrPost: g.listURL(currentURL: model.url)) }
                 }
             } else {
                 barItem("star", "star.fill", "개념글", selected: false, enabled: g != nil) {
-                    if let g { model.load(g.recommendURL) }
+                    if let g { model.open(listOrPost: g.recommendURL(currentURL: model.url)) }
                 }
             }
         case .search:
@@ -2709,7 +3043,7 @@ struct BrowserView: View {
             guard !Task.isCancelled else { return }
             writeTapTask = nil
             model.focusTitleOnWrite = true      // 열리면 제목 칸에 바로 키보드
-            model.load(g.writeURL)
+            model.load(g.writeURL(currentURL: model.url))
         }
     }
 
@@ -2804,6 +3138,9 @@ struct BrowserView: View {
                 }
                 if currentGallery != nil {
                     morePopoverRow("갤러리 관리 내역", systemImage: "list.bullet.clipboard", dismiss: dismiss) { model.openManageLog() }
+                }
+                if model.isGalleryListPage {
+                    morePopoverRow("게시물 필터 설정", systemImage: "line.3.horizontal.decrease", dismiss: dismiss) { showListFilter = true }
                 }
                 if footerGalleryID != nil {
                     morePopoverRow("꼬릿말 설정", systemImage: "text.append", dismiss: dismiss) { showFooterEditor = true }
@@ -3132,7 +3469,7 @@ struct BrowserView: View {
     @ViewBuilder
     private func searchPostsButton(_ req: BlockRequest) -> some View {
         if let g = gallery, !req.nick.isEmpty {
-            Button("작성글 검색: \(req.nick)") { model.load(g.searchURL(req.nick, type: .name)) }
+            Button("작성글 검색: \(req.nick)") { model.open(listOrPost: g.searchURL(req.nick, type: .name, currentURL: model.url)) }
         }
         // 디시는 식별코드 검색이 없어서, 앱이 목록 여러 쪽을 받아 같은 식별코드(유동은 IP 앞자리)의 글만 모아 줌
         if let g = gallery {
@@ -3148,7 +3485,7 @@ struct BrowserView: View {
     /// 고닉·반고닉의 갤로그로 이동 (유동은 갤로그가 없음)
     @ViewBuilder
     private func gallogButton(_ req: BlockRequest) -> some View {
-        if !req.userID.isEmpty, let url = URL(string: "https://m.dcinside.com/gallog/\(req.userID)") {
+        if !req.userID.isEmpty, let url = URL(string: "https://gallog.dcinside.com/\(req.userID)") {
             Button("갤로그 가기") { router.open(url) }
         }
     }
@@ -3323,6 +3660,11 @@ enum ControlBarItem: String, CaseIterable, Identifiable {
     static let autoHideStyleDirection = "direction"
     /// 컨트롤바를 동그란 버튼 하나로 접어 둠
     static let collapsedKey = "controlBarCollapsed"
+    /// 부채꼴 컨트롤바 (실험)
+    static let fanKey = "controlBarFan"
+    /// 새 컨트롤바 (스와이프 확장) — 기본 켬. 부채꼴을 켜면 부채꼴이 우선
+    static let swipeKey = "controlBarSwipe"
+    static var swipeBarOn: Bool { Profile.defaults.object(forKey: swipeKey) as? Bool ?? true }
     /// 좌우반전 (왼손용)
     static let mirroredKey = "controlBarMirrored"
     /// 기본값: 가로로 쓸 때는 세로 막대, 세로로 쓸 때는 아이패드만 세로 막대 (아이폰·듀오는 하단 가로)
@@ -3393,7 +3735,8 @@ extension View {
                 .flatMap(\.windows).first(where: \.isKeyWindow)?.bounds.height ?? UIScreen.main.bounds.height
             let blue = ListBarMetrics.bottom > 20 ? ListBarMetrics.bottom : 86   // 목록을 아직 안 열었으면 파란 상단바 기본 높이
             let h = max(320, winH - blue)
-            if medium { self.presentationDetents([.medium, .height(h)]) } else { self.presentationDetents([.height(h)]) }
+            // 시트 안에서도 상태바 방향이 같게
+            if medium { self.presentationDetents([.medium, .height(h)]).keepsTopStatusBar() } else { self.presentationDetents([.height(h)]).keepsTopStatusBar() }
         } else {
             if medium { self.presentationDetents([.medium, .large]) } else { self.presentationDetents([.large]) }
         }
@@ -3403,10 +3746,85 @@ extension View {
 // MARK: - 듀오 세로 줄 끄기
 extension View {
     /// iPhone Duo는 iOS 27.1 SDK로 빌드한 앱의 시계·상단바 버튼을 화면 옆 세로 줄에 세움.
-    /// 이걸 끄면 서드파티 브라우저처럼 시계는 위쪽(카메라 왼쪽)에, 화면은 옆 여백 없이 꽉 차게.
-    @ViewBuilder
+    /// 기본은 그대로 두고, 설정 '듀오 상태바 세로'를 끈 상태(기본)면 시계는 위쪽(카메라 왼쪽)에, 화면은 옆 여백 없이 꽉 차게.
     func keepsTopStatusBar() -> some View {
-        self   // 0.9.5 (13) 방식: 가로 고정을 걸지 않고 시스템 기본(듀오 옆 세로 줄)에 맡김 (축이 바뀌는 전환·잔상이 없게)
+        modifier(DuoStatusBarAxis())
+    }
+}
+
+enum DuoStatusBar {
+    /// 기본은 가로. 이 값을 켜면 세로 상태바
+    static let verticalKey = "duoStatusBarVertical"
+    /// 예전 '듀오 상태바 가로' 토글 (기본 꺼짐이던 때)
+    static let legacyKey = "duoStatusBarHorizontal"
+    /// 예전 토글을 직접 끈 적이 있으면 세로를 이어 감. 한 번도 안 건드렸으면 새 기본(가로)
+    static func migrate() {
+        guard Profile.defaults.object(forKey: verticalKey) == nil,
+              let old = Profile.defaults.object(forKey: legacyKey) as? Bool else { return }
+        Profile.defaults.set(!old, forKey: verticalKey)
+    }
+    /// 아이폰 듀오에서만 (휴대폰 화면의 짧은 변이 450pt를 넘는 기종은 듀오뿐 — 접힘 466pt, 가장 큰 일반 아이폰은 440pt)
+    static var isAvailable: Bool {
+        guard #available(iOS 27.1, *) else { return false }
+        return BrowserView.isDuoSizedScreen
+    }
+    static var isHorizontal: Bool {
+        // 듀오가 아닌 기종에서는 저장된 값이 켜져 있어도(백업 불러오기 등) 쓰지 않음
+        return isAvailable && !Profile.defaults.bool(forKey: verticalKey)
+    }
+}
+
+struct DuoStatusRowContent { let view: AnyView }
+struct DuoStatusRowKey: PreferenceKey {
+    static var defaultValue: DuoStatusRowContent? { nil }
+    static func reduce(value: inout DuoStatusRowContent?, nextValue: () -> DuoStatusRowContent?) { value = value ?? nextValue() }
+}
+
+extension View {
+    /// 접은 듀오의 가로 상태바: 화면이 넘겨 준 [뒤로] 제목 띠를 상태바 줄에 덮어 그림
+    func duoStatusRowHost() -> some View {
+        overlayPreferenceValue(DuoStatusRowKey.self) { row in
+            if let row {
+                GeometryReader { geo in
+                    let gap = max(0, geo.frame(in: .global).minY)
+                    row.view.offset(y: -gap)
+                }
+            }
+        }
+    }
+}
+
+/// 가로 상태바의 시계·배터리 자리를 상단바 색으로 칠함 (칠하지 않으면 흰 바탕에 흰 글씨라 안 보임). 앱 맨 바깥에 한 번만 붙임
+struct DuoStatusBarBackdrop: ViewModifier {
+    var enabled = true      // 한손 모드의 검은 빈 곳은 칠하지 않음
+    @AppStorage(DuoStatusBar.verticalKey, store: Profile.defaults) private var vertical = false
+
+    func body(content: Content) -> some View {
+        content.background {      // 뒤에 깔아야 상태바 줄에 올린 제목이 가려지지 않음
+            if enabled && !vertical && DuoStatusBar.isHorizontal {
+                // 앱 화면이 시작되는 높이(화면 좌표)만큼 위를 칠함. 여기서는 안전 영역 값이 0으로 읽혀 좌표를 씀
+                GeometryReader { geo in
+                    let gap = max(0, geo.frame(in: .global).minY)
+                    DCTheme.navy
+                        .frame(height: gap)
+                        .offset(y: -gap)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// 켜고 꺼도 화면(웹뷰)이 다시 만들어지지 않게, 수정자는 늘 걸고 값만 바꿈
+private struct DuoStatusBarAxis: ViewModifier {
+    @AppStorage(DuoStatusBar.verticalKey, store: Profile.defaults) private var vertical = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.toolbarVerticalBehavior(DuoStatusBar.isAvailable && !vertical ? .disabled : .automatic)
+        } else {
+            content
+        }
     }
 }
 
@@ -3593,7 +4011,8 @@ struct ToastOverlay: View {
     @ObservedObject var model: WebViewModel
 
     var body: some View {
-        let composing = model.commentCompose != nil
+        // PC 글쓰기 카드의 '앱 화면으로'를 덮지 않게 그때도 위쪽에
+        let composing = model.commentCompose != nil || model.pcCardShowing
         ZStack {
             if let text = model.toast {
                 ToastBubble(text: text, tappable: model.toastAction != nil)
@@ -3631,6 +4050,7 @@ struct BrowserCovers: View {
         Color.clear
             .fullScreenCover(item: $model.imageViewer, onDismiss: { relayout() }) { item in
                 ImageViewer(item: item)
+                    .keepsTopStatusBar()      // 가로 상태바를 켰으면 여기도 가로. 안 걸면 시스템이 세로로 그려 위쪽 버튼을 덮음
                     .presentationBackgroundCompat(.clear)   // 끌어내릴 때 뒤의 글이 비쳐 보이도록
             }
             .fullScreenCover(item: $model.commentText, onDismiss: { relayout() }) { item in
@@ -3638,44 +4058,13 @@ struct BrowserCovers: View {
                     model.commentText = nil     // 디시 링크는 닫고 앱 안에서 열기
                     model.load(url)
                 }
+                .keepsTopStatusBar()
                 .presentationBackgroundCompat(Color.black.opacity(0.4))   // 뒤 화면을 어둡게 (실시간 흐림 효과는 웹뷰 위에서 끌 때 버벅여서 뺌)
             }
             // 투표 보기 사진: 디시 전체 화면 대신 적당한 크기의 앱 창
             .sheet(item: $model.votePreview) { item in
                 VoteImagePreviewSheet(item: item)
             }
-    }
-}
-
-/// 상단바의 게시물 필터(깔때기) 아이콘. 페이지를 불러오는 동안에는 동그란 테두리 바깥을 따라 링이 돎
-private struct ListFilterIcon: View {
-    let active: Bool
-    let loading: Bool
-    let slot: CGFloat
-
-    var body: some View {
-        Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-            .overlay {
-                if loading { LoadingRing().padding(-3.5) }      // 아이콘보다 조금 크게
-            }
-            .frame(width: slot, height: slot)
-            .contentShape(Rectangle())
-    }
-}
-
-/// 빙빙 도는 링 (0.8초에 한 바퀴). 시각으로 각도를 정해서, 상단바가 다시 그려져도 끊기거나 튀지 않음
-private struct LoadingRing: View {
-    var body: some View {
-        TimelineView(.animation) { context in
-            let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
-            Circle()
-                .trim(from: 0, to: 0.28)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .rotationEffect(.degrees(turn * 360))
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .allowsHitTesting(false)
-        .accessibilityLabel("불러오는 중")
     }
 }
 

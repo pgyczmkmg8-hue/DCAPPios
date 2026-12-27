@@ -414,7 +414,7 @@ struct ImageViewer: View {
     /// 디시 사진 서버는 Referer가 없으면 막으므로 붙여서 요청
     nonisolated private static func fetch(_ url: URL) async -> (data: Data, image: UIImage)? {
         var req = URLRequest(url: url)
-        req.setValue("https://m.dcinside.com/", forHTTPHeaderField: "Referer")
+        req.setValue("https://gall.dcinside.com/", forHTTPHeaderField: "Referer")
         guard let res = try? await URLSession.shared.data(for: req),
               let img = decode(res.0) else { return nil }
         return (res.0, img)

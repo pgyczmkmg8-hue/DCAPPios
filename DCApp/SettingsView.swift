@@ -15,12 +15,12 @@ struct SettingsView: View {
     @AppStorage(AppLock.graceKey, store: Profile.defaults) private var lockGrace = 0
     @State private var lockMessage: String?
     @AppStorage(DCNotify.enabledKey, store: Profile.defaults) private var notifyEnabled = false
+    @AppStorage(DCNotify.intervalKey, store: Profile.defaults) private var notifyInterval = 15
     @State private var notifyResult: String?
     @State private var notifyChecking = false
     @EnvironmentObject private var router: AppRouter
     @State private var path: [SettingsPage] = []
     @State private var showTutorial = false
-    @State private var showChannelInstall = false
     @EnvironmentObject private var favorites: FavoritesStore
     /// 튜토리얼을 '시작하기'로 끝내면 버전 정보/업데이트 화면을 연다
     @State private var aboutAfterTutorial = false
@@ -33,18 +33,31 @@ struct SettingsView: View {
         notifyChecking = false
     }
 
+    @AppStorage(PCWrite.key, store: Profile.defaults) private var pcWrite = false
+    @AppStorage(DuoStatusBar.verticalKey, store: Profile.defaults) private var duoVerticalStatus = false
+    /// 아이폰 듀오에서만 (판별은 DuoStatusBar.isAvailable)
+    private var showsDuoStatusToggle: Bool { DuoStatusBar.isAvailable }
+
+    @AppStorage(ControlBarItem.fanKey, store: Profile.defaults) private var fanBar = false
+    @AppStorage(ControlBarItem.swipeKey, store: Profile.defaults) private var swipeBar = true
+    private var experimentalOn: Int {
+        [pcWrite, showsDuoStatusToggle && duoVerticalStatus, fanBar, swipeBar, filters.settings.similarImages].filter { $0 }.count
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             Form {
-                // 베타 설치 (맨 위)
+                // 실험적 기능 (맨 위): 실험 중인 기능은 모두 이 화면에 모음
                 Section {
-                    Button { showChannelInstall = true } label: {
-                        Label {
-                            Text("베타 설치하기").foregroundStyle(.primary)
-                        } icon: {
-                            Image(systemName: "arrow.down.app")
+                    NavigationLink { ExperimentalSettingsView() } label: {
+                        LabeledContent {
+                            Text(experimentalOn > 0 ? "\(experimentalOn)개 켜짐" : "모두 꺼짐")
+                        } label: {
+                            Label("실험적 기능", systemImage: "flask")
                         }
                     }
+                } footer: {
+                    Text(showsDuoStatusToggle ? "새 컨트롤바 · PC 글쓰기 · 듀오 상태바 세로 · 부채꼴 컨트롤바 · 유사 이미지 차단" : "새 컨트롤바 · PC 글쓰기 · 부채꼴 컨트롤바 · 유사 이미지 차단")
                 }
 
                 // 계정 / 테마
@@ -102,10 +115,10 @@ struct SettingsView: View {
                 Section {
                     Toggle("디시 알림 받기", isOn: $notifyEnabled)
                         .onChangeCompat(of: notifyEnabled) { _, on in
-                            guard on else { DCNotify.schedule(); notifyResult = nil; return }
+                            guard on else { DCNotify.settingsChanged(); notifyResult = nil; return }
                             Task {
                                 if await DCNotify.requestPermission() {
-                                    DCNotify.schedule()
+                                    DCNotify.settingsChanged()
                                     await runNotifyCheck()
                                 } else {
                                     notifyEnabled = false
@@ -113,6 +126,12 @@ struct SettingsView: View {
                                 }
                             }
                         }
+                    Picker("알림 확인 간격", selection: $notifyInterval) {
+                        ForEach(DCNotify.intervals, id: \.self) { Text("\($0)분").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!notifyEnabled)
+                    .onChangeCompat(of: notifyInterval) { _, _ in DCNotify.settingsChanged() }
                     if notifyEnabled {
                         Button {
                             Task { await runNotifyCheck() }
@@ -128,9 +147,9 @@ struct SettingsView: View {
                         Text(notifyResult).font(fonts.styleFont(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 } header: {
-                    Text("알림")
+                    Text("알림 확인 간격")
                 } footer: {
-                    Text("앱이 백그라운드에 있을 때 iOS가 정한 간격(보통 15분~몇 시간)으로 디시 알림을 확인해요. 로그인 상태여야 하고, 앱을 위로 쓸어 완전히 종료하면 확인하지 않아요.")
+                    Text("앱을 보는 동안에는 50초마다 PC 화면에서 확인하고, 알림을 켜면 고른 간격마다 모바일 웹에서도 확인해요.\n\n앱을 껐을 때 알림이 안 오는 이유: 카톡처럼 바로 알려주는 알림(푸시)은 Apple의 알림 서버(APNs)를 거쳐야 하는데, 이 서버는 유료 Apple 개발자 계정이 있어야 쓸 수 있어요. 이 앱은 그 계정이 없어서, 새 알림이 왔는지 앱이 직접 확인하러 가는 방식이에요.\n\n그래서 앱을 위로 쓸어 완전히 끄면 알림을 받을 수 없어요. 홈 화면으로만 나간 상태에서도 언제 확인할지는 iOS가 정해서, 고른 간격보다 수십 분~몇 시간 늦거나 아예 건너뛸 수 있어요. 로그인한 상태에서만 동작해요.")
                 }
                 }
 
@@ -236,13 +255,11 @@ struct SettingsView: View {
             .sheet(isPresented: $showAboutAfterTutorial) {
                 TutorialAboutSheet()
             }
-            .sheet(isPresented: $showChannelInstall) {
-                ChannelInstallSheet(target: .beta, favorites: favorites)
-            }
             .navigationDestination(for: SettingsPage.self) { page in
                 switch page {
                 case .account: AccountSettingsView()
                 case .block: BlockSettingsView()
+                case .experimental: ExperimentalSettingsView()
                 }
             }
             .toolbar {
@@ -253,6 +270,7 @@ struct SettingsView: View {
             .onAppear {
                 // ⋮ → '차단 설정 가기'로 열었으면 차단 화면으로 바로
                 if router.settingsAnchor == "block" { path = [.block] }
+                if router.settingsAnchor == "experimental" { path = [.experimental] }      // 새 컨트롤바 안내 → 실험적 기능
                 router.settingsAnchor = nil
             }
             .onReceive(NotificationCenter.default.publisher(for: DC.credentialsChanged)) { _ in
@@ -262,7 +280,7 @@ struct SettingsView: View {
     }
 }
 
-enum SettingsPage: Hashable { case account, block }
+enum SettingsPage: Hashable { case account, block, experimental }
 
 // MARK: - 계정
 
@@ -274,6 +292,8 @@ struct AccountSettingsView: View {
     @State private var currentID: String? = CredentialStore.currentAccountID
     @State private var showAddAccount = false
     @State private var switchTarget: LoginCredential?
+    @State private var styleTarget: LoginCredential?
+    @ObservedObject private var accountStyles = AccountStyleStore.shared
     @State private var confirmLogout = false
     @State private var message: String?
 
@@ -286,14 +306,19 @@ struct AccountSettingsView: View {
                         if acc.id != currentID { switchTarget = acc }
                     } label: {
                         HStack {
-                            Image(systemName: acc.id == currentID ? "person.crop.circle.fill" : "person.crop.circle")
-                                .foregroundStyle(acc.id == currentID ? DCTheme.accent : .secondary)
-                                .font(.title3)
+                            AccountIcon(id: acc.id, symbol: acc.id == currentID ? "person.crop.circle.fill" : "person.crop.circle", size: 20,
+                                        fallbackColor: acc.id == currentID ? DCTheme.accent : .secondary)
+                                .frame(width: 26)
                             Text(acc.id).foregroundStyle(.primary)
                             Spacer()
                             if acc.id == currentID {
                                 Text("로그인 중").font(fonts.styleFont(.caption)).foregroundStyle(DCTheme.accent)
                             }
+                            Button { styleTarget = acc } label: {
+                                Image(systemName: "paintpalette").padding(.leading, 8).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("\(acc.id) 꾸미기")
                         }
                     }
                 }
@@ -347,6 +372,7 @@ struct AccountSettingsView: View {
             Button("취소", role: .cancel) {}
         }
         .sheet(isPresented: $showAddAccount) { AddAccountView() }
+        .sheet(item: $styleTarget) { AccountStyleEditor(accountID: $0.id) }
     }
 
     private func logout() async {
@@ -828,26 +854,7 @@ struct BlockedImagesView: View {
                     ForEach(ImageBlockStyle.allCases) { Text($0.label).tag($0) }
                 }
             } footer: {
-                Text("글 속에서 차단한 사진만 여기서 고른 방식으로 가려져요. 가려진 사진을 짧게 누르면 잠깐 보이고, 길게 누르면 차단을 풀 수 있어요. 같은 사진을 다른 이름으로 다시 올려도 찾아서 가려요.")
-            }
-
-            Section {
-                Toggle("유사 이미지 차단 (인물 중심)", isOn: $filters.settings.similarImages)
-                if filters.settings.similarImages {
-                    Picker("민감도", selection: $filters.settings.similarLevel) {
-                        ForEach(SimilarImageLevel.allCases) { Text($0.label).tag($0) }
-                    }
-                    LabeledContent("비교할 준비가 된 차단 사진", value: "\(filters.signatureReadyCount) / \(filters.settings.images.count)")
-                    if !filters.settings.similarAllowed.isEmpty {
-                        Button("차단을 풀어 둔 사진 \(filters.settings.similarAllowed.count)장 다시 비교하기") {
-                            filters.settings.similarAllowed = []
-                        }
-                    }
-                }
-            } header: {
-                Text("실험적 기능")
-            } footer: {
-                Text("차단한 사진과 얼굴이나 구도가 비슷한 본문·댓글 사진도 가려요. 자르거나 뒤집거나 글자를 넣은 사진을 찾는 데 알맞고, 사람을 알아보는 기능이 아니라서 같은 사람의 다른 사진은 놓치거나 남의 사진을 가릴 수 있어요. 차단한 사진이 많거나 '느슨'일수록 잘못 가리는 일이 늘어요. 잘못 가린 사진은 길게 눌러 '이미지 차단 해제'를 하면 다시 가리지 않아요. 비교는 기기 안에서만 하고, 사진을 받아 분석하느라 데이터와 배터리를 더 써요.")
+                Text("글 속에서 차단한 사진만 여기서 고른 방식으로 가려져요. 가려진 사진을 짧게 누르면 잠깐 보이고, 길게 누르면 차단을 풀 수 있어요. 같은 사진을 다른 이름으로 다시 올려도 찾아서 가려요.\n비슷하게 생긴 사진까지 가리는 '유사 이미지 차단'은 설정 → 실험적 기능에 있어요.")
             }
 
             Section {
@@ -1429,6 +1436,19 @@ struct ToolsSettingsView: View {
     @AppStorage("dockComment", store: Profile.defaults) private var dockComment = true
     @AppStorage("nativeComment", store: Profile.defaults) private var nativeComment = true
     @AppStorage("splitView", store: Profile.defaults) private var splitView = true
+    @AppStorage("splitViewPortrait", store: Profile.defaults) private var portraitSplit = true
+    @EnvironmentObject private var router: AppRouter
+    @State private var showSplitWaiting = false
+    /// 세로로도 나눌 수 있는 기기 (아이패드·듀오)
+    private var canSplitPortrait: Bool {
+        let s = UIScreen.main.bounds.size
+        return min(s.width, s.height) >= 600 || BrowserView.isDuoSizedScreen || UIDevice.current.userInterfaceIdiom == .pad
+    }
+    /// 가로로 넓어질 수 있는 기기 (분할 화면은 폭 900pt 이상 가로에서만)
+    private var canSplit: Bool {
+        let s = UIScreen.main.bounds.size
+        return max(s.width, s.height) >= 900 || BrowserView.isDuoSizedScreen || UIDevice.current.userInterfaceIdiom == .pad
+    }
     @AppStorage(WebViewModel.nativeWriteKey, store: Profile.defaults) private var nativeWrite = true
     @AppStorage(WriteImageSize.key, store: Profile.defaults) private var imageSize = WriteImageSize.original.rawValue
 
@@ -1472,10 +1492,28 @@ struct ToolsSettingsView: View {
             // 분할 화면
             Section {
                 Toggle("가로 분할 화면", isOn: $splitView)
+                if canSplitPortrait {
+                    Toggle("세로 분할 화면", isOn: $portraitSplit)
+                }
+                if canSplit {
+                    Button {
+                        router.splitAdjusting = true
+                        if router.splitActive { router.sheet = nil } else { showSplitWaiting = true }
+                    } label: {
+                        Label("분할화면 영역 조절하기", systemImage: "rectangle.split.2x1")
+                    }
+                    .disabled(!splitView && !(canSplitPortrait && portraitSplit))
+                    .alert("지금은 한 화면이에요", isPresented: $showSplitWaiting) {
+                        Button("확인") { router.sheet = nil }
+                        Button("취소", role: .cancel) { router.splitAdjusting = false }
+                    } message: {
+                        Text("기기를 펼치거나 돌려 분할 화면이 되면 조절 막대가 나와요.")
+                    }
+                }
             } header: {
                 Text("화면")
             } footer: {
-                Text("아이패드·듀오 펼침처럼 가로로 넓을 때 왼쪽에 글 목록, 오른쪽에 글을 나란히 보여요. 목록에서 글을 누르면 오른쪽에서 열려요. 세로로 돌리면 한 화면으로 돌아가요.")
+                Text("아이패드·듀오 펼침처럼 넓은 화면에서 왼쪽에 글 목록, 오른쪽에 글을 나란히 보여요. 목록에서 글을 누르면 오른쪽에서 열려요. 가로일 때와 세로일 때를 따로 켜고 끌 수 있고, 접은 화면과 일반 아이폰 세로에서는 나누지 않아요.")
             }
 
             // 자짤
@@ -1647,5 +1685,142 @@ struct ThemeSettingsView: View {
         customHex = norm
         themeRaw = AppTheme.custom.rawValue
         NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
+    }
+}
+
+/// 설정 → 실험적 기능. 저장하는 키·기본값은 예전 그대로이고 자리만 모음
+struct ExperimentalSettingsView: View {
+    @AppStorage(PCWrite.key, store: Profile.defaults) private var pcWrite = false
+    @AppStorage(DuoStatusBar.verticalKey, store: Profile.defaults) private var duoVerticalStatus = false
+    @ObservedObject private var filters = FilterStore.shared
+    @AppStorage(ControlBarItem.fanKey, store: Profile.defaults) private var fanBar = false
+
+    @AppStorage(ControlBarItem.swipeKey, store: Profile.defaults) private var swipeBar = true
+    @AppStorage(ButtonLift.movableKey, store: Profile.defaults) private var movableButton = false
+    @State private var barLogCopied = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $swipeBar) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("새 컨트롤바 (스와이프 확장)")
+                            Text("끄면 이전 컨트롤바 방식을 사용합니다").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "square.grid.2x2")
+                    }
+                }
+                if swipeBar {
+                    NavigationLink { FanBarSettingsView() } label: {
+                        Label("항목 순서", systemImage: "arrow.up.arrow.down")
+                    }
+                }
+            } footer: {
+                Text("모서리 버튼을 누른 채 위로 밀면 세로 바, 옆으로 밀면 가로 바. 한 번 실행하면 다시 버튼 하나로 접혀요." + "\n부채꼴 컨트롤바와는 하나만 켤 수 있어요.")
+            }
+
+            Section {
+                Toggle(isOn: $pcWrite) {
+                    Label("PC 글쓰기 (실험)", systemImage: "desktopcomputer")
+                }
+            } footer: {
+                Text("요청 거부 대응 · 오류 시 자동으로 꺼짐")
+            }
+
+            if DuoStatusBar.isAvailable {      // 아이폰 듀오에서만
+                Section {
+                    Toggle(isOn: $duoVerticalStatus) {
+                        Label("듀오 상태바 세로", systemImage: "rectangle.leadingthird.inset.filled")
+                    }
+                } footer: {
+                    Text("켜면 시계·배터리·신호를 옆에 세로로 표시해요. 기본은 상단 가로")
+                }
+            }
+
+            Section {
+                Toggle(isOn: $fanBar) {
+                    Label("부채꼴 컨트롤바", systemImage: "circle.grid.cross")
+                }
+                NavigationLink { FanBarSettingsView() } label: {
+                    Label("부채꼴 컨트롤바 항목 순서", systemImage: "arrow.up.arrow.down")
+                }
+            } footer: {
+                Text("모서리 버튼을 누르면 부채꼴이 펼쳐지고, 누른 채 칸 쪽으로 당겼다 떼면 바로 실행돼요. 위 끝·아래 끝 바깥에 손가락을 대고 있거나 당긴 채 첫 칸에서 끝 칸까지 빠르게 훑으면 다른 묶음으로 넘어가요.\n새 컨트롤바와는 하나만 켤 수 있어요.")
+            }
+
+            if swipeBar || fanBar {
+                Section {
+                    Toggle(isOn: $movableButton) {
+                        Label("버튼 위치 옮기기", systemImage: "arrow.up.and.down.circle")
+                    }
+                } footer: {
+                    Text("켜면 모서리 버튼을 꾹 눌러 위아래로 옮길 수 있어요. 이때는 꾹 누른 뒤 당겨서 항목을 고를 수 없으니, 자리를 옮긴 뒤에는 꺼 두세요. 끄면 옮긴 자리는 그대로 남아요.")
+                }
+                Section {
+                    Button(barLogCopied ? "진단을 복사했어요" : "컨트롤바 진단 복사") {
+                        UIPasteboard.general.string = ControlBarLog.report
+                        barLogCopied = true
+                    }
+                } footer: {
+                    Text("컨트롤바가 눌리지 않거나 바로 닫히면, 그렇게 해 본 직후에 눌러 붙여 넣어 주세요. 터치 좌표와 컨트롤바 설정만 담겨요.")
+                }
+            }
+
+            Section {
+                Toggle("유사 이미지 차단 (인물 중심)", isOn: $filters.settings.similarImages)
+                if filters.settings.similarImages {
+                    Picker("민감도", selection: $filters.settings.similarLevel) {
+                        ForEach(SimilarImageLevel.allCases) { Text($0.label).tag($0) }
+                    }
+                    LabeledContent("비교할 준비가 된 차단 사진", value: "\(filters.signatureReadyCount) / \(filters.settings.images.count)")
+                    if !filters.settings.similarAllowed.isEmpty {
+                        Button("차단을 풀어 둔 사진 \(filters.settings.similarAllowed.count)장 다시 비교하기") {
+                            filters.settings.similarAllowed = []
+                        }
+                    }
+                }
+            } footer: {
+                Text("차단한 사진과 얼굴이나 구도가 비슷한 본문·댓글 사진도 가려요. 자르거나 뒤집거나 글자를 넣은 사진을 찾는 데 알맞고, 사람을 알아보는 기능이 아니라서 같은 사람의 다른 사진은 놓치거나 남의 사진을 가릴 수 있어요. 차단한 사진이 많거나 '느슨'일수록 잘못 가리는 일이 늘어요. 잘못 가린 사진은 길게 눌러 '이미지 차단 해제'를 하면 다시 가리지 않아요. 비교는 기기 안에서만 하고, 사진을 받아 분석하느라 데이터와 배터리를 더 써요.")
+            }
+        }
+        .navigationTitle("실험적 기능")
+        // 두 바는 하나만: 켠 쪽이 남음. 예전에 둘 다 켜 둔 경우는 지금 보이던 부채꼴을 남김
+        .onAppear { if fanBar { swipeBar = false } }
+        .onChangeCompat(of: fanBar) { _, on in if on { swipeBar = false } }
+        .onChangeCompat(of: swipeBar) { _, on in if on { fanBar = false } }
+        .task(id: filters.settings.similarImages) {
+            if filters.settings.similarImages { await filters.prepareSignatures() }
+        }
+    }
+}
+
+/// 설정 → 실험적 기능 → 부채꼴 컨트롤바 항목 순서 (새 컨트롤바도 같은 순서를 씀, 일반 컨트롤바 순서와 별개)
+struct FanBarSettingsView: View {
+    @AppStorage(FanOrder.key, store: Profile.defaults) private var orderRaw = ""
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(FanOrder.order(from: orderRaw)) { item in
+                    Label(item.title, systemImage: item.icon)
+                }
+                .onMove { from, to in
+                    var list = FanOrder.order(from: orderRaw)
+                    list.move(fromOffsets: from, toOffset: to)
+                    orderRaw = list.map(\.rawValue).joined(separator: ",")
+                }
+            } header: {
+                Text("항목 순서")
+            } footer: {
+                Text("위에서부터 여섯 칸이 처음 펼쳐지는 자리예요. 오른쪽 손잡이를 끌어 옮기세요. 일반 컨트롤바 순서는 바뀌지 않아요.")
+            }
+            Section {
+                Button("기본 순서로") { orderRaw = "" }.disabled(orderRaw.isEmpty)
+            }
+        }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("항목 순서")
     }
 }

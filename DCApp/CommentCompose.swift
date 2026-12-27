@@ -63,9 +63,6 @@ final class CommentComposeSession: ObservableObject, Identifiable {
 /// 브라우저 화면 맨 아래에 뜨는 앱 댓글 입력창 (키보드 위)
 struct CommentComposerHost: View {
     @ObservedObject var model: WebViewModel
-    /// 세로 컨트롤바가 가리는 폭과 그 위치(왼쪽이면 true) — 입력창 내용이 막대와 겹치지 않게 비움
-    var barInset: CGFloat = 0
-    var barLeft = false
     /// 키보드 윗변의 창(window) 좌표계 y (키보드가 없으면 nil) / 키보드가 창 아래를 가린 높이
     /// SwiftUI의 키보드 안전 영역 값은 글자를 칠 때(추천 줄이 바뀔 때) 실제 키보드와 10pt쯤 어긋나
     /// 입력창과 키보드 사이에 틈이 남음 → 입력창의 실제 아래 끝 위치를 재서 키보드 윗변에 맞게 보정
@@ -80,12 +77,14 @@ struct CommentComposerHost: View {
                 // 듀오 옆 세로 줄(왼쪽이든 오른쪽이든)이 있으면 그 자리까지 입력창을 채움 (줄은 맨 위 시계 자리라 아래쪽은 비어 있음)
                 let fillColumn = BrowserView.hasSideColumnOnly
                 let cardW = hostW + (fillColumn ? hostGeo.safeAreaInsets.leading + hostGeo.safeAreaInsets.trailing : 0)
-                let effectiveBarInset: CGFloat = cardW < 420 ? 0 : barInset
+                // 세로 컨트롤바는 입력창(과 어두운 막)이 덮으므로 비워 두지 않고 화면 끝까지 씀.
+                // 다만 기기의 실제 안전 영역(바형 아이폰 가로의 카메라 자리 등)은 침범하지 않음
+                let sides = fillColumn ? (left: CGFloat(0), right: CGFloat(0)) : Self.hardwareSides(hostGeo.frame(in: .global))
                 ZStack(alignment: .bottom) {
                     Color.black.opacity(0.22)
                         .ignoresSafeArea()
                         .onTapGesture { model.closeCommentCompose(sync: true) }
-                    CommentComposer(session: s, model: model, barInset: effectiveBarInset, barLeft: barLeft, isNarrow: cardW < 440)
+                    CommentComposer(session: s, model: model, sideLeading: sides.left, sideTrailing: sides.right, isNarrow: cardW - sides.left - sides.right < 440)
                         // 폭을 못 박지 않음: 못 박은 채 안전 영역으로 넓히면 카드가 줄 폭만큼 밀려 화면 밖으로 잘림
                         .ignoresSafeArea(.container, edges: fillColumn ? .horizontal : [])
                         .background {
@@ -117,6 +116,13 @@ struct CommentComposerHost: View {
                 withAnimation(.easeOut(duration: d)) { keyboardTop = nil; keyboardCover = 0; correction = 0 }
             }
         }
+    }
+
+    /// 입력창 자리가 창의 왼쪽·오른쪽 안전 영역에 걸친 폭
+    private static func hardwareSides(_ frame: CGRect) -> (left: CGFloat, right: CGFloat) {
+        guard let win = activeWindow else { return (0, 0) }
+        let safe = win.safeAreaInsets
+        return (max(0, safe.left - frame.minX), max(0, frame.maxX - (win.bounds.width - safe.right)))
     }
 
     /// 입력창 아래 끝이 키보드 윗변과 어긋나면 그만큼 보정 (듀오 동영상 분할처럼 앱 창이 화면 일부일 때 큰 어긋남도 여기서 맞춤)
@@ -159,8 +165,8 @@ private struct CommentComposer: View {
     @ObservedObject var fonts = FontStore.shared
     @ObservedObject var session: CommentComposeSession
     let model: WebViewModel
-    var barInset: CGFloat = 0
-    var barLeft = false
+    var sideLeading: CGFloat = 0
+    var sideTrailing: CGFloat = 0
     var isNarrow = false
     private enum Field: Hashable { case text, nick, pw, code }
     @FocusState private var focus: Field?
@@ -300,7 +306,7 @@ private struct CommentComposer: View {
         // 내용이 원래 필요한 높이를 재도록 세로는 제안받은 크기에 맞추지 않음 (안 그러면 바깥 높이를 못 박은 상태에서 줄어든 크기만 재서, 글이 늘어도 상자가 안 따라 늘어남)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in contentH = h }
-        .padding(.leading, 14 + (barLeft ? barInset : 0)).padding(.trailing, 14 + (barLeft ? 0 : barInset)).padding(.top, 12).padding(.bottom, 10)
+        .padding(.leading, max(14, sideLeading)).padding(.trailing, max(14, sideTrailing)).padding(.top, 12).padding(.bottom, 10)
         .frame(maxWidth: .infinity)
         // 글자를 칠 때 시스템이 바깥에서 주는 높이가 131↔150pt로 번갈아 바뀌어(아래 끝은 키보드에 붙은 채 위쪽만 움직임)
         // 입력창이 위로 뜨던 것 → 내용 높이를 직접 재서 입력창 높이를 못 박음
@@ -352,7 +358,8 @@ private struct CommentDcconPanel: View {
     @State private var doubleOn = false
     @State private var firstPick: DcconItem?      // 더블콘: 먼저 고른 것
     @State private var bigOn = false
-    @State private var bigMessage: String?
+    @State private var bigStatus: DcconBigStatus?
+    @State private var bigNotice = false
     @State private var bigChecking = false
 
     var body: some View {
@@ -412,13 +419,26 @@ private struct CommentDcconPanel: View {
                 }
             }
         }
-        .alert("대왕콘", isPresented: Binding(get: { bigMessage != nil }, set: { if !$0 { bigMessage = nil } })) {
-            Button("확인", role: .cancel) {}
+        .alert("대왕콘", isPresented: $bigNotice) {
+            if let s = bigStatus, s.canIssue {
+                Button("사용권 받기") { issueBig() }
+                Button("취소", role: .cancel) {}
+            } else {
+                Button("확인", role: .cancel) {}
+            }
         } message: {
-            Text(bigMessage ?? "")
+            Text(bigStatus?.message ?? "대왕콘 상태를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요")
         }
         .sheet(isPresented: $showOrder) {
-            DcconOrderSheet(rawTabs: rawTabs)
+            DcconOrderSheet(rawTabs: rawTabs, model: model)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.serverChanged)) { _ in
+            Task {
+                guard let r = await model.dcconTabs() else { return }
+                rawTabs = r.tabs
+                tabs = DcconOrderStore.sorted(r.tabs)
+                if !tabs.contains(where: { $0.idx == current }), let first = tabs.first { select(first) }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.changed)) { _ in
             tabs = DcconOrderStore.sorted(rawTabs)
@@ -498,25 +518,33 @@ private struct CommentDcconPanel: View {
         guard !bigChecking else { return }
         bigChecking = true
         Task {
-            let s = await model.dcconBigStatus()
+            bigStatus = await model.dcconBigStatus()
             bigChecking = false
-            if let s, s.enabled {
+            if bigStatus?.enabled == true { bigOn = true } else { bigNotice = true }
+        }
+    }
+
+    private func issueBig() {
+        bigChecking = true
+        Task {
+            let expire = await model.issueDcconBig()
+            bigChecking = false
+            if expire > 0 {
                 bigOn = true
-                model.showToast("\(s.issued ? "대왕콘 사용권을 받았어요" : "대왕콘 사용 가능") (\(DcconBigStatus.date(s.expire))까지)")
+                model.showToast("대왕콘 사용권을 받았어요 (\(DcconBigStatus.date(expire))까지)")
             } else {
-                bigMessage = s?.message ?? "대왕콘 상태를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요"
+                model.showToast("대왕콘 사용권을 받지 못했어요. 잠시 뒤 다시 해 주세요")
             }
         }
     }
 
     private func pick(_ it: DcconItem) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if doubleOn && firstPick == nil {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             firstPick = it
             return
         }
         picking = it.id
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let first = doubleOn ? firstPick : nil
         Task {
             if await model.sendCommentDccon(it, first: first, big: bigOn) { firstPick = nil }
@@ -525,25 +553,22 @@ private struct CommentDcconPanel: View {
     }
 }
 
-/// 대왕콘 사용권 상태 (디시: 식별 코드 기준 당일 글·댓글 수를 채우면 사용)
+/// 대왕콘 사용권 상태 (디시: 식별 코드 기준 당일 글 2개·댓글 4개 작성 시 1일간 사용)
 struct DcconBigStatus {
+    let has: Bool          // 디시가 상태를 내려준 계정인지 (로그인한 식별 코드)
     let loggedIn: Bool
-    let issued: Bool       // 이번 확인에서 디시가 사용권을 새로 발급함 (조건을 채우면 확인만으로 발급)
-    let ok: Bool
+    let enabled: Bool
     let expire: Int
-    let cause: String
     let articles: Int
     let comments: Int
-    let articleLimit: Int
-    let commentLimit: Int
-    let days: Int
 
-    var enabled: Bool { ok && TimeInterval(expire) > Date().timeIntervalSince1970 }
+    var canIssue: Bool { has && !enabled && articles >= 2 && comments >= 4 }
 
     var message: String {
-        if !loggedIn { return "대왕콘은 로그인한 식별 코드(고정닉)만 쓸 수 있어요." }
-        if !ok { return cause.isEmpty ? "이 계정에서는 대왕콘을 쓸 수 없어요." : cause }
-        return "당일 글 \(articleLimit)개, 댓글 \(commentLimit)개를 쓰면 \(days)일간 대왕콘을 쓸 수 있어요.\n지금 글 \(articles)개, 댓글 \(comments)개를 썼어요."
+        let rule = "당일 글 2개, 댓글 4개를 쓰면 1일간 대왕콘을 쓸 수 있어요."
+        if !has { return loggedIn ? "이 계정에서는 대왕콘을 쓸 수 없어요.\n\(rule)" : "대왕콘은 로그인한 식별 코드(고정닉)만 쓸 수 있어요.\n\(rule)" }
+        if canIssue { return "조건을 채웠어요. 사용권을 받을까요?" }
+        return "\(rule)\n지금 글 \(articles)개, 댓글 \(comments)개를 썼어요."
     }
 
     static func date(_ seconds: Int) -> String {

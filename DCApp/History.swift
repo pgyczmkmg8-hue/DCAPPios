@@ -7,15 +7,28 @@ import Combine
 enum PostKey {
     /// 글 주소 → "ipad1/1090313", 미니 "mi$incord/123", 인물 "pr$abc/45"
     nonisolated static func from(_ url: URL) -> String? {
-        guard let host = url.host?.lowercased(), host == "m.dcinside.com" else { return nil }
-        let p = url.pathComponents.filter { $0 != "/" }
-        guard p.count >= 3, p[2].allSatisfy(\.isNumber), !p[2].isEmpty else { return nil }
-        switch p[0] {
-        case "board": return "\(DCGalleryID.bare(p[1]))/\(p[2])"
-        case "mini": return "mi$\(DCGalleryID.bare(p[1]))/\(p[2])"
-        case "person": return "pr$\(DCGalleryID.bare(p[1]))/\(p[2])"
-        default: return nil
+        guard let host = url.host?.lowercased() else { return nil }
+        if host == "m.dcinside.com" {
+            let p = url.pathComponents.filter { $0 != "/" }
+            guard p.count >= 3, p[2].allSatisfy(\.isNumber), !p[2].isEmpty else { return nil }
+            switch p[0] {
+            case "board": return "\(DCGalleryID.bare(p[1]))/\(p[2])"
+            case "mini": return "mi$\(DCGalleryID.bare(p[1]))/\(p[2])"
+            case "person": return "pr$\(DCGalleryID.bare(p[1]))/\(p[2])"
+            default: return nil
+            }
         }
+        if host == "gall.dcinside.com" {
+            guard url.path.contains("/board/view"),
+                  let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  let gid = comps.queryItems?.first(where: { $0.name == "id" })?.value, !gid.isEmpty,
+                  let no = comps.queryItems?.first(where: { $0.name == "no" })?.value, !no.isEmpty, no.allSatisfy(\.isNumber)
+            else { return nil }
+            if url.path.hasPrefix("/mini/") { return "mi$\(DCGalleryID.bare(gid))/\(no)" }
+            if url.path.hasPrefix("/person/") { return "pr$\(DCGalleryID.bare(gid))/\(no)" }
+            return "\(DCGalleryID.bare(gid))/\(no)"
+        }
+        return nil
     }
 
     nonisolated static func url(_ key: String) -> URL? {
@@ -112,8 +125,8 @@ final class ReadPostStore: ObservableObject {
     func clearAll() { items = []; keys = []; scheduleSave() }
 
     func replaceAll(_ list: [ReadPost]) {
-        items = Array(list.prefix(Self.limit))
-        keys = Set(items.map(\.key))
+        items = list
+        keys = Set(list.map(\.key))
         scheduleSave()
     }
 

@@ -39,6 +39,15 @@ enum DarkMode {
         NotificationCenter.default.post(name: changed, object: nil)
     }
 
+    /// 컨트롤바의 빠른 전환: 시스템 따라가기가 켜져 있으면 끄고, 지금 보이는 것의 반대로
+    static func quickToggle() {
+        let on = isOn
+        Profile.defaults.set(false, forKey: followKey)
+        Profile.defaults.set(!on, forKey: key)
+        apply()
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
+
     static func toggle() {
         Profile.defaults.set(!isOn, forKey: key)
         apply()

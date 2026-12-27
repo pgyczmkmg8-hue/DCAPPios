@@ -619,6 +619,7 @@ final class FilterStore: ObservableObject {
             "duoFlip": duo?.flip ?? BrowserView.windowLeftColumn,   // 돌려서 왼쪽에 생긴 줄 → 글자 여백을 오른쪽으로 뒤집음
             "duoFlipR": duo?.flipR ?? BrowserView.windowLeftColumn,   // 뒤집힌 줄의 오른쪽 여백은 화면 오른쪽 끝에 닿을 때만
             "duoCol": duo?.col ?? BrowserView.hasSideColumnOnly,   // 듀오 옆 세로 줄이 있으면 글자는 줄 안쪽으로 (이 화면이 그 줄 쪽 끝에 닿을 때)
+            "duoFull": BrowserView.duoColumnReleased,
             "duoOff": BrowserView.duoHorizontalBarNow,   // 듀오에서 컨트롤바를 가로로 쓰는 중 → 옆 줄 여백을 붙이지 않음 (화면 끝까지)
             "images": s.images.map(\.key),                  // 차단한 본문 사진 키
             "imgHashes": s.images.compactMap { $0.hash },   // 해시 (있으면 페이지가 사진 생김새를 확인해 같은 사진을 찾음)
@@ -642,5 +643,14 @@ enum CommentPin {
         guard on != enabled else { return }
         enabled = on
         NotificationCenter.default.post(name: DC.filtersChanged, object: nil)     // 열려 있는 모든 페이지에 새 설정 전달
+    }
+}
+
+extension FilterStore {
+    /// 유동 닉·비밀번호 (PCMirror·PCAdapter가 삭제·수정 비밀번호 칸을 채울 때 씀)
+    static var anonScriptJSON: String {
+        let dict: [String: Any] = ["anon": ["nick": AnonStore.nick, "pw": AnonStore.password], "anonG": AnonStore.galleryScriptValue]
+        guard let data = try? JSONSerialization.data(withJSONObject: dict), let json = String(data: data, encoding: .utf8) else { return "{}" }
+        return json
     }
 }

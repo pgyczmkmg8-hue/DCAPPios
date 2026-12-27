@@ -23,40 +23,58 @@ enum CredentialStore {
          kSecAttrAccount as String: account]
     }
 
-    private static func read(_ service: String, _ account: String) -> Data? {
-        var q = query(service, account)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess else { return nil }
-        return item as? Data
+    /// 저장된 모든 계정 (최근 사용 순)
+    static func all() -> [LoginCredential] { stored() ?? [] }
+
+    /// 목록 풀기. 일부가 깨졌으면 읽히는 계정만 살리고 broken = true
+    private static func decode(_ data: Data) -> (list: [LoginCredential], broken: Bool) {
+        if let list = try? JSONDecoder().decode([LoginCredential].self, from: data) { return (list, false) }
+        let items = (try? JSONSerialization.jsonObject(with: data)) as? [Any] ?? []
+        return (items.compactMap { item in
+            guard let d = item as? [String: Any], let id = d["id"] as? String, let pw = d["password"] as? String else { return nil }
+            return LoginCredential(id: id, password: pw)
+        }, true)
     }
 
-    /// 저장된 모든 계정 (최근 사용 순)
-    static func all() -> [LoginCredential] {
-        if let data = read(service, account),
-           let list = try? JSONDecoder().decode([LoginCredential].self, from: data) {
-            return list
+    /// 깨진 목록을 고쳐 쓰기 전에 원래 값을 키체인의 다른 칸에 남김. 지금 못 읽거나 남기지 못했으면 false → 고쳐 쓰지 않음
+    private static func keepBroken() -> Bool {
+        switch KeychainItem.read(query(service, account)) {
+        case .unavailable: return false
+        case .missing: return true
+        case .found(let data):
+            guard decode(data).broken else { return true }
+            print("[CredentialStore] 계정 목록이 깨져 있어 따로 남기고 새로 씀 (\(data.count)바이트)")
+            return KeychainItem.write(query(service, account + ".broken"), data, accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
+        }
+    }
+
+    /// nil = 지금은 읽을 수 없음 (기기 잠김 등). 이때 목록을 고쳐 쓰면 저장된 계정이 사라지므로 '없음'과 구분
+    private static func stored() -> [LoginCredential]? {
+        switch KeychainItem.read(query(service, account)) {
+        case .unavailable: return nil
+        case .found(let data): return decode(data).list
+        case .missing: break
         }
         // 예전 버전에서 저장한 계정 1개가 있으면 옮겨오기
-        if Profile.isPrimary, let old = read(legacyService, "default"),
+        if Profile.isPrimary, case .found(let old) = KeychainItem.read(query(legacyService, "default")),
            let c = try? JSONDecoder().decode(LoginCredential.self, from: old) {
-            saveAll([c], notify: false)
-            SecItemDelete(query(legacyService, "default") as CFDictionary)
+            if saveAll([c], notify: false) { SecItemDelete(query(legacyService, "default") as CFDictionary) }
             return [c]
         }
         return []
     }
 
-    private static func saveAll(_ list: [LoginCredential], notify: Bool = true) {
-        SecItemDelete(query(service, account) as CFDictionary)
-        if !list.isEmpty, let data = try? JSONEncoder().encode(list) {
-            var add = query(service, account)
-            add[kSecValueData as String] = data
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            SecItemAdd(add as CFDictionary, nil)
+    @discardableResult
+    private static func saveAll(_ list: [LoginCredential], notify: Bool = true) -> Bool {
+        guard keepBroken() else { return false }
+        var ok = false
+        if list.isEmpty {
+            ok = KeychainItem.write(query(service, account), nil, accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
+        } else if let data = try? JSONEncoder().encode(list) {
+            ok = KeychainItem.write(query(service, account), data, accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
         }
         if notify { NotificationCenter.default.post(name: DC.credentialsChanged, object: nil) }
+        return ok
     }
 
     /// 기본 계정 (로그인 화면 자동 입력에 사용)
@@ -66,18 +84,21 @@ enum CredentialStore {
 
     /// 추가 또는 비밀번호 갱신 → 맨 앞(기본 계정)으로
     static func save(_ c: LoginCredential) {
-        var list = all().filter { $0.id != c.id }
+        guard var list = stored() else { return }
+        list.removeAll { $0.id == c.id }
         list.insert(c, at: 0)
         saveAll(list)
     }
 
     static func remove(id: String) {
-        saveAll(all().filter { $0.id != id })
+        guard let list = stored() else { return }
+        saveAll(list.filter { $0.id != id })
+        Task { @MainActor in AccountStyleStore.shared.remove(id) }
         if currentAccountID == id { currentAccountID = nil }
     }
 
     static func move(from: IndexSet, to: Int) {
-        var list = all()
+        guard var list = stored() else { return }
         list.move(fromOffsets: from, toOffset: to)
         saveAll(list)
     }
@@ -94,15 +115,21 @@ enum CredentialStore {
 
 /// 디시 로그인 상태(쿠키 등) 지우기
 enum DCSession {
+    /// stillWanted: 기다리다 그만둔(시간 초과·취소) 전환이면 false → 아직 안 지웠으면 지우지 않고 끝냄.
+    /// 이미 지우는 중이었다면 되돌릴 수 없으므로 표시도 로그아웃에 맞추되, 그 사이 새로 로그인한 것은 건드리지 않음
     @MainActor
-    static func clear(notify: Bool) async {
+    static func clear(notify: Bool, stillWanted: @MainActor () -> Bool = { true }) async {
         let store = Profile.websiteDataStore
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let before = CredentialStore.currentAccountID
         let records = await store.dataRecords(ofTypes: types)
+        guard stillWanted() else { return }
         await store.removeData(ofTypes: types, for: records.filter { $0.displayName.contains("dcinside") })
+        if !stillWanted(), CredentialStore.currentAccountID != before { return }
         CredentialStore.currentAccountID = nil
         SessionKeeper.shared.forget()
         DarkMode.restoreCookie()      // 사이트 데이터와 같이 지워진 다크모드 쿠키 복구
+        await PCVersionCookie.ensure()
         if notify { NotificationCenter.default.post(name: DC.sessionChanged, object: nil) }
     }
 }
@@ -123,22 +150,12 @@ enum AnonStore {
     }
 
     private static func readKeychain(_ acc: String) -> String {
-        var q = query(acc)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
-              let d = item as? Data else { return "" }
+        guard case .found(let d) = KeychainItem.read(query(acc)) else { return "" }
         return String(decoding: d, as: UTF8.self)
     }
 
     private static func writeKeychain(_ acc: String, _ value: String) {
-        SecItemDelete(query(acc) as CFDictionary)
-        guard !value.isEmpty else { return }
-        var add = query(acc)
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        KeychainItem.write(query(acc), value.isEmpty ? nil : Data(value.utf8), accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
     }
 
     // MARK: 모든 갤러리 공통

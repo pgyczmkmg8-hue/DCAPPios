@@ -359,7 +359,7 @@ struct UpdateView: View {
         }
         guard let url = app.installURL(for: ipa) else { return }
         if !(await UIApplication.shared.open(url)) {
-            checkResult = "\(app.name)을(를) 열지 못했어요. 설치돼 있는지 확인해 주세요."
+            checkResult = "\(Josa.eul(app.name)) 열지 못했어요. 설치돼 있는지 확인해 주세요."
         }
     }
 }

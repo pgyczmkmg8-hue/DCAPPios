@@ -157,12 +157,8 @@ struct NamuSearchInputSheet: View {
                 }
             }
             .onAppear {
-                // 미리 적어 온 검색어가 있으면 연관 검색어를 받고, 키보드는 올리지 않음 (결과를 바로 보게)
+                // 미리 적어 온 검색어가 있으면 연관 검색어를 받음 (키보드는 사용자가 검색창을 직접 눌러야 올라옴)
                 if !trimmed.isEmpty { scheduleSuggest() }
-                Task {
-                    try? await Task.sleep(for: .milliseconds(80))
-                    if trimmed.isEmpty { focused = true }
-                }
             }
             .task {
                 ranking = await NamuSuggestBridge.shared.ranking()
@@ -173,15 +169,11 @@ struct NamuSearchInputSheet: View {
             }
             .onChangeCompat(of: text) { _, _ in scheduleSuggest() }
             .onDisappear { suggestTask?.cancel() }
-            .sheet(item: $reasonTarget, onDismiss: {
-                Task {
-                    try? await Task.sleep(for: .milliseconds(120))
-                    focused = true
-                }
-            }) { target in
+            .sheet(item: $reasonTarget) { target in
                 NamuHotNowSheet(keyword: target.keyword)
             }
         }
+        .presentationBackgroundCompat(Color(uiColor: .systemGroupedBackground))
         .sheetUnderBlueBar()   // 전체 높이: 키보드가 올라와도 시트가 키보드 뒤로 내려가지 않게
     }
 

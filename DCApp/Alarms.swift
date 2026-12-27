@@ -11,8 +11,20 @@ struct AlarmItem: Codable, Identifiable, Hashable {
     let subject: String
     var receivedAt: Date
     var read: Bool = false
+    /// PC 알림 목록: 댓글 번호가 없는 알림은 같은 글의 새 알림을 시각으로 구분
+    var stamp: Int? = nil
+    /// PC 알림 목록에서 받은 것 (nil = 모바일). 두 곳은 종류·시각 표기가 달라 같은 알림을 글·댓글 번호로 맞춰 봄
+    var pc: Bool? = nil
 
-    var id: String { "\(galleryID)-\(postNo)-\(commentNo ?? 0)-\(type)" }
+    /// 같은 알림인지
+    func isSame(as o: AlarmItem) -> Bool {
+        if id == o.id { return true }
+        guard (pc ?? false) != (o.pc ?? false), DCGalleryID.bare(galleryID) == DCGalleryID.bare(o.galleryID),
+              postNo == o.postNo, commentNo == o.commentNo else { return false }
+        return commentNo != nil || abs(receivedAt.timeIntervalSince(o.receivedAt)) < 600
+    }
+
+    var id: String { "\(galleryID)-\(postNo)-\(commentNo ?? 0)-\(type)" + (stamp.map { "-\($0)" } ?? "") }
 
     var url: URL {
         // 미니(mi$)·인물(pr$) 갤러리 주소도, 갤로그 알림(G)은 갤로그 주소로
@@ -58,9 +70,9 @@ final class AlarmStore: ObservableObject {
 
     /// 받은 알림 중 아직 모르는 것(이미 쌓였거나, 버렸거나, 확인 중인 것 제외)
     func candidates(_ raw: [[String: Any]]) -> [AlarmItem] {
-        let known = Set(items.map(\.id)).union(skipped).union(checking)
+        let known = Set(skipped).union(checking)
         var out: [AlarmItem] = []
-        for item in parse(raw) where !known.contains(item.id) && !out.contains(where: { $0.id == item.id }) {
+        for item in parse(raw) where !known.contains(item.id) && !items.contains(where: item.isSame) && !out.contains(where: item.isSame) {
             out.append(item)
         }
         checking.formUnion(out.map(\.id))
@@ -91,11 +103,31 @@ final class AlarmStore: ObservableObject {
                 .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#039;", with: "'")
                 .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&#x27;", with: "'")
                 .replacingOccurrences(of: "&amp;", with: "&")
-            let item = AlarmItem(galleryID: gid, postNo: no, commentNo: int(d["comment_no"]),
-                                 type: d["type"] as? String ?? "", subject: subject, receivedAt: Date())
+            let cno = int(d["comment_no"]), time = int(d["time"]) ?? 0
+            let item = AlarmItem(galleryID: gid, postNo: no, commentNo: cno,
+                                 type: d["type"] as? String ?? "", subject: subject,
+                                 receivedAt: time > 0 ? Date(timeIntervalSince1970: TimeInterval(time)) : Date(),
+                                 stamp: cno == nil && time > 0 ? time : nil, pc: (d["pc"] as? Bool) == true ? true : nil)
             out.append(item)
         }
         return out
+    }
+
+    /// PC 알림 목록은 지난 알림까지 다 옴 → 처음 확인하기 전 것은 배너 없이 읽은 상태로 쌓고, 새 것만 돌려줌
+    func takeOld(_ raw: [[String: Any]]) -> [[String: Any]] {
+        let sinceKey = "alarmPCSince"
+        var since = Profile.defaults.double(forKey: sinceKey)
+        if since == 0 {
+            since = Date().timeIntervalSince1970 - 600
+            Profile.defaults.set(since, forKey: sinceKey)
+        }
+        func isOld(_ d: [String: Any]) -> Bool {
+            let t = (d["time"] as? NSNumber)?.doubleValue ?? 0
+            return t > 0 && t < since
+        }
+        let old = parse(raw.filter(isOld)).filter { a in !items.contains(where: a.isSame) }.map { a in var x = a; x.read = true; return x }
+        if !old.isEmpty { items = Array((items + old).prefix(300)) }
+        return raw.filter { !isOld($0) }
     }
 
     /// 페이지에서 받은 알림 목록을 작성자 확인 없이 바로 쌓기 (이미 있는 건 건너뜀, 새것은 맨 위에)
@@ -105,13 +137,18 @@ final class AlarmStore: ObservableObject {
     }
 
     private func insert(_ incomingItems: [AlarmItem]) {
-        let known = Set(items.map(\.id))
-        let new = incomingItems.filter { !known.contains($0.id) }
+        let new = incomingItems.filter { a in !items.contains(where: a.isSame) }
         guard !new.isEmpty else { return }
         var list = new + items
         if list.count > 300 { list.removeLast(list.count - 300) }
         items = list
         if Self.bannerEnabled, let first = new.first { incoming = (first, new.count - 1) }
+    }
+
+    /// 이 글·댓글의 알림이 앱 알림 창에 이미 있는지
+    func has(galleryID: String, postNo: Int, commentNo: Int?) -> Bool {
+        let g = DCGalleryID.bare(galleryID)
+        return items.contains { DCGalleryID.bare($0.galleryID) == g && $0.postNo == postNo && $0.commentNo == commentNo }
     }
 
     func markRead(_ item: AlarmItem) {

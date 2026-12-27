@@ -16,6 +16,7 @@
 		A10000020000000000000007 /* ATNTriggerManager.mm in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000007 /* ATNTriggerManager.mm */; };
 		A10000020000000000000008 /* ATNVolumeSequence.c in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000008 /* ATNVolumeSequence.c */; };
 		A10000020000000000000009 /* ATNSettingsViewController.mm in Sources */ = {isa = PBXBuildFile; fileRef = A10000010000000000000009 /* ATNSettingsViewController.mm */; };
+		A1000002000000000000000B /* ATNLaunchGuard.c in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000000B /* ATNLaunchGuard.c */; };
 		A1000002000000000000000A /* libapptunnel_engine.a in Frameworks */ = {isa = PBXBuildFile; fileRef = A1000001000000000000000A /* libapptunnel_engine.a */; };
 		D2A10002308AF76B00F2B1DA /* DCAppSafariExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = D2A10001308AF76B00F2B1DA /* DCAppSafariExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -52,6 +53,7 @@
 		A10000010000000000000007 /* ATNTriggerManager.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ATNTriggerManager.mm; path = AppTunnel/src/ATNTriggerManager.mm; sourceTree = SOURCE_ROOT; };
 		A10000010000000000000008 /* ATNVolumeSequence.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ATNVolumeSequence.c; path = AppTunnel/src/ATNVolumeSequence.c; sourceTree = SOURCE_ROOT; };
 		A10000010000000000000009 /* ATNSettingsViewController.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ATNSettingsViewController.mm; path = AppTunnel/src/ATNSettingsViewController.mm; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000000B /* ATNLaunchGuard.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ATNLaunchGuard.c; path = AppTunnel/src/ATNLaunchGuard.c; sourceTree = SOURCE_ROOT; };
 		A1000001000000000000000A /* libapptunnel_engine.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; name = libapptunnel_engine.a; path = AppTunnel/engine/build/libapptunnel_engine.a; sourceTree = SOURCE_ROOT; };
 		C2C2D1B8308AF76B00F2B1DA /* DCApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DCApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D2A10001308AF76B00F2B1DA /* DCAppSafariExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DCAppSafariExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -231,6 +233,7 @@
 				A10000020000000000000007 /* ATNTriggerManager.mm in Sources */,
 				A10000020000000000000008 /* ATNVolumeSequence.c in Sources */,
 				A10000020000000000000009 /* ATNSettingsViewController.mm in Sources */,
+				A1000002000000000000000B /* ATNLaunchGuard.c in Sources */,
 			);
 		};
 		D2A10005308AF76B00F2B1DA /* Sources */ = {
@@ -404,7 +407,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.13.0;
+				MARKETING_VERSION = 0.14.0;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CLANG_ENABLE_OBJC_ARC = YES;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -481,7 +484,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.13.0;
+				MARKETING_VERSION = 0.14.0;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CLANG_ENABLE_OBJC_ARC = YES;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -541,7 +544,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.13.0;
+				MARKETING_VERSION = 0.14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp.SafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -565,7 +568,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.13.0;
+				MARKETING_VERSION = 0.14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = MACHU.DCApp.SafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

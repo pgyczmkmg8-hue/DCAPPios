@@ -10,17 +10,16 @@ enum DCGalleryID {
         for p in ["mi$", "pr$"] where id.hasPrefix(p) { return String(id.dropFirst(p.count)) }
         return id
     }
-    /// 글 주소 (일반·마이너 /board, 미니 /mini, 인물 /person)
+    /// 글 주소 (PC웹: /board/view/, /mini/board/view/, /person/board/view/)
     nonisolated static func postURL(_ id: String, no: Int, comments: Bool) -> URL {
-        let section = id.hasPrefix("mi$") ? "mini" : (id.hasPrefix("pr$") ? "person" : "board")
-        return URL(string: "https://m.dcinside.com/\(section)/\(bare(id))/\(no)" + (comments ? "#comment_box" : ""))!
+        let prefix = id.hasPrefix("mi$") ? "/mini" : (id.hasPrefix("pr$") ? "/person" : "")
+        return URL(string: "https://gall.dcinside.com\(prefix)/board/view/?id=\(bare(id))&no=\(no)" + (comments ? "#focus_cmt" : ""))!
     }
-    /// 디시 알림의 주소. 갤로그 알림(type "G", 방명록 등)은 id가 갤로그 주인의 아이디라서 글 주소로 만들면 엉뚱한 '갤러리'가 됨
-    /// → 디시가 알림 목록에서 쓰는 것과 같은 /gallog/아이디?menu=U 로 연다. 그 밖의 알림은 글 주소
+    /// 디시 알림의 주소. 갤로그 알림(type "G", 방명록 등)은 PC 갤로그 주소로 연다
     nonisolated static func alarmURL(_ id: String, no: Int, comments: Bool, type: String) -> URL {
         if type == "G" {
             let user = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-            return URL(string: "https://m.dcinside.com/gallog/\(user)?menu=U") ?? URL(string: "https://m.dcinside.com/")!
+            return URL(string: "https://gallog.dcinside.com/\(user)") ?? URL(string: "https://www.dcinside.com/")!
         }
         return postURL(id, no: no, comments: comments)
     }
@@ -50,9 +49,9 @@ struct Gallery: Codable, Identifiable, Hashable {
 
     var url: URL {
         switch kind {
-        case .board: URL(string: "https://m.dcinside.com/board/\(galleryID)")!
-        case .mini:  URL(string: "https://m.dcinside.com/mini/\(galleryID)")!
-        case .person: URL(string: "https://m.dcinside.com/person/\(galleryID)")!
+        case .board: URL(string: "https://gall.dcinside.com/board/lists/?id=\(galleryID)")!
+        case .mini:  URL(string: "https://gall.dcinside.com/mini/board/lists/?id=\(galleryID)")!
+        case .person: URL(string: "https://gall.dcinside.com/person/board/lists/?id=\(galleryID)")!
         }
     }
 
@@ -94,8 +93,13 @@ struct Gallery: Codable, Identifiable, Hashable {
 
     /// "OO 갤러리 - 커뮤니티 포털 디시인사이드" → "OO 갤러리"
     nonisolated static func cleanTitle(_ title: String) -> String {
-        title.components(separatedBy: " - ").first?
-            .trimmingCharacters(in: .whitespaces) ?? title
+        // 뒤에 붙는 ' - OO 갤러리', ' - 커뮤니티 포털 디시인사이드'만 떼고, 글 제목 안의 ' - '는 남김 (PC 글 제목: '글 제목 - OO 갤러리')
+        var parts = title.components(separatedBy: " - ")
+        while parts.count > 1, let last = parts.last?.trimmingCharacters(in: .whitespaces),
+              last.contains("디시인사이드") || last.hasSuffix("갤러리") || last.hasSuffix("갤") {
+            parts.removeLast()
+        }
+        return parts.joined(separator: " - ").trimmingCharacters(in: .whitespaces)
     }
 
     /// 페이지 제목에서 갤러리 이름 추측. 글 보기 화면이면 글 제목이 아닌 갤러리 이름을 고르고, 모르면 ID 사용.
@@ -307,6 +311,7 @@ struct FavoritesView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 sectionTabs
+                if galleryQuery.trimmingCharacters(in: .whitespaces).isEmpty { recapRow }
                 Group {
                     if !galleryQuery.trimmingCharacters(in: .whitespaces).isEmpty {
                         GalleryFindResults(query: galleryQuery)    // 갤러리 검색 중
@@ -359,6 +364,25 @@ struct FavoritesView: View {
         .presentationBackgroundCompat(Color(uiColor: .systemGroupedBackground))
     }
 
+    /// 올해의 디시 리캡 — 탭 아래 얇은 한 줄
+    private var recapRow: some View {
+        Button { router.open(DC.recap) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles").foregroundStyle(DCTheme.accent)
+                Text(DC.recapTitle).font(fonts.styleFont(.subheadline, weight: .semibold))
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16).padding(.bottom, 6)
+    }
+
     /// 탭 6개 — 옆으로 밀어서 넘김
     private var sectionTabs: some View {
         ScrollViewReader { proxy in
@@ -382,6 +406,8 @@ struct FavoritesView: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
             }
+            // 옆 세로 상태바 화면: 홈·종 버튼 밑으로 탭이 들어가지 않게 탭 줄 자체를 좁힘
+            .padding(.trailing, BrowserView.hasSideColumnOnly ? 60 : 0)
             .onAppear { proxy.scrollTo(section, anchor: .center) }
         }
     }

@@ -14,25 +14,35 @@ enum DeferredImages {
     static let key = "deferPostImages"
     static var enabled: Bool { Profile.defaults.object(forKey: key) as? Bool ?? false }
 
-    private static let identifier = "DCAppDeferImg-v2"
+    private static let identifier = "DCAppDeferImg-v3"
     private static var compiled: WKContentRuleList?
 
-    /// 글 페이지에서만 (m.dcinside.com/board/{갤}/{글번호}, mini·person 포함)
-    private static let postPageRegex = #"^https?://m\.dcinside\.com/((mini|person)/)?board/[^/]+/[0-9]+"#
+    // WebKit 차단 규칙의 정규식은 '|'(또는)를 지원하지 않음 → 경우마다 따로 적음 (섞어 쓰면 목록 전체가 컴파일에 실패함)
+    /// 글 페이지에서만 (모바일 /board/{갤}/{글번호}와 PC …board/view/)
+    private static let postPageRegexes = [
+        #"^https?://m\.dcinside\.com/board/[^/]+/[0-9]+"#,
+        #"^https?://m\.dcinside\.com/mini/board/[^/]+/[0-9]+"#,
+        #"^https?://m\.dcinside\.com/person/board/[^/]+/[0-9]+"#,
+        #"^https?://gall\.dcinside\.com/.*board/view"#,
+    ]
     /// 본문 사진 서버 (dcimg1, dcimg2 … 이 .co.kr / .com 으로 있음). 디시콘 서버는 빼 둠
-    private static let photoHostRegex = #"^https?://dcimg[0-9]*\.dcinside\.(co\.kr|com)[:/]"#
+    private static let photoHostRegexes = [
+        #"^https?://dcimg[0-9]*\.dcinside\.co\.kr[:/]"#,
+        #"^https?://dcimg[0-9]*\.dcinside\.com[:/]"#,
+    ]
 
-    /// 사진(image)과 움짤 동영상(media, <video>의 mp4)을 막는다. 둘 다 같은 사진 서버 주소
     private static var rulesJSON: String {
-        let rules: [[String: Any]] = ["image", "media"].map { type in
-            [
-                "trigger": [
-                    "url-filter": photoHostRegex,
-                    "resource-type": [type],
-                    "if-top-url": [postPageRegex],
-                ],
-                "action": ["type": "block"],
-            ]
+        let rules: [[String: Any]] = photoHostRegexes.flatMap { host in
+            ["image", "media"].map { type in
+                [
+                    "trigger": [
+                        "url-filter": host,
+                        "resource-type": [type],
+                        "if-top-url": postPageRegexes,
+                    ],
+                    "action": ["type": "block"],
+                ]
+            }
         }
         let data = (try? JSONSerialization.data(withJSONObject: rules)) ?? Data("[]".utf8)
         return String(decoding: data, as: UTF8.self)

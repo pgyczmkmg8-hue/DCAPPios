@@ -485,15 +485,17 @@ struct NamuHotNowSheet: View {
                     }
                 }
             }
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle(keyword)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("닫기") { dismiss() }
                 }
             }
         }
-        .sheetUnderBlueBar(medium: true)
+        .presentationBackgroundCompat(Color(uiColor: .systemGroupedBackground))
+        .sheetUnderBlueBar()
         .task { await load(forceRefresh: false) }
     }
 

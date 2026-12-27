@@ -31,6 +31,9 @@ nonisolated struct CommentSendResult: Sendable {
     var retryAfter = 0                 // 서버가 내려준 Retry-After(초)
     var exhausted429 = false           // 백그라운드 429 재시도를 모두 소진함 (JS 중첩 재시도 방지)
 
+    /// 등록 요청을 이미 보냈는데 답을 못 받음 → 올라갔을 수 있으므로 저절로 다시 보내지 않음 (같은 댓글이 두 번 달림)
+    var maybeSent = false
+
     private var json: [String: Any]? {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
     }
@@ -509,6 +512,9 @@ private final class BackgroundCommentRunner: NSObject, WKNavigationDelegate {
             res.rejected = dict?["rejected"] as? Bool ?? false
             res.retryAfter = (dict?["retryAfter"] as? NSNumber)?.intValue ?? 0
             let transient = res.status == 0 || res.status >= 500
+            // 확인 키를 받은 뒤(또는 어디서 멈췄는지 모를 때)의 연결 끊김·서버 오류 = 등록 요청은 나갔을 수 있음
+            res.maybeSent = transient && (dict == nil || !res.blockKey.isEmpty)
+            if res.maybeSent { return res }
             if res.status == 429 { DCRateLimit.cooldown(seconds: 30) }
             if res.status == 429 || transient {
                 let limit = transient ? 3 : backoffs.count

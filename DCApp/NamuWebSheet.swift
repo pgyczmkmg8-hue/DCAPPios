@@ -204,6 +204,7 @@ final class NamuWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
         let controller = webView.configuration.userContentController
         AdBlock.apply(to: controller)
+        YouTubeAds.install(to: controller)      // 문서 안의 유튜브 영상
         controller.addUserScript(WKUserScript(source: NamuAdCosmetic.source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         Task { @MainActor in
             if let source = await NamuLinkScript.fetchIfNeeded() {
@@ -331,6 +332,7 @@ struct NamuWebSheet: View {
                     }
                 }
         }
+        .presentationBackgroundCompat(Color(uiColor: .systemBackground))
         .sheetUnderBlueBar()
         .task { model.start() }
     }

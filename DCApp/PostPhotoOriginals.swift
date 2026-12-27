@@ -42,14 +42,41 @@ enum PostPhotoOriginals {
         return data
     }
 
-    /// 모바일 사진 (디시 사진 서버는 Referer가 없으면 막음). 사진으로 읽히지 않으면 nil
+    /// 사진 다운로드 (디시 사진 서버는 Referer가 없으면 막음: PC gall 먼저 시도 후 m 폴백). 사진으로 읽히지 않으면 nil
     nonisolated static func mobileData(_ u: URL) async -> Data? {
+        for ref in ["https://gall.dcinside.com/", "https://m.dcinside.com/"] {
+            var req = URLRequest(url: u)
+            req.setValue(ref, forHTTPHeaderField: "Referer")
+            if let (data, res) = try? await URLSession.shared.data(for: req),
+               (res as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty,
+               CGImageSourceCreateWithData(data as CFData, nil) != nil {
+                return data
+            }
+        }
+        return nil
+    }
+
+    /// 원본 첨부파일 한 개를 받아 임시 폴더에 저장 (디시 download.php는 gall Referer가 있어야 내려줌: 없으면 빈 응답). 실패하면 nil
+    nonisolated static func downloadAttachment(_ u: URL, name: String) async -> URL? {
         var req = URLRequest(url: u)
-        req.setValue("https://m.dcinside.com/", forHTTPHeaderField: "Referer")
+        req.setValue("https://gall.dcinside.com/", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
         guard let (data, res) = try? await URLSession.shared.data(for: req),
-              (res as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty,
-              CGImageSourceCreateWithData(data as CFData, nil) != nil else { return nil }
-        return data
+              let http = res as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty,
+              !(http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased().contains("text/html") else { return nil }
+        // 파일 이름: 글에 적힌 이름, 없으면 응답 헤더의 filename
+        var file = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if file.isEmpty, let cd = http.value(forHTTPHeaderField: "Content-Disposition"), let r = cd.range(of: "filename=") {
+            file = String(cd[r.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "\" ;"))
+        }
+        file = file.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        if file.isEmpty { file = "attachment" }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dcapp-attach", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return nil }
+        let out = dir.appendingPathComponent(file)
+        return (try? data.write(to: out)) != nil ? out : nil
     }
 
     /// 글 속 전체 순서 index번째 사진의 원본 데이터: PC 원본 첨부 → 못 받으면 모바일 사진. index가 없으면(-1) 모바일 사진만
@@ -64,6 +91,8 @@ enum PostPhotoOriginals {
 
     /// m.dcinside.com/board/{id}/{no} (mini·person도) → gall.dcinside.com/.../board/view/?id=&no=
     nonisolated static func pcURL(_ url: URL) -> URL? {
+        // 이미 PC 글 주소면 그대로 (PC웹 앱)
+        if url.host?.lowercased() == "gall.dcinside.com", url.path.contains("board/view") { return url }
         let parts = url.path.split(separator: "/").map(String.init)
         guard parts.count >= 3, let kind = ["board", "mini", "person"].first(where: { $0 == parts[0] }),
               parts[2].allSatisfy(\.isNumber) else { return nil }
