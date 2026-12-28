@@ -17,6 +17,16 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.14.2",
+          "buildVersion": "0",
+          "date": "2026-12-29",
+          "localizedDescription": "갤짱 랭킹, 듀오 글쓰기와 iPad 댓글 화면 개선, 계정 프로필 표시, 본문 사진 확대 완화, IP 제한 후 연결 갱신과 등록 후 AppTunnel 자동 해제, 디시콘 설정·임시저장·백업 안정성 개선",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.14.2.0/DCApp.0.14.2.0.ipa",
+          "size": 21960718,
+          "minOSVersion": "16.0",
+          "sha256": "526fc2b4faa40938aac392dceea9cc2de3070ef85d390140db23eb46817d0053"
+        },
+        {
           "version": "0.14.1",
           "buildVersion": "0",
           "date": "2026-12-27",
