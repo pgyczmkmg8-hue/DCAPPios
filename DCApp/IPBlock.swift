@@ -7,6 +7,8 @@ nonisolated enum IPBlock {
     static func matches(_ message: String) -> Bool {
         let m = normalized(message)
         guard !m.isEmpty, !blocksVPN(m) else { return false }
+        // 글·댓글·추천을 함께 나열하는 디시 안내는 추천 단독 오류보다 먼저 판별한다.
+        if m.hasPrefix("[통신사 ip 제한]") || m.hasPrefix("[통신사ip 제한]") { return true }
         let other = ["추천", "금지어", "금칙어", "너무 많은 요청", "등록 응답이 없어요",
                      "차단 등록", "차단 해제", "차단이 해제", "차단을 해제", "차단하시", "차단할"]      // 앱의 안내, 사용자가 직접 하는 차단
         guard !other.contains(where: { m.contains($0) }) else { return false }

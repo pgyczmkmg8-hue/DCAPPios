@@ -128,11 +128,14 @@ final class AccountStyleStore: ObservableObject {
                 UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: side, height: side)).addClip()
                 img.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
             }
-            return Image(uiImage: r.withRenderingMode(.alwaysOriginal))
+            return Image(uiImage: r.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
         }
         if let hex = styles[id]?.color, let c = DCTheme.color(fromHex: hex),
-           let sym = UIImage(systemName: "person.crop.circle.fill")?.withTintColor(c, renderingMode: .alwaysOriginal) {
-            return Image(uiImage: sym)
+           let sym = UIImage(systemName: "person.crop.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: side * 0.85))?
+            .withTintColor(c, renderingMode: .alwaysOriginal) {
+            // 심볼 그대로 넘기면 메뉴가 글자색을 다시 입힘 → 색이 든 그림으로 구움
+            let r = UIGraphicsImageRenderer(size: sym.size).image { _ in sym.draw(at: .zero) }
+            return Image(uiImage: r.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
         }
         return Image(systemName: fallback)
     }

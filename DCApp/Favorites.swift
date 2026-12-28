@@ -222,6 +222,25 @@ final class VisitedStore: ObservableObject {
     func replaceAll(_ list: [VisitedGallery]) { items = list; save() }
 }
 
+/// List의 자동 행 선택에 의존하지 않고 여백까지 한 버튼으로 처리한다.
+/// 별도의 탭 제스처를 붙이지 않아 스와이프·편집·포인터 클릭이 같은 동작을 공유한다.
+struct GalleryRowButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets())
+    }
+}
+
 /// 방문한 갤러리 목록 (개별 삭제 가능)
 struct VisitedGalleriesList: View {
     @ObservedObject var fonts = FontStore.shared
@@ -237,7 +256,7 @@ struct VisitedGalleriesList: View {
             ForEach(store.items) { v in
                 let g = v.gallery
                 let fav = favorites.items.first { $0.galleryID == g.galleryID && $0.kind == g.kind }
-                Button {
+                GalleryRowButton {
                     router.open(g.url)
                 } label: {
                     HStack {
@@ -251,7 +270,6 @@ struct VisitedGalleriesList: View {
                             Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow)
                         }
                     }
-                    .contentShape(Rectangle())
                 }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) { store.remove(v) } label: { Label("삭제", systemImage: "trash") }
@@ -416,7 +434,7 @@ struct FavoritesView: View {
         List {
             Section {
             ForEach(favorites.items) { g in
-                Button {
+                GalleryRowButton {
                     router.open(g.url)   // 홈 탭 브라우저에서 열기
                 } label: {
                     HStack {
@@ -430,7 +448,6 @@ struct FavoritesView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.tertiary)
                     }
-                    .contentShape(Rectangle())
                 }
                 .contextMenu {
                     Button { startRename(g) } label: { Label("이름 변경", systemImage: "pencil") }
@@ -565,7 +582,7 @@ struct GalleryFindResults: View {
             if !localMatches.isEmpty {
                 Section("즐겨찾기 · 방문한 갤러리") {
                     ForEach(localMatches) { g in
-                        Button { router.open(g.url) } label: {
+                        GalleryRowButton { router.open(g.url) } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(g.name).foregroundStyle(.primary)
@@ -583,11 +600,11 @@ struct GalleryFindResults: View {
             GalleryLiveResults(live: live, excluded: Set(localMatches.map { DCGalleryID.bare($0.galleryID) }), open: { router.open($0) })
 
             Section {
-                Button { router.open(DC.search(q)) } label: {
+                GalleryRowButton { router.open(DC.search(q)) } label: {
                     Label("'\(q)' 디시에서 갤러리 찾기", systemImage: "magnifyingglass")
                 }
                 if looksLikeID {
-                    Button {
+                    GalleryRowButton {
                         router.open(Gallery(galleryID: q, name: q, kind: .board).url)
                     } label: {
                         Label("ID '\(q)' 갤러리로 바로 가기", systemImage: "arrow.right.circle")

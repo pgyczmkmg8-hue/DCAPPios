@@ -201,7 +201,11 @@ final class AppTunnelManager: ObservableObject {
     private var ipBlockProfile = ""
     /// 지금 보내는 중인 등록 (끝나기 전에는 VPN을 끄지 않음)
     private var sends: Set<UUID> = []
-    private var releaseTask: Task<Bool, Never>?
+    enum ReleaseResult: String { case unnecessary, released, failed }
+    private var releaseTask: Task<ReleaseResult, Never>?
+    private var resetFailed = false
+    // WebKit이 직접 연결했던 외부 프록시는 로컬 터널을 내려도 기존 소켓이 남을 수 있다.
+    private var directResetPending = false
     var isReleasing: Bool { releaseTask != nil }
 
     /// limit: 끝났다는 알림이 안 올 수 있는 웹 화면의 요청만 (초)
@@ -214,30 +218,121 @@ final class AppTunnelManager: ObservableObject {
     func endSend(_ id: UUID) { sends.remove(id) }
 
     func needsRelease(for gallery: String?) -> Bool {
-        if releaseTask != nil { return true }
+        if releaseTask != nil || refreshTask != nil || resetFailed { return true }
         guard let from = ipBlockGallery, let gallery else { return false }
         return from != gallery && ATNIsTunnelRunning()
     }
 
-    /// 다른 갤러리에 쓰기 직전: 끄고, 옛 연결까지 끊긴 뒤에 돌아옴. 이 호출로 껐으면 true
-    func releaseIPBlockVPN(for gallery: String?) async -> Bool {
-        if let running = releaseTask { _ = await running.value; return false }
-        guard needsRelease(for: gallery) else { return false }
-        let task = Task { @MainActor () -> Bool in
-            // 다른 등록이 전송 중이면 잠깐 기다리고, 끝나지 않으면 끊지 않고 켜 둠
-            for _ in 0..<50 where !sends.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
-            guard sends.isEmpty, let from = ipBlockGallery, from != gallery, ATNIsTunnelRunning() else { return false }
-            ipBlockGallery = nil
-            cancelAutoOff()
-            stopTunnel()
+    /// 전송 대기 중 수동 연결로 바뀌면 그 연결을 끄거나 전송하지 않는다.
+    func releaseIPBlockVPN(for gallery: String?) async -> ReleaseResult {
+        if let running = releaseTask { return await running.value }
+        if let refreshTask {      // 네트워크 전환으로 연결을 새로 맺는 중 → 끝난 뒤 새 연결로
+            await refreshTask.value
+            if releaseTask == nil, !needsRelease(for: gallery) { return Task.isCancelled ? .failed : .released }
+            if let running = releaseTask { return await running.value }
+        }
+        guard !Task.isCancelled else { return .failed }
+        guard needsRelease(for: gallery) else { return .unnecessary }
+        return await shutOff { self.ipBlockGallery.map { $0 != gallery } ?? false }
+    }
+
+    /// IP 차단 때문에 켠 VPN을 끄고 옛 연결이 남지 않았는지 확인. wanted: 보내던 것이 끝난 뒤에도 끌 이유가 그대로인지
+    private func shutOff(_ wanted: @escaping @MainActor () -> Bool) async -> ReleaseResult {
+        let profile = ipBlockProfile
+        let task = Task { @MainActor () -> ReleaseResult in
+            for _ in 0..<50 {
+                if sends.isEmpty || !ATNIsTunnelRunning() { break }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            if ATNIsTunnelRunning() {
+                guard sends.isEmpty, wanted(), selectedProfileID == profile else { return .failed }
+                cancelAutoOff()
+                stopTunnel()
+            }
+            // 대기 중 사용자가 직접 껐을 때도 같은 OFF 검증을 거친다.
+            await syncTask?.value
+            await resetTask?.value
+            guard !ATNIsTunnelRunning() else { return .failed }
             _ = await dropOldConnections("")
-            try? await Task.sleep(for: .milliseconds(300))      // '프록시가 바뀜' 알림이 다 처리된 뒤에 요청을 보냄
-            return true
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !ATNIsTunnelRunning(), appliedSignature.isEmpty, connectionKey == "off" else { return .failed }
+            if #available(iOS 17.0, *), !Profile.websiteDataStore.proxyConfigurations.isEmpty { return .failed }
+            if resetFailed {
+                guard !directResetPending else { return .failed }
+                // 로컬 중계는 터널과 리스너 양쪽이 닫히면 옛 경로로 전송할 수 없다.
+                ExternalProxyBridge.shared.stop()
+                resetFailed = false
+            }
+            return .released
         }
         releaseTask = task
-        let released = await task.value
+        let result = await task.value
         releaseTask = nil
-        return released
+        return result
+    }
+
+    // MARK: IP 차단 때문에 켠 VPN → 글·댓글 등록이 끝나면 끔
+
+    private var afterPostTask: Task<Void, Never>?
+
+    /// 등록이 끝난 뒤 부름. 직접 켠 VPN(ipBlockGallery == nil)은 건드리지 않음.
+    /// 끄면 웹 연결이 끊기므로 다른 전송·쓰고 있는 글(busy)이 모두 끝나고 화면 로딩(loading)이 멎은 다음에 끔
+    func releaseAfterPost(busy: @escaping @MainActor () -> Bool, loading: @escaping @MainActor () -> Bool,
+                          done: @escaping @MainActor () -> Void) {
+        guard afterPostTask == nil, ipBlockGallery != nil, ATNIsTunnelRunning() else { return }
+        let profile = ipBlockProfile
+        afterPostTask = Task { @MainActor in
+            defer { afterPostTask = nil }
+            var calm = 0, waited = 0
+            while calm < 5 {      // 1.5초 동안 조용하면 (등록 뒤 댓글을 다시 받는 요청이 끝날 시간)
+                try? await Task.sleep(for: .milliseconds(300))
+                waited += 1
+                // 그사이 직접 켜고 끔·프로필을 바꿈·다른 갤러리 때문에 이미 끄는 중 → 할 일 없음
+                guard ipBlockGallery != nil, ATNIsTunnelRunning(), selectedProfileID == profile, releaseTask == nil else { return }
+                calm = sends.isEmpty && !busy() && (!loading() || waited > 50) ? calm + 1 : 0
+            }
+            if await shutOff({ self.ipBlockGallery != nil }) == .released { done() }
+        }
+    }
+
+    // MARK: 네트워크 전환 (셀룰러 ↔ Wi-Fi)
+
+    /// WebKit은 이미 맺은 HTTP/2·QUIC 연결을 전환 뒤에도 계속 쓸 수 있음 → 통신사 IP로 막힌 뒤 Wi-Fi로 바꿔도 옛 IP로 나감.
+    /// IP로 막힌 적이 있고 그 뒤(또는 그 전)에 네트워크가 바뀐 경우에만, 다음에 글·댓글을 쓰기 직전에 한 번 새로 맺음
+    private var networkKind: String?
+    private var networkChanged = false
+    private var ipBlockSeen = false
+    private var refreshTask: Task<Void, Never>?
+    var needsFreshConnection: Bool { networkChanged && ipBlockSeen && !ATNIsTunnelRunning() }
+
+    func noteIPBlock() { ipBlockSeen = true }
+
+    func noteNetwork(_ kind: String) {
+        guard kind != "offline", kind != networkKind else { return }
+        if networkKind != nil { networkChanged = true }
+        networkKind = kind
+    }
+
+    /// 옛 연결을 끊고 새로 맺음. 다른 화면이 보내거나 불러오는 중이면(idle이 false) 끊지 않고 다음 기회로 미룸. 실제로 새로 맺었으면 true
+    func refreshConnections(idle: @escaping @MainActor () -> Bool) async -> Bool {
+        if let refreshTask { await refreshTask.value; return true }
+        guard needsFreshConnection else { return false }
+        await resetTask?.value
+        for _ in 0..<10 {
+            if sends.isEmpty, releaseTask == nil, idle() { break }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        if let refreshTask { await refreshTask.value; return true }
+        guard needsFreshConnection, sends.isEmpty, releaseTask == nil, idle() else { return false }
+        networkChanged = false
+        ipBlockSeen = false
+        var ok = false
+        let task = Task { @MainActor in ok = await restartNetworkProcess() }
+        refreshTask = task
+        resetTask = task      // VPN을 켜고 끄는 쪽도 이것이 끝난 다음에
+        await task.value
+        refreshTask = nil
+        return ok
     }
 
     // MARK: 내부
@@ -346,29 +441,41 @@ final class AppTunnelManager: ObservableObject {
         let key = signature.isEmpty ? "off" : "\(ATNSelectedProfileID() ?? "")|\(signature)"
         let last = connectionKey
         connectionKey = key
-        guard let last, last != key else { await resetTask?.value; return false }
+        guard let last, last != key || resetFailed else { await resetTask?.value; return false }
         let previous = resetTask
         // 도중에 취소되면 쿠키를 잃으므로 syncTask와 따로 돌림
         let task = Task { @MainActor in
             await previous?.value
-            let store = Profile.websiteDataStore
-            let terminate = NSSelectorFromString("_terminateNetworkProcess")      // 공개 API에는 연결만 끊는 방법이 없음
-            guard store.responds(to: terminate) else {
+            guard await restartNetworkProcess() else {
+                self.resetFailed = true
+                if last.contains("|ext:") { self.directResetPending = true }
                 self.lastError = "이미 열린 연결은 앱을 다시 켜야 바뀌어요"
                 return
             }
-            let cookies = await store.httpCookieStore.allCookies()
-            store.perform(terminate)
-            try? await Task.sleep(for: .milliseconds(300))
-            for cookie in cookies { await store.httpCookieStore.setCookie(cookie) }
-            // 새 프로세스는 지우기 전의 프록시를 다시 물고 뜸 → 지금 설정(꺼졌으면 빈 값)을 한 번 더 보냄
-            if #available(iOS 17.0, *) {
-                let current = store.proxyConfigurations
-                store.proxyConfigurations = current
-            }
+            self.resetFailed = false
+            self.directResetPending = false
         }
         resetTask = task
         await task.value
+        return true
+    }
+
+    /// 웹 네트워크 프로세스를 다시 띄워 모든 연결을 새로 맺게 함. 세션 쿠키는 담아 뒀다가 다시 넣음. 할 수 없는 iOS면 false
+    private func restartNetworkProcess() async -> Bool {
+        let store = Profile.websiteDataStore
+        let terminate = NSSelectorFromString("_terminateNetworkProcess")      // 공개 API에는 연결만 끊는 방법이 없음
+        guard store.responds(to: terminate) else { return false }
+        SessionKeeper.shared.paused = true      // 쿠키가 비어 있는 틈에 저장하면 로그인이 지워짐
+        defer { SessionKeeper.shared.paused = false }
+        let cookies = await store.httpCookieStore.allCookies()
+        store.perform(terminate)
+        try? await Task.sleep(for: .milliseconds(300))
+        for cookie in cookies { await store.httpCookieStore.setCookie(cookie) }
+        // 새 프로세스는 지우기 전의 프록시를 다시 물고 뜸 → 지금 설정(꺼졌으면 빈 값)을 한 번 더 보냄
+        if #available(iOS 17.0, *) {
+            let current = store.proxyConfigurations
+            store.proxyConfigurations = current
+        }
         return true
     }
 

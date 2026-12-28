@@ -2115,6 +2115,28 @@ enum ContentScript {
     });
   }
   function photoFileno(x) { return parseInt(x.getAttribute('data-fileno'), 10) || 0; }
+  // ---------- 본문 사진의 최대 폭 ----------
+  // 원본보다 크게 늘리지 않음. 또 아이폰·아이패드는 1pt가 2~3픽셀이라 850px 사진도 넓은 칸(듀오 펼침·아이패드)을 꽉 채우면 뭉개짐
+  // → 사진 1픽셀이 화면 1.5픽셀을 넘지 않는 폭까지만. 단 폰 화면 폭(400pt)까지는 예전처럼 채움. 칸보다 크면 CSS max-width:100%대로 줄어듦
+  function photoWidthLimit(natural, dpr) {
+    return Math.round(Math.min(natural, Math.max(natural * 1.5 / (dpr || 1), 400)));
+  }
+  function limitPhoto(m) {
+    if (!m || !/^(IMG|VIDEO)$/.test(m.tagName) || !m.closest('.thum-txtin')) return;
+    if (m.tagName === 'VIDEO' && !m.classList.contains('dc_mv')) return;      // 동영상 카드는 그대로, 움짤만
+    if (dcconKey(m) || m.closest('[class*="og-"], .cloned_card, .crosspost-view, .img-comment, #spoiler, button')) return;
+    var url = galleryMediaURL(m), natural = m.naturalWidth || m.videoWidth || 0;
+    if (!/^https?:\/\/([^\/]*\.)?dcinside\.(com|co\.kr)\//i.test(url) || natural <= 40 || isUIIcon(m, url)) return;      // 디시에 올린 사진만 (유튜브·링크 카드 그림 제외)
+    var want = 'min(100%, ' + photoWidthLimit(natural, window.devicePixelRatio) + 'px)';
+    if (m.getAttribute('data-dcapp-fit') === want) return;
+    m.setAttribute('data-dcapp-fit', want);
+    m.style.setProperty('max-width', want, 'important');
+  }
+  function limitPhotos() {
+    var body = articleBody();
+    if (body) body.querySelectorAll('img, video.dc_mv').forEach(limitPhoto);
+  }
+  ['load', 'loadedmetadata'].forEach(function (n) { document.addEventListener(n, function (e) { limitPhoto(e.target); }, true); });
   function wrapImg(m) {
     var w = document.createElement('span');
     w.className = 'dcapp-imgblk';
@@ -4750,6 +4772,7 @@ enum ContentScript {
     });
     try { applyImageBlocks(enabled); } catch (e) {}
     try { deferPostImages(); } catch (e) {}
+    try { limitPhotos(); } catch (e) {}
     if (enabled && cfg.hideBest) hideBestNotice();
     try { homeRankOnly(); } catch (e) {}
     try { reportHomeBusy(); } catch (e) {}
@@ -5060,14 +5083,27 @@ enum ContentScript {
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
   // force: 계정 전환처럼 사용자가 직접 고른 경우 → 재시도 방지(60초) 규칙을 건너뜀
-  function fillLogin(id, pw, auto, tries, force) {
+  var loginGeneration = -1, loginTimer = 0;
+  function cancelLogin(generation) {
+    if (generation < loginGeneration) return;
+    loginGeneration = generation;
+    clearTimeout(loginTimer);
+  }
+  window.addEventListener('pagehide', function () { clearTimeout(loginTimer); });
+  function fillLogin(id, pw, auto, tries, force, generation) {
+    if (!Number.isInteger(generation) || generation < loginGeneration) return 'cancelled';
+    cancelLogin(generation);
     tries = tries || 0;
     var f = loginFields();
     if (!f || !f.id) {
-      if (tries < 10) setTimeout(function () { fillLogin(id, pw, auto, tries + 1, force); }, 300);
+      if (tries < 10) loginTimer = setTimeout(function () {
+        if (generation === loginGeneration) fillLogin(id, pw, auto, tries + 1, force, generation);
+      }, 300);
       return 'waiting';
     }
+    if (generation !== loginGeneration) return 'cancelled';
     setVal(f.id, id);
+    if (generation !== loginGeneration) return 'cancelled';
     setVal(f.pw, pw);
     if (!auto) return 'filled';
     var key = 'dcapp-autologin', last = 0;
@@ -5079,7 +5115,8 @@ enum ContentScript {
       Array.prototype.find.call(scope.querySelectorAll('button, a, input[type="button"], [role="button"]'), function (b) {
         return /^\s*로그인\s*$/.test(txt(b) || b.value || '');
       });
-    setTimeout(function () {
+    loginTimer = setTimeout(function () {
+      if (generation !== loginGeneration || !f.id.isConnected || f.id.value !== id || f.pw.value !== pw) return;
       if (btn) btn.click();
       else if (f.form) { if (f.form.requestSubmit) f.form.requestSubmit(); else f.form.submit(); }
     }, 300);
@@ -5938,8 +5975,8 @@ enum ContentScript {
     var orig = jq.ajax;
     var gated = function (url, options) {
       var o = typeof url === 'object' ? url : Object.assign({}, options, { url: url });
-      if (!o || !VPN_GATE_URL.test(String(o.url || '')) ||
-          !(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dcapp)) return orig.apply(this, arguments);
+      if (!o || !VPN_GATE_URL.test(String(o.url || ''))) return orig.apply(this, arguments);
+      var hasBridge = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dcapp);
       var data = typeof o.data === 'string' ? o.data : '';
       if (o.data && typeof o.data === 'object') {
         try {
@@ -5957,13 +5994,13 @@ enum ContentScript {
       var self = this, args = arguments;
       // 디시 PC의 댓글 등록은 동기(async:false) 요청 → prompt로 물어 앱이 VPN을 끌지 정할 때까지 페이지를 세워 둠
       var ticket = '', sync = o.async === false;
-      if (sync) {
+      if (sync && hasBridge) {
         var answer = '';
         try { answer = window.prompt('__dcapp_vpngate__') || ''; } catch (e) {}
-        if (answer.indexOf('wait:') !== 0) {      // 끌 VPN이 없음 → 디시가 하던 대로 바로 보냄
+        if (/^sync[0-9a-f-]+$/i.test(answer)) {      // 끌 VPN이 없음 → 디시가 하던 대로 바로 보냄
           try { return orig.apply(self, args); } finally { if (answer) post('vpnsent', { id: answer }); }
         }
-        ticket = answer.slice(5);
+        if (/^wait:sync[0-9a-f-]+$/i.test(answer)) ticket = answer.slice(5);
       }
       var done = jq.Deferred(), promise = done.promise(), timer = 0, sent = false;
       promise.abort = function () {};
@@ -5993,14 +6030,18 @@ enum ContentScript {
           x.always(finish);
         } catch (e) { finish(); done.reject(); }
       };
-      if (sync) { whenNetworkReady(send, unavailable); return promise; }      // VPN을 끈 직후: 새 연결이 되는지 확인한 뒤에
+      if (!hasBridge) { unavailable(); return promise; }
+      if (sync) { if (ticket) whenNetworkReady(send, unavailable); else unavailable(); return promise; }      // VPN을 끈 직후: 새 연결이 되는지 확인한 뒤에
       ticket = 'gate' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-      vpnWaits[ticket] = function (released) {
+      vpnWaits[ticket] = function (result) {
         delete vpnWaits[this.id];
-        if (released) { clearTimeout(timer); whenNetworkReady(send, unavailable); } else send();
+        clearTimeout(timer);
+        if (result === 'released') whenNetworkReady(send, unavailable);
+        else if (result === 'unnecessary') send();
+        else unavailable();
       }.bind({ id: ticket });
       var asked = ticket;
-      timer = setTimeout(function () { if (vpnWaits[asked]) vpnWaits[asked](false); }, 20000);      // 앱 답이 없어도 댓글은 보냄
+      timer = setTimeout(function () { if (vpnWaits[asked]) vpnWaits[asked]('failed'); }, 20000);
       post('vpngate', { id: asked });
       return promise;
     };
@@ -8575,62 +8616,78 @@ enum ContentScript {
       return { use: use, notuse: notuse, max: parsed.max, complete: complete, shape: dcconSettingShape(parsed, use.length, usedComplete) };
     } catch (e) { return null; }
   }
-  /// want = 쓸 패키지 번호를 순서대로. 'ok' 또는 실패 이유
-  async function dcconSaveSetting(want) {
-    var now = await dcconSetting();
-    if (!now) return '디시콘 설정을 다시 읽지 못했어요';
-    if (!now.complete) return '목록을 모두 읽지 못해 저장하지 않았어요';
-    want = want.map(String);
-    if (!want.length) return '1개 이상 골라 주세요';
-    if (new Set(want).size !== want.length) return '중복된 디시콘이 있어요';
-    var cur = now.use.map(function (p) { return p.idx; });
-    var add = want.filter(function (i) { return cur.indexOf(i) < 0; });
-    var keep = want.filter(function (i) { return cur.indexOf(i) >= 0; });
-    var limit = now.max > 0 ? now.max : Infinity;
-    if (add.length && want.length > limit) return '새로 추가하려면 ' + limit + '개 이하여야 해요';      // 해제·순서 변경만 하는 저장은 막지 않음
-    async function save(list, idx) {
-      var t = await dcconForm('/dccon/save_setting', idx.map(function (i) { return ['arr_idx[]', i]; }).concat([['list_opt', list]]));
-      if (!t) return '저장하지 못했어요';
-      if (t === 'list_over') return (now.max > 0 ? now.max + '개를' : '디시의 사용 개수 제한을') + ' 넘어 저장하지 못했어요';
-      if (t === 'fail' || t === 'not_login') return '디시가 저장을 거절했어요';
-      return '';
-    }
+  // 편집용 토큰만 Swift로 보낸다. 세션 쿠키는 페이지 내부에서만 비교한다.
+  var dcconEdit = null, dcconSaving = false;
+  function dcconSession() {
+    return pcDcconCacheSig() + '|' + (document.cookie.match(/(?:^|;\s*)PHPSESSID=([^;]+)/) || [])[1];
+  }
+  async function dcconBeginEdit() {
+    var session = dcconSession(), state = await dcconSetting();
+    if (!state || session !== dcconSession() || dcconSaving) return null;
+    state.edit = crypto.randomUUID();
+    dcconEdit = { token: state.edit, session: session };
+    return state;
+  }
+  async function dcconSaveSetting(want, initial, token) {
+    var conflict = '계정이나 목록이 바뀌었어요. 설정을 다시 열어 확인해 주세요.';
+    function valid() { return dcconEdit && dcconEdit.token === token && dcconEdit.session === dcconSession(); }
     function same(a, b) { return a.length === b.length && a.every(function (id, i) { return id === b[i]; }); }
-    if (same(cur, want)) return 'ok';
-    var error = '';
+    function ids(state) { return state.use.map(function (p) { return String(p.idx); }); }
+    if (dcconSaving || !valid() || !Array.isArray(initial) || !Array.isArray(want)) return conflict;
+    dcconSaving = true;
+    var wrote = false, expected = initial.slice();
+    async function step(mode, list) {
+      if (!valid()) throw new Error(conflict);
+      wrote = true;
+      var reply = await dcconForm('/dccon/save_setting', list.map(function (i) { return ['arr_idx[]', i]; }).concat([['list_opt', mode]]));
+      if (reply === 'list_over') throw new Error('디시의 사용 개수 제한을 넘었어요.');
+      if (!reply || reply === 'fail' || reply === 'not_login') throw new Error('디시콘을 저장하지 못했어요.');
+      // PC 웹처럼 응답 형식에 의존하지 않고 실제 목록으로 판정한다. 다음 변경 직전에 최신 상태를 읽는다.
+      await new Promise(function (resolve) { setTimeout(resolve, 150); });
+      if (!valid()) throw new Error(conflict);
+      var check = await dcconSetting();
+      if (!valid() || !check || !check.complete) throw new Error('저장 결과를 확인하지 못했어요.');
+      var got = ids(check);
+      // 추가는 서버가 앞/뒤 어디에 넣어도 기존 순서와 추가된 집합을 검증. 최종 use는 순서까지 일치해야 함.
+      if (mode === 'use' ? !same(got, list) :
+          got.length !== expected.length + list.length || !list.every(function (id) { return got.includes(id); }) ||
+          !same(got.filter(function (id) { return !list.includes(id); }), expected)) throw new Error(conflict);
+      expected = got;
+    }
     try {
-      if (!now.max && !keep.length && want.length > cur.length) {
-        // 전체 교체와 함께 개수도 늘릴 때는 늘어날 만큼 먼저 추가해 제한에 걸려도 기존 목록을 보존
-        var extra = add.slice(cur.length);
-        error = await save('notuse', extra);
-        if (!error) error = await save('use', extra);
-        if (!error) error = await save('notuse', add.slice(0, cur.length));
-      } else if (add.length) {
-        // 빈 사용 목록은 저장할 수 없음. 전부 교체할 때는 기존 하나를 남기고 빈 칸부터 채움.
-        var base = keep.length ? keep : cur.slice(0, 1);
-        // 상한을 모르는 전체 교체는 현재 개수 안에서 먼저 교체한 뒤 남은 항목을 추가함.
-        // 기존 한 개는 먼저 해제할 수 없으므로 추가가 거절돼도 그대로 남도록 함.
-        var stageLimit = !now.max && !keep.length && cur.length > 1 ? cur.length : limit;
-        var first = add.slice(0, stageLimit - base.length);
-        if (!first.length) return '사용 개수 제한 때문에 안전하게 교체할 수 없어요';
-        if (base.length < cur.length) error = await save('use', base);
-        if (!error) error = await save('notuse', first);
-        if (!error && first.length < add.length) {
-          // 남겨 둔 기존 항목을 해제한 뒤 나머지를 추가
-          error = await save('use', first);
-          if (!error) error = await save('notuse', add.slice(first.length));
+      var now = await dcconSetting();
+      if (!valid() || !now || !now.complete || !same(ids(now), initial)) return conflict;
+      if (!want.length || new Set(want).size !== want.length) return '중복 없이 1개 이상 골라 주세요';
+      var add = want.filter(function (id) { return !initial.includes(id); });
+      if (!add.every(function (id) { return now.notuse.some(function (p) { return p.idx === id; }); })) return conflict;
+      if (add.length && now.max && want.length > now.max) return now.max + '개 이하여야 해요';
+      if (add.length && now.max && initial.length > now.max) return '현재 상한을 초과했어요. 해제만 먼저 저장한 뒤 설정을 다시 열어 추가해 주세요.';
+      // 상한 미표시 시 순증분부터 시도한다. 거절돼도 기존 항목은 그대로 남는다.
+      // 한 개뿐이면 빈 목록으로 만들 수 없으므로 먼저 하나 추가한다. 실제 상한이 1이면 기존 항목을 보존한다.
+      var limit = now.max || Math.max(2, initial.length, want.length);
+      while (add.length) {
+        var room = limit - expected.length;
+        if (room <= 0) {
+          var drop = expected.filter(function (id) { return !want.includes(id); })
+            .slice(0, Math.min(5, add.length - room, Math.floor(expected.length / 2)));
+          if (!drop.length) throw new Error('안전하게 교체할 공간이 없어요.');
+          await step('use', expected.filter(function (id) { return !drop.includes(id); }));
+        } else {
+          await step('notuse', add.splice(0, Math.min(room, 5)));
         }
       }
-      if (!error) error = await save('use', want);
-    } catch (e) { error = '연결하지 못했어요'; }
-    window.dispatchEvent(new CustomEvent('dcapp-dccon-changed'));
-    // 요청이 실패해도 서버에는 반영됐을 수 있음. 다른 기기의 변경을 덮지 않도록 자동 복구하지 않음.
-    var after = await dcconSetting();
-    if (!after || !after.complete) return '저장 결과를 확인하지 못했어요. 일부만 반영됐을 수 있으니 디시 웹에서 확인해 주세요';
-    var got = after.use.map(function (p) { return p.idx; });
-    if (same(got, want)) return 'ok';
-    if (same(got, cur)) return error || '선택한 목록이나 순서가 반영되지 않았어요';
-    return '디시콘 목록이나 순서가 일부만 반영됐어요. 설정을 다시 열어 확인해 주세요';
+      if (!same(expected, want)) await step('use', want);
+      return 'ok';
+    } catch (e) {
+      if (!wrote) return e.message || conflict;
+      var after = await dcconSetting();
+      if (!valid() || !after || !after.complete) return '저장 결과를 확인하지 못했어요. 일부만 반영됐을 수 있어요. 계정과 웹 설정을 확인해 주세요.';
+      if (same(ids(after), initial)) return (e.message || '저장하지 못했어요.') + ' 기존 목록은 유지됐어요.';
+      return '일부 반영 또는 다른 기기 변경이 감지됐어요. 자동 복구하지 않았어요. 설정을 다시 열고 기존 목록과 대조해 복구해 주세요.';
+    } finally {
+      dcconSaving = false;
+      if (wrote) window.dispatchEvent(new CustomEvent('dcapp-dccon-changed'));
+    }
   }
   async function dcconTabs() {
     // PC 웹(gall.dcinside.com): /dccon/lists 병렬 로딩 + 메모리/sessionStorage 5분 캐시 + 최근 사용 탭(idx: '0')
@@ -9052,7 +9109,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v550-pc-dccon-fav','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v553-pc-ipblock-ux','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     if (dcconErrors.length) out.push('디시콘 목록 실패:\n  ' + dcconErrors.join('\n  '));
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
@@ -9378,7 +9435,7 @@ enum ContentScript {
     },
     clearSelection: function () { clearSelection(); return true; },
     applyNow: function () { apply(); return true; },
-    vpnGateDone: function (id, released) { if (vpnWaits[id]) vpnWaits[id](released); return true; },
+    vpnGateDone: function (id, result) { if (!vpnWaits[id]) return false; vpnWaits[id](result); return true; },
     markBlockedImageKey: function (key) { if (key) { delete imgPending[key]; runtimeImg[key] = true; } apply(); return true; },
     finishImageCheck: function (key, blocked) { if (key) { delete imgPending[key]; if (blocked) runtimeImg[key] = true; } apply(); return true; },
     loginState: loginState,
@@ -9402,6 +9459,7 @@ enum ContentScript {
       return true;
     },
     clearPick: function () { clearPick(); return true; },
+    cancelLogin: cancelLogin,
     fillLogin: fillLogin,
     attachImage: attachImage,
     getDraft: getDraft,
@@ -9458,7 +9516,7 @@ enum ContentScript {
     collectWebInserts: collectWebInserts,
     dcconTabs: dcconTabs,
     dcconOwned: dcconOwned,
-    dcconSetting: dcconSetting,
+    dcconSetting: dcconBeginEdit,
     dcconSaveSetting: dcconSaveSetting,
     dcconBig: dcconBig,
     dcconBigIssue: dcconBigIssue,

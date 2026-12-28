@@ -202,6 +202,7 @@ final class NativeWriteSession: ObservableObject {
     var quickListURL: URL?
     /// 나가는 중: 뒤의 디시 웹뷰가 목록으로 넘어갈 때까지 가림막을 덮어 둠 (글쓰기 페이지가 잠깐 비치는 것 방지)
     @Published var closing = false
+    @Published var confirmDiscardAfterSaveFailure = false
 
     // 글자 꾸미기
     /// 지금 커서 자리의 꾸미기 상태 (도구줄 버튼 표시용)
@@ -484,18 +485,19 @@ final class NativeWriteSession: ObservableObject {
     /// 본문에 든 영상 수 (올리는 중 포함, 디시는 3개까지)
     var movieCount: Int { blocks.filter { $0.image?.movie != nil || $0.image?.rawHTML?.contains("board/movie/movie") == true || $0.image?.rawHTML?.contains("data-movie") == true }.count }
 
-    func draftParts() -> [DraftPart] {
-        blocks.compactMap { b -> DraftPart? in
+    func draftParts() throws -> [DraftPart] {
+        try blocks.compactMap { b -> DraftPart? in
             if b.image?.movie != nil { return nil }      // 올리는 중인 영상은 임시저장에 남지 않음
             guard let img = b.image else { return b.text.isEmpty ? nil : DraftPart(text: b.text, runs: RichText.draftRuns(b.rich), originals: b.originals.isEmpty ? nil : b.originals) }
             if let raw = img.rawHTML {
                 return DraftPart(rawHTML: raw, remoteURL: img.remoteURL, label: img.label)
             }
-            guard let name = DraftImageStore.store(id: img.id, data: img.data, ext: img.ext) else { return nil }
+            guard let name = DraftImageStore.store(id: img.id, data: img.data, ext: img.ext) else { throw CocoaError(.fileWriteUnknown) }
             // 원본이 줄인 사진과 다를 때만 따로 남김 (이어 쓸 때도 크기를 키웠다 줄였다 해도 화질이 안 떨어지게)
             var origName: String?
-            if let o = img.originalData, o.count != img.data.count {
+            if let o = img.originalData, o != img.data {
                 origName = DraftImageStore.store(id: img.id, data: o, ext: "orig")
+                guard origName != nil else { throw CocoaError(.fileWriteUnknown) }
             }
             return DraftPart(file: name, mime: img.mime, ext: img.ext, isAuto: img.isAuto ? true : nil,
                              origFile: origName, size: img.size?.rawValue)
@@ -528,7 +530,7 @@ final class NativeWriteSession: ObservableObject {
                 }
                 guard let file = p.file, let data = DraftImageStore.load(file) else { return nil }
                 // 파일 이름 = 사진 id → 다시 저장할 때 같은 파일을 그대로 씀
-                let id = UUID(uuidString: String(file.split(separator: ".").first ?? "")) ?? UUID()
+                let id = UUID(uuidString: String(file.prefix(36))) ?? UUID()
                 let mime = p.mime ?? "image/jpeg"
                 return WriteBlock(image: WriteImage(id: id, data: data, mime: mime, ext: p.ext ?? "jpg",
                                                     preview: WriteImage.previewImage(from: data, mime: mime), isAuto: p.isAuto ?? false,
@@ -711,8 +713,11 @@ struct NativeWriteView: View {
             let small = column.tight || column.drafts      // 버튼이 넷이면 낮게: 키보드가 올라와도 맨 위 '뒤로'와 벌어지게
             Color.clear
                 .overlay(alignment: column.left ? .bottomLeading : .bottomTrailing) {
-                    VStack(spacing: small ? 2 : 6) {
+                    VStack(spacing: column.drafts ? 10 : (small ? 2 : 6)) {
                         if column.close && !column.drafts { columnCloseButton(height: small ? 36 : 42) }
+                        accountMenu
+                            .foregroundStyle(DCTheme.accent)
+                            .frame(width: 52, height: column.drafts ? 34 : (small ? 38 : 42))
                         if column.drafts {
                             // 위쪽에 자리가 넉넉해 하나로 묶지 않고 따로
                             columnButton("square.and.arrow.down", "임시") { model.saveNativeDraft() }
@@ -720,9 +725,6 @@ struct NativeWriteView: View {
                             columnButton("tray.full", "저장 \(draftStore.drafts.count)") { showDraftPicker = true }
                                 .accessibilityLabel("불러오기")
                         }
-                        accountMenu
-                            .foregroundStyle(DCTheme.accent)
-                            .frame(width: 52, height: column.drafts ? 34 : (small ? 38 : 42))
                         Button { dismissKeyboard(); model.submitNative() } label: {
                             Text("등록").font(fonts.styleFont(.callout, weight: .bold)).lineLimit(1).fixedSize()
                                 .foregroundStyle(.white)
@@ -854,6 +856,14 @@ struct NativeWriteView: View {
                     .padding(.top, 52)
                     .allowsHitTesting(false)
             }
+        }
+        .alert("임시저장하지 못했어요", isPresented: $session.confirmDiscardAfterSaveFailure) {
+            Button("계속 작성", role: .cancel) {}
+            Button("저장하지 않고 닫기", role: .destructive) {
+                if model.nativeWrite === session { model.closeNativeWrite(silent: true) }
+            }
+        } message: {
+            Text("저장 공간을 확인해 주세요. 지금 닫으면 마지막 저장 이후의 글과 사진은 사라져요.")
         }
         .confirmationDialog(submitChoice == .retry ? "글쓰기 페이지를 다시 불러와 재시도할까요?" : "글쓰기를 취소하고 나갈까요?",
                             isPresented: Binding(get: { submitChoice != nil }, set: { if !$0 { submitChoice = nil } }),
@@ -1955,6 +1965,8 @@ enum DcconOrderStore {
 
 /// 구입한 디시콘의 사용 설정 (디시 계정에 저장됨)
 struct DcconSetting {
+    let account: String?
+    let editToken: String
     let use: [DcconTab]
     let notUse: [DcconTab]
     let max: Int
@@ -1971,6 +1983,7 @@ struct DcconOrderSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var list: [DcconTab] = []
     @State private var hiddenSet: Set<String> = []
+    @State private var showInitialCopy = false
     @State private var server: DcconSetting?
     @State private var loading = true
     @State private var saving = false
@@ -2067,7 +2080,14 @@ struct DcconOrderSheet: View {
                     }
                 }
             }
-            .alert("디시콘 설정", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            .disabled(saving)
+            .interactiveDismissDisabled(saving)
+            .alert("디시콘 설정", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil; showInitialCopy = false } })) {
+                if showInitialCopy, let server {
+                    Button("변경 전 목록 복사") {
+                        UIPasteboard.general.string = server.use.enumerated().map { "\($0.offset + 1). \($0.element.name) (\($0.element.idx))" }.joined(separator: "\n")
+                    }
+                }
                 Button("확인", role: .cancel) {}
             } message: {
                 Text(message ?? "")
@@ -2111,7 +2131,7 @@ struct DcconOrderSheet: View {
 
     private func save() {
         let order = list.map(\.id)
-        guard server != nil else {
+        guard let server else {
             DcconOrderStore.save(order: order, hidden: hiddenSet)
             dismiss()
             return
@@ -2119,9 +2139,9 @@ struct DcconOrderSheet: View {
         let packages = list.filter { $0.idx != "0" && !hiddenSet.contains($0.id) }.map(\.idx)
         saving = true
         Task {
-            let error = await model.dcconSaveSetting(packages)
+            let error = await model.dcconSaveSetting(packages, initial: server)
             saving = false
-            if let error { message = error; return }
+            if let error { showInitialCopy = true; message = error; return }
             // 사용 여부는 이제 디시에 있음 → 기기에는 순서와 '최근' 칸 숨김만
             DcconOrderStore.save(order: order, hidden: hiddenSet.intersection([Self.recentID]))
             NotificationCenter.default.post(name: DcconOrderStore.serverChanged, object: nil)

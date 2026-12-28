@@ -108,7 +108,7 @@ struct SearchPanel: View {
             if !matches.isEmpty {
                 Section("즐겨찾기 갤러리") {
                     ForEach(matches) { g in
-                        Button {
+                        GalleryRowButton {
                             open(g.url)
                         } label: {
                             Label(g.name, systemImage: "star.fill")

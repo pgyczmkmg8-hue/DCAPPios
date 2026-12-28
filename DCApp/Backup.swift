@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 /// 백업 파일 내용 (JSON). 계정 비밀번호는 보안상 넣지 않아요.
 struct BackupFile: Codable {
-    var version = 1
+    var version = 2     // v1은 임시저장 사진·아이콘을 일부 제외한 백업도 있음
     var createdAt: Date
     var favorites: [Gallery]
     var filters: FilterSettings
@@ -75,8 +75,8 @@ enum BackupManager {
         if includeArchives {
             var dict: [String: Data] = [:]
             for p in posts.posts {
-                if let f = p.archiveFile, let d = try? Data(contentsOf: posts.archiveDir.appendingPathComponent(f)) {
-                    dict[f] = d
+                if let f = p.archiveFile {
+                    dict[f] = try Data(contentsOf: posts.archiveDir.appendingPathComponent(f))
                 }
             }
             archives = dict
@@ -86,7 +86,7 @@ enum BackupManager {
         if includeImages {
             var dict: [String: Data] = [:]
             for img in auto.settings.images {
-                if let d = try? Data(contentsOf: auto.fileURL(img)) { dict[img.filename] = d }
+                dict[img.filename] = try Data(contentsOf: auto.fileURL(img))
             }
             images = dict
         }
@@ -94,13 +94,14 @@ enum BackupManager {
         var draftImages: [String: Data] = [:]
         for name in DraftStore.shared.drafts.flatMap({ $0.parts ?? [] }).flatMap({ [$0.file, $0.origFile].compactMap { $0 } })
         where draftImages[name] == nil {
-            draftImages[name] = DraftImageStore.load(name)
+            guard let image = DraftImageStore.load(name), !image.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            draftImages[name] = image
         }
 
         let accountStyles = Profile.defaults.dictionary(forKey: AccountStyleStore.key) as? [String: [String: String]] ?? [:]
         var accountIcons: [String: Data] = [:]
         for name in accountStyles.values.compactMap({ $0["image"].flatMap(safeFileName) }) {
-            accountIcons[name] = try? Data(contentsOf: AccountStyleStore.shared.folder.appendingPathComponent(name))
+            accountIcons[name] = try Data(contentsOf: AccountStyleStore.shared.folder.appendingPathComponent(name))
         }
 
         var prefs: [String: Bool] = [:]
@@ -161,60 +162,109 @@ enum BackupManager {
         return last
     }
 
-    /// 백업 내용으로 지금 데이터를 바꿈 (계정 목록은 건드리지 않음)
-    /// 돌려주는 값: 파일에 없거나 저장하지 못해 빠진 임시저장 사진 수
-    @discardableResult
-    static func restore(_ b: BackupFile, favorites: FavoritesStore) -> Int {
-        favorites.replaceAll(b.favorites)
-        FilterStore.shared.settings = b.filters
-
-        let posts = SavedPostStore.shared
-        if let archives = b.archives {
-            for (name, data) in archives {
-                guard let safe = safeFileName(name) else { continue }
-                try? data.write(to: posts.archiveDir.appendingPathComponent(safe))
+    /// 모든 참조 파일을 먼저 검증한다. 같은 이름의 기존 파일도 덮어쓰지 않고,
+    /// 설치가 중단되면 이번 작업에서 새로 만든 파일만 정리한다.
+    static func restore(_ b: BackupFile, favorites: FavoritesStore) throws -> Int {
+        let fm = FileManager.default
+        let stage = Profile.supportDir.appendingPathComponent("Restore-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        var moves: [(URL, URL)] = [], installed: [URL] = []
+        var committed = false
+        defer {
+            if !committed { for file in installed { try? fm.removeItem(at: file) } }
+            try? fm.removeItem(at: stage)
+        }
+        let invalid = CocoaError(.fileReadCorruptFile)
+        var missing = 0
+        func prepare(_ files: [String: Data]?, names: [String], folder: URL, archive: Bool = false,
+                     originals: Set<String> = [], allowMissing: Bool = false) throws -> [String: String] {
+            var mapping: [String: String] = [:]
+            for name in Set(names) {
+                guard safeFileName(name) == name else { throw invalid }
+                let existing = folder.appendingPathComponent(name)
+                if files?[name] == nil, allowMissing {
+                    // 구버전이 파일을 담지 않았을 때만 현재 기기의 같은 파일을 사용한다.
+                    if let local = try? Data(contentsOf: existing), !local.isEmpty,
+                       originals.contains(name) || UIImage(data: local) != nil {
+                        mapping[name] = name
+                    } else {
+                        missing += 1
+                    }
+                    continue
+                }
+                guard let data = files?[name], !data.isEmpty else { throw invalid }
+                if archive {
+                    guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                          plist["WebMainResource"] != nil else { throw invalid }
+                } else if !originals.contains(name), UIImage(data: data) == nil { throw invalid }
+                if (try? Data(contentsOf: existing)) == data {
+                    mapping[name] = name
+                    continue
+                }
+                let ext = (name as NSString).pathExtension
+                let fresh = UUID().uuidString + (ext.isEmpty ? "" : "." + ext)
+                let source = stage.appendingPathComponent(fresh)
+                guard DraftImageStore.restore(fresh, data, in: stage),
+                      try Data(contentsOf: source) == data else { throw CocoaError(.fileWriteUnknown) }
+                moves.append((source, folder.appendingPathComponent(fresh)))
+                mapping[name] = fresh
             }
+            return mapping
         }
-        // 글 목록에 적힌 사본 파일 이름도 같은 규칙으로 (나중에 읽거나 지울 때 폴더 밖을 가리키지 않게)
-        let restoredPosts = b.savedPosts.map { p -> SavedPost in
-            var p = p
-            p.archiveFile = p.archiveFile.flatMap(safeFileName)
-            return p
-        }
-        posts.replaceAll(posts: restoredPosts, folders: b.folders)
 
-        // 사진 파일을 먼저 쓰고 글 목록을 바꿈 (목록을 먼저 바꾸면 안 쓰는 파일로 보고 지움)
-        var missingImages = 0
-        let restoredDrafts = b.drafts.map { d -> Draft in
-            var d = d
-            d.parts = d.parts?.map { p in
-                var p = p
-                p.file = p.file.flatMap(safeFileName)
-                p.origFile = p.origFile.flatMap(safeFileName)
+        if let data = b.settings {
+            guard try PropertyListSerialization.propertyList(from: data, format: nil) is [String: Any] else { throw invalid }
+        }
+        let posts = SavedPostStore.shared, auto = AutoImageStore.shared
+        var restoredPosts = b.savedPosts, drafts = b.drafts, autoSettings = b.autoImages
+        var styles = b.accountStyles
+        let parts = drafts.flatMap { $0.parts ?? [] }
+        let displayed = parts.compactMap(\.file), originals = parts.compactMap(\.origFile)
+        let photos = try prepare(b.draftImages, names: displayed + originals, folder: DraftImageStore.dir,
+                                 originals: Set(originals).subtracting(displayed), allowMissing: b.version < 2 || b.draftImages == nil)
+        for i in drafts.indices {
+            drafts[i].parts = drafts[i].parts?.map { part in
+                var p = part
+                p.file = p.file.flatMap { photos[$0] }
+                p.origFile = p.origFile.flatMap { photos[$0] }
                 return p
             }
-            return d
         }
-        for (name, data) in b.draftImages ?? [:] {
-            if let safe = safeFileName(name) { _ = DraftImageStore.restore(safe, data) }
+        // 사용자가 백업에서 제외한 본문·자짤은 기존 기기에 있는 파일만 연결한다.
+        let archives = try prepare(b.archives, names: b.archives == nil ? [] : restoredPosts.compactMap(\.archiveFile),
+                                   folder: posts.archiveDir, archive: true)
+        func local(_ name: String, in folder: URL) -> String? {
+            guard safeFileName(name) == name, fm.fileExists(atPath: folder.appendingPathComponent(name).path) else { return nil }
+            return name
         }
-        for name in restoredDrafts.flatMap({ $0.parts ?? [] }).compactMap(\.file) where DraftImageStore.load(name) == nil { missingImages += 1 }
-        DraftStore.shared.replaceAll(restoredDrafts)
-
-        let auto = AutoImageStore.shared
-        if let files = b.autoImageFiles {
-            for (name, data) in files {
-                guard let safe = safeFileName(name) else { continue }
-                try? data.write(to: auto.folder.appendingPathComponent(safe))
+        for i in restoredPosts.indices {
+            if let name = restoredPosts[i].archiveFile {
+                restoredPosts[i].archiveFile = archives[name] ?? local(name, in: posts.archiveDir)
             }
         }
-        var autoSettings = b.autoImages
-        autoSettings.images = autoSettings.images.compactMap { img in
-            guard let safe = safeFileName(img.filename) else { return nil }
-            var img = img
-            img.filename = safe
-            return img
+        let images = try prepare(b.autoImageFiles, names: b.autoImageFiles == nil ? [] : autoSettings.images.map(\.filename), folder: auto.folder)
+        autoSettings.images = autoSettings.images.compactMap { item in
+            guard let name = images[item.filename] ?? local(item.filename, in: auto.folder) else { return nil }
+            var copy = item
+            copy.filename = name
+            return copy
         }
+        if let raw = styles {
+            let icons = try prepare(b.accountIcons, names: raw.values.compactMap { $0["image"] }, folder: AccountStyleStore.shared.folder, allowMissing: b.version < 2)
+            for (id, style) in raw {
+                if let name = style["image"] { styles?[id]?["image"] = icons[name] }
+            }
+        }
+        _ = try JSONEncoder().encode(drafts)
+        for (source, destination) in moves {
+            try fm.moveItem(at: source, to: destination)
+            installed.append(destination)
+        }
+        committed = true
+        favorites.replaceAll(b.favorites)
+        FilterStore.shared.settings = b.filters
+        posts.replaceAll(posts: restoredPosts, folders: b.folders)
+        DraftStore.shared.replaceAll(drafts)
         auto.settings = autoSettings
 
         for (k, v) in b.prefs where prefKeys.contains(k) { Profile.defaults.set(v, forKey: k) }
@@ -225,9 +275,9 @@ enum BackupManager {
         if let m = b.memos { MemoStore.shared.replaceAll(m) }
         if let rp = b.readPosts { ReadPostStore.shared.replaceAll(rp) }
 
-        if let styles = b.accountStyles { AccountStyleStore.shared.restore(styles, files: b.accountIcons ?? [:]) }
+        if let styles { AccountStyleStore.shared.restore(styles, files: [:]) }
         NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
-        return missingImages
+        return missing
     }
 }
 
@@ -311,13 +361,18 @@ struct BackupView: View {
                             titleVisibility: .visible,
                             presenting: pending) { b in
             Button("복원하기", role: .destructive) {
-                let missing = BackupManager.restore(b, favorites: favorites)
-                message = "복원했어요. (\(b.createdAt.shortKorean)에 만든 백업)"
-                    + (missing > 0 ? "\n임시저장 사진 \(missing)장은 이 백업에 없어서 되살리지 못했어요." : "")
+                do {
+                    let missing = try BackupManager.restore(b, favorites: favorites)
+                    message = "복원했어요. (\(b.createdAt.shortKorean)에 만든 백업)"
+                        + (missing > 0 ? "\n백업과 기기에 없는 임시저장 사진·원본·아이콘 \(missing)개는 제외했어요." : "")
+                } catch {
+                    message = "복원하지 못했어요. 기존 데이터를 유지했어요. 백업 파일과 저장 공간을 확인해 주세요.\n\(error.localizedDescription)"
+                }
             }
             Button("취소", role: .cancel) {}
         } message: { b in
-            Text("\(b.createdAt.shortKorean) 백업 · 갤러리 \(b.favorites.count)개, 보관한 글 \(b.savedPosts.count)개, 임시저장 \(b.drafts.count)개\n지금 데이터가 이 내용으로 바뀌어요.")
+            Text("\(b.createdAt.shortKorean) 백업 · 갤러리 \(b.favorites.count)개, 보관한 글 \(b.savedPosts.count)개, 임시저장 \(b.drafts.count)개\n지금 데이터가 이 내용으로 바뀌어요."
+                 + (b.version < 2 || b.draftImages == nil ? "\n백업과 현재 기기에 없는 사진·원본·아이콘은 제외하고 복원해요." : ""))
         }
     }
 

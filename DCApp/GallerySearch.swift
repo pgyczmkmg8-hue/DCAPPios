@@ -201,7 +201,7 @@ struct GalleryLiveResults: View {
         if !remote.isEmpty || live.loading || live.failed {
             Section("디시 갤러리") {
                 ForEach(remote) { hit in
-                    Button { open(hit.gallery.url) } label: {
+                    GalleryRowButton { open(hit.gallery.url) } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(hit.title).foregroundStyle(.primary)

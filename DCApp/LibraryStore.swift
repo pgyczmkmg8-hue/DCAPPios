@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import Combine
 
@@ -240,19 +241,17 @@ enum DraftImageStore {
 
     /// 사진 하나 저장하고 파일 이름을 돌려줌 (같은 사진은 한 번만 씀)
     static func store(id: UUID, data: Data, ext: String) -> String? {
-        let name = id.uuidString + "." + (ext.isEmpty ? "jpg" : ext)
-        let url = dir.appendingPathComponent(name)
-        // 같은 사진은 한 번만 씀. 다만 사진 크기를 바꾸면 같은 id의 내용이 달라지므로 크기가 다르면 다시 씀
-        let existing = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
-        if existing != data.count {
-            guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
-        }
+        // 크기 변경 후에도 이전 저장본이 가리키는 파일은 덮어쓰지 않는다.
+        guard !data.isEmpty else { return nil }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let name = id.uuidString + "-" + digest + "." + (ext.isEmpty ? "jpg" : ext)
+        guard BackupManager.safeFileName(name) == name, restore(name, data) else { return nil }
         return name
     }
 
     /// 백업에서 되살리기. 같은 내용이 이미 있으면 그대로 둠
-    static func restore(_ name: String, _ data: Data) -> Bool {
-        let url = dir.appendingPathComponent(name)
+    static func restore(_ name: String, _ data: Data, in directory: URL = dir) -> Bool {
+        let url = directory.appendingPathComponent(name)
         if (try? Data(contentsOf: url)) == data { return true }
         return (try? data.write(to: url, options: .atomic)) != nil
     }
@@ -291,9 +290,8 @@ final class DraftStore: ObservableObject {
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(drafts) {
-            Profile.defaults.set(data, forKey: key)
-        }
+        guard let data = try? JSONEncoder().encode(drafts) else { return }
+        Profile.defaults.set(data, forKey: key)
         let parts = drafts.flatMap { $0.parts ?? [] }
         DraftImageStore.cleanup(keeping: Set(parts.compactMap(\.file) + parts.compactMap(\.origFile)))
     }

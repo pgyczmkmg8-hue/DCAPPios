@@ -39,7 +39,21 @@ enum PCMirror {
         '.dcwrap,#container,.login_wrap,.con_box,.login_box,.box_login,.content_box,.form_box{width:100%!important;min-width:0!important;max-width:460px!important;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box!important;float:none!important}',
         '.login_wrap,.con_box{padding:16px!important}',
         '.login_box input[type="text"],.login_box input[type="password"],.login_box button,.login_box .btn_blue{width:100%!important;max-width:100%!important;box-sizing:border-box!important}',
-        '.dcheader,.dcfoot,.ad_box,.banner_box,.right_content{display:none!important}'
+        '.dcheader,.dcfoot,.ad_box,.banner_box,.right_content{display:none!important}',
+        // PC 로그인은 입력란과 광고가 좌우 float. 광고 안쪽만 숨기면 298×348 배경이 테두리 아래로 밀린다.
+        '.login_wrap .content.login .login_page>.ban_box{display:none!important}',
+        '.login_wrap .content.login{margin:clamp(16px,10vh,120px) auto 32px!important}',
+        '.login_wrap .content.login .login_page{height:auto!important;padding:clamp(12px,4vw,32px)!important}',
+        '.login_page>.login_inputbox,.login_page>.login_inputbox>.inner{float:none!important;width:100%!important;box-sizing:border-box!important;padding:0!important;margin:0 auto!important}',
+        '.login_page>.login_inputbox>.inner{max-width:320px!important}',
+        '.login_page .login_inputbox fieldset{min-width:0!important}',
+        '.login_page .login_inputbox input.int.id{margin-top:0!important}',
+        '.login_page .logon_option a{white-space:nowrap}',
+        'html.darkmode body:has(.login_wrap .content.login){background:#1c1c1e!important}',
+        'html.darkmode .login_wrap .content.login .login_page{background:#2c2c2e!important;border-color:#8996da!important}',
+        'html.darkmode .login_page>.login_inputbox{background:transparent!important;color:#eee!important}',
+        'html.darkmode .login_page .login_inputbox .int.bg{background:#1c1c1e!important;color:#fff!important}',
+        'html.darkmode .login_page .login_inputbox :is(label,.chk_ip,.logon_option a){color:#eee!important}'
       ].join('\n');
       (document.head || document.documentElement).appendChild(lst);
     }
@@ -76,6 +90,66 @@ enum PCMirror {
   var base = 'https://gall.dcinside.com' + (galType ? '/' + galType : '') + '/board';
   var listURL = base + '/lists/?id=' + encodeURIComponent(gid);      // HTML 안에 넣으므로 주소의 값을 그대로 쓰지 않음
   var writeURL = base + '/write/?id=' + encodeURIComponent(gid);
+
+  // 랭킹은 목록 주소를 쓰지만 별도의 반응형 화면이다. 목록 재구성과 PC 스타일 해제 전에
+  // 공식 패널 자체를 옮겨 rank.js가 등록한 클릭 처리와 로그인 상태별 내용을 보존한다.
+  if (isList && params.get('our_rank') === '1') {
+    var panel = document.querySelector('section.dgr-panel');
+    if (panel || document.querySelector('.gall_listwrap, .list_array_option')) {
+      var rankViewport = document.querySelector('meta[name="viewport"]') || document.head.appendChild(el('meta'));
+      rankViewport.name = 'viewport';
+      rankViewport.content = 'width=device-width,initial-scale=1,viewport-fit=cover';
+      var rankRoot = el('main');
+      rankRoot.id = 'dcapp-rank';
+      if (panel) {
+        rankRoot.appendChild(panel);
+        var login = document.querySelector('a.btn_top_loginout[href^="https://sign.dcinside.com/login"]');
+        if (login) {
+          var signIn = el('a');
+          signIn.href = login.href;
+          signIn.textContent = '로그인하고 내 순위 보기';
+          rankRoot.appendChild(signIn);
+        }
+      } else {
+        rankRoot.appendChild(el('p')).textContent = '이 갤러리에서는 현재 갤짱 랭킹을 제공하지 않아요.';
+      }
+      var all = el('a');
+      all.href = listURL;
+      all.textContent = '갤러리 목록 보기';
+      rankRoot.appendChild(all);
+      var rankStyle = el('style');
+      rankStyle.id = 'dcapp-rank-style';
+      rankStyle.textContent = [
+        'body>*:not(#dcapp-rank):not([id^="dcapp"]):not(script):not(style):not(link){display:none!important}',
+        'html,body{margin:0!important;width:auto!important;min-width:0!important;background:#f2f4fb!important}',
+        '#dcapp-rank{display:block;box-sizing:border-box;max-width:760px;margin:auto;padding:0 max(env(safe-area-inset-right),var(--dcapp-safe-r,0px)) calc(64px + env(safe-area-inset-bottom)) max(env(safe-area-inset-left),var(--dcapp-safe-l,0px));font:15px/1.5 system-ui}',
+        '#dcapp-rank>p{padding:14px;text-align:center;color:#29367c}',
+        '#dcapp-rank>a{display:block;margin:10px 12px;padding:13px 10px;border:1px solid #d5dbee;border-radius:14px;background:#fff;color:#29367c!important;font:600 15px/1.4 system-ui;text-align:center;text-decoration:none}',
+        '#dcapp-rank>a:active{opacity:.72}',
+        // 순위 칸은 글자만큼 늘리고 닉네임 칸이 남은 폭을 쓰도록 함
+        '#dcapp-rank .dgr-row{grid-template-columns:minmax(3em,max-content) minmax(0,1fr) clamp(57px,19vw,70px) clamp(65px,21vw,76px)}',
+        '#dcapp-rank .dgr-row>:first-child{white-space:nowrap;overflow-wrap:normal}',
+        'html.darkmode,html.darkmode body,html.darkmode #dcapp-rank .dgr-panel{background:#141416!important;color:#eee}',
+        'html.darkmode #dcapp-rank :is(h2,.dgr-body,.dgr-action button,.dgr-guide>div){background:#222225}',
+        'html.darkmode #dcapp-rank :is(.dgr-podium>div,.dgr-mine,.dgr-boundary){background:#303038}',
+        'html.darkmode #dcapp-rank :is(a,h2,h3,summary,.dgr-mine,.dgr-entry,.dgr-action button){color:#b9c4ff!important}',
+        'html.darkmode #dcapp-rank :is(.dgr-note,h2 small),html.darkmode #dcapp-rank>p{color:#c6c6ce}',
+        'html.darkmode #dcapp-rank a.dgr-write{color:white!important}',
+        'html.darkmode #dcapp-rank>a{background:#282831;border-color:#454555;color:#dce2ff!important}'
+      ].join('');
+      document.head.appendChild(rankStyle);
+      document.body.appendChild(rankRoot);
+      // 일반 목록과 달리 시스템 색상 대신 앱이 정한 html.darkmode를 사용한다.
+      function syncRankTheme() {
+        try { window.webkit.messageHandlers.dcapp.postMessage({type:'rankTheme'}); } catch (e) {}
+      }
+      syncRankTheme();
+      window.addEventListener('pageshow', function (e) { if (e.persisted) syncRankTheme(); });
+    }
+    // 접속 확인·오류 페이지에선 원래 안내 화면을 그대로 둔다.
+    document.documentElement.classList.add('dcapp-mirror-ready');
+    return;
+  }
 
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
@@ -291,6 +365,35 @@ enum PCMirror {
   }
 
   if (isList) {
+    // PC 원본은 미러 뒤에 숨겨지므로 화면 크기 대신 실제 탭과 같은 갤러리의 목적지를 확인.
+    var rankSelector = '.array_tab button[data-url], .array_tab a[href], button.our_rank_tab, a.our_rank_tab';
+    var lastRank;
+    function reportRank(force) {
+      var present = Array.prototype.some.call(document.querySelectorAll(rankSelector), function (tab) {
+        if (tab.closest('#dcapp-m, [hidden], [aria-hidden="true"]') || tab.disabled || tab.style.display === 'none') return false;
+        var raw = tab.getAttribute('data-url') || tab.getAttribute('href');
+        if (!raw) return false;
+        try {
+          var dest = new URL(raw, location.href);
+          return dest.origin === location.origin && dest.pathname.replace(/\/$/, '') === location.pathname.replace(/\/$/, '') &&
+            dest.searchParams.get('id') === gid && dest.searchParams.get('our_rank') === '1';
+        } catch (e) { return false; }
+      });
+      if (!force && present === lastRank) return;
+      lastRank = present;
+      try { window.webkit.messageHandlers.dcapp.postMessage({type:'galleryRank', page:location.href, present:present}); } catch (e) {}
+    }
+    reportRank(true);
+    window.addEventListener('pageshow', function () { reportRank(true); });
+    var rankTabs = document.querySelector('.list_array_option') || document.querySelector('.array_tab');
+    if (rankTabs) {
+      var rankObserver = new MutationObserver(function () { reportRank(false); });
+      rankObserver.observe(rankTabs, {
+        childList:true, subtree:true, attributes:true,
+        attributeFilter:['data-url','href','hidden','aria-hidden','disabled','class','style']
+      });
+      if (rankTabs.parentElement) rankObserver.observe(rankTabs.parentElement, {childList:true});
+    }
     var tabs = section('gall-lst-group grid');
     var rec = params.get('exception_mode') === 'recommend', ntc = params.get('exception_mode') === 'notice';
     tabs.innerHTML = '<div class="tab-basic"><ul class="tab-lst"><li class="' + (!rec && !ntc ? 'on' : '') + '"><a href="' + listURL + '">전체</a></li><li class="' + (rec ? 'on' : '') + '"><a href="' + listURL + '&exception_mode=recommend">개념글</a></li><li class="' + (ntc ? 'on' : '') + '"><a href="' + listURL + '&exception_mode=notice">공지</a></li></ul></div>';
@@ -462,7 +565,10 @@ enum PCMirror {
       var play = v.play(); if (play && play.catch) play.catch(function () {});
     });
     root.addEventListener('click', function () {});
-    thumbIn.querySelectorAll('[style*="width"]').forEach(function (n) { if (parseInt(n.style.width, 10) > 360) n.style.width = '100%'; });
+    thumbIn.querySelectorAll('[style*="width"]').forEach(function (n) {
+      if (/^(IMG|VIDEO)$/.test(n.tagName)) return;      // 사진은 늘리지 않음 (칸보다 크면 max-width가 줄임)
+      if (parseInt(n.style.width, 10) > 360) n.style.width = '100%';
+    });
     sec.querySelector('.btn-scrap').addEventListener('click', function () { click('.btn_snscrap'); });
 
     // 원본 첨부파일: .write_div 밖(.gallview_contents 안)에 있어 미러에서 빠졌음 → 본문 아래 접이식 목록으로. 링크는 앱이 받아 공유 시트로 넘김 (앱 안에서는 파일 응답이 막혀 링크만 누르면 아무 일도 없음)
@@ -1401,6 +1507,7 @@ enum PCMirror {
       closePCTurnstile();
       var ta = document.querySelector('#img_comment_div' + fno + ' textarea'); if (ta) ta.value = '';
       var st = imgState[fno] || (imgState[fno] = {}); st.open = true; st.loaded = true;
+      postApp('imgcmtok');
       queueImg();
     });
     function deleteImgComment(fno, cno) {

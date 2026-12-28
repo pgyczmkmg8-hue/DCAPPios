@@ -9,6 +9,8 @@ final class SessionKeeper: NSObject, WKHTTPCookieStoreObserver {
 
     /// 되살리기가 끝났는지. 그 전에는 저장하지 않음 (빈 저장소로 덮어쓰지 않게)
     private(set) var ready = false
+    /// 네트워크 프로세스를 다시 띄우며 쿠키를 옮겨 담는 동안은 저장하지 않음 (끝나면 다시 저장)
+    var paused = false { didSet { if oldValue, !paused { scheduleSave() } } }
     private var restoring: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     /// 켤 때 읽은 저장분 (그 뒤 페이지가 새 쿠키를 주면 키체인은 덮어써지므로 따로 들고 있음)
@@ -58,10 +60,11 @@ final class SessionKeeper: NSObject, WKHTTPCookieStoreObserver {
 
     /// 지금 웹뷰에 있는 디시 세션 쿠키를 저장 (없으면 저장한 것도 지움). 앱이 뒤로 갈 때도 부름
     func save() async {
-        guard ready else { return }
+        guard ready, !paused else { return }
         if unread { await readStored() }
         guard !unread else { return }
         let cookies = await store.allCookies().filter { Self.isDCSessionCookie($0) }
+        guard !paused else { return }      // 읽는 사이에 비워졌을 수 있음
         Self.write(cookies.isEmpty ? nil : Self.encode(cookies))
     }
 
