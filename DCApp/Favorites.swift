@@ -324,14 +324,17 @@ struct FavoritesView: View {
     @State private var renameText = ""
 
     private var section: LibrarySection { LibrarySection(rawValue: sectionRaw) ?? .visited }
+    private var showsRecap: Bool { galleryQuery.trimmingCharacters(in: .whitespaces).isEmpty }
+    private let cardInset: CGFloat = 16
+    private let cardRadius: CGFloat = 16
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 sectionTabs
-                if galleryQuery.trimmingCharacters(in: .whitespaces).isEmpty { recapRow }
+                if showsRecap { recapRow }
                 Group {
-                    if !galleryQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if !showsRecap {
                         GalleryFindResults(query: galleryQuery)    // 갤러리 검색 중
                     } else {
                         switch section {
@@ -342,6 +345,24 @@ struct FavoritesView: View {
                         case .written: WrittenList(kind: .post)
                         case .commented: WrittenList(kind: .comment)
                         }
+                    }
+                }
+                .overlay(alignment: .top) {
+                    // 목록을 위로 밀어도 배너 바로 아래의 두 모서리만 둥글게 유지한다.
+                    if showsRecap {
+                        GeometryReader { geo in
+                            let rect = CGRect(x: 0, y: 0, width: geo.size.width, height: cardRadius * 2)
+                            Path { path in
+                                path.addRect(rect)
+                                path.addPath(RoundedRectangle(cornerRadius: cardRadius, style: .continuous).path(in: rect))
+                            }
+                            .fill(Color(uiColor: .systemGroupedBackground), style: FillStyle(eoFill: true))
+                        }
+                            .frame(height: cardRadius)
+                            .clipped()
+                            .padding(.horizontal, cardInset)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
                 }
             }
@@ -393,12 +414,12 @@ struct FavoritesView: View {
             }
             .foregroundStyle(Color.primary)
             .padding(.horizontal, 14).padding(.vertical, 9)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(Rectangle())
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 16).padding(.bottom, 6)
+        .padding(.horizontal, cardInset).padding(.bottom, 10)
     }
 
     /// 탭 6개 — 옆으로 밀어서 넘김

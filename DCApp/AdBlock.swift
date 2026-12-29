@@ -62,6 +62,22 @@ enum AdBlock {
         return String(decoding: data, as: UTF8.self)
     }
 
+    // 나무위키는 디시 댓글 전송 중의 일시 정지와 무관하다. 첫 요청 전에 컴파일까지 기다린다.
+    static func prepareNamu(_ controller: WKUserContentController) async {
+        guard enabled else { return }
+        if compiled == nil {
+            do {
+                compiled = try await WKContentRuleListStore.default().compileContentRuleList(
+                    forIdentifier: identifier, encodedContentRuleList: rulesJSON)
+            } catch {
+                print("[AdBlock] 나무위키 규칙 준비 실패: \(error)")
+            }
+        }
+        guard enabled else { return }
+        for list in AdFilterStore.shared.ruleLists { controller.add(list) }
+        if let compiled { controller.add(compiled) }
+    }
+
     /// 웹뷰에 차단 규칙 적용 (끄면 빼기). 처음 한 번은 규칙을 컴파일함
     static func apply(to controller: WKUserContentController) {
         controller.removeAllContentRuleLists()

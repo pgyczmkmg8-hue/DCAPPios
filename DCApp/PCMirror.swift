@@ -537,6 +537,8 @@ enum PCMirror {
     var subj = t(head.querySelector('.title_headtext')), title = t(head.querySelector('.title_subject'));
     var gallog = w.uid ? 'https://gallog.dcinside.com/' + w.uid : '';
     var sec = section('grid');
+    // 글 제목 위에는 구역 사이의 기본 여백(4px)이 필요 없다.
+    sec.style.setProperty('margin-top', '0', 'important');
     sec.innerHTML = '<div class="gallview-tit-box"><span class="tit">' + esc((subj ? subj + ' ' : '') + title) + '</span><div class="btm"><ul class="ginfo2"><li><div class="ginfo-area"><button type="button" class="nick">' + esc(w.nick) + '</button>' +
       (w.ip ? '<span class="ip">(' + esc(w.ip) + ')</span>' : '') + (w.uid ? '<a href="' + gallog + '">' + w.icon + '<span class="blockCommentId" style="display:none" data-info="' + esc(w.uid) + '"></span></a>' : '') +
       '</div></li><li>' + esc(date) + '</li></ul><div class="rt"><button type="button" class="btn-scrap"><em class="blind">스크랩</em></button>' + (gallog ? '<a href="' + gallog + '" class="btn btn-line-gray">갤로그 가기</a>' : '') + '</div></div></div>' +
@@ -1027,7 +1029,23 @@ enum PCMirror {
           }
           function ours(opt) { return opt && String(opt.url).indexOf(kind.url) >= 0; }
           // 한 번에 보낸 더블콘을 디시가 받지 않음 → 디시 화면과 같은 두 단계로 다시 보냄
-          var requested = false;
+          var requested = false, activeRequest = null;
+          // 더블콘 재시도 전에 차단을 구별한다. 실제 VPN 사용 여부는 앱의 IPBlock이 판정한다.
+          function ipNotice(value) {
+            if (kind.url !== '/dccon/insert_icon' || !value) return '';
+            var text = String(value).trim();
+            if (text.charAt(0) === '{') {
+              try {
+                var data = JSON.parse(text);
+                text = [data.msg, data.message, data.reason, data.error, data.result, data.data]
+                  .filter(function (v) { return typeof v === 'string'; }).join(' ') || text;
+              } catch (e) {}
+            }
+            text = text.replace(/<[^>]*>/g, ' ').replace(/&nbsp;|\s+/gi, ' ').trim();
+            var title = text.search(/\[통신사\s*IP 제한\]/i);
+            if (title >= 0) return text.slice(title, title + 1000);
+            return /통신사\s*(?:IP|아이피)|(?:\bIP\b|아이피)\s*(?:차단|제한|금지|불가)|VPN\s*IP/i.test(text) ? text.slice(0, 1000) : '';
+          }
           function canFallback() { return requested && o.first && o.resume && !o.twoStep; }
           function fallback() {
             var next = Object.assign({}, o, { resume: false, twoStep: true });
@@ -1036,6 +1054,8 @@ enum PCMirror {
           // 디시가 안내창으로 알려 주는 실패는 문구를 앱에 돌려줌
           window.alert = function (msg) {
             msg = String(msg);
+            var blocked = ipNotice(msg) || ipNotice(activeRequest && activeRequest.responseText);
+            if (blocked) return done('err:' + blocked);
             if (msg.indexOf('사람인지') >= 0) {
               // 더블콘: 첫 번째를 이미 디시가 받았으면 두 번째만 이어서 보냄 (처음부터 다시 하면 확인 토큰이 또 첫 번째에 쓰여 끝없이 확인을 요구함)
               var again = placed && placed.firstDone && placed.firstDone() ? Object.assign({}, o, { resume: true }) : o;
@@ -1051,9 +1071,15 @@ enum PCMirror {
           };
           $(document).on('ajaxSend.dcapprun', function (e, xhr, opt) {
             if (!ours(opt)) return;
+            activeRequest = xhr;
             requested = true;
             clearTimeout(timer);
             timer = setTimeout(function () { done('err:디시가 응답하지 않아요'); }, 20000);
+          });
+          $(document).on('ajaxError.dcapprun', function (e, xhr, opt) {
+            if (!ours(opt)) return;
+            var blocked = ipNotice(xhr.responseText);
+            if (blocked) done('err:' + blocked);
           });
           $(document).on('ajaxSuccess.dcapprun', function (e, xhr, opt) {
             if (!ours(opt)) return;
@@ -1069,7 +1095,9 @@ enum PCMirror {
               postApp('cmtok');
               done('sent');
             } else if (res.indexOf('false||captcha') !== 0) {
-              if (canFallback()) fallback(); else done('err:디시 응답: ' + (res.slice(0, 80) || '비어 있음'));
+              var blocked = ipNotice(res);
+              if (blocked) done('err:' + blocked);
+              else if (canFallback()) fallback(); else done('err:디시 응답: ' + (res.slice(0, 80) || '비어 있음'));
             }
           });
           timer = setTimeout(function () { done('err:' + kind.name + ' 등록 요청이 시작되지 않았어요'); }, 25000);

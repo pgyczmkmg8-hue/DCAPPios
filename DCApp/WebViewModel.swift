@@ -346,6 +346,7 @@ final class WebViewModel: NSObject, ObservableObject {
         }
         startAlarmPolling()
         observePosted()
+        webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(listPanChanged(_:)))
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -1019,7 +1020,7 @@ final class WebViewModel: NSObject, ObservableObject {
         }
         // 다른 글로 넘어가는 중이면 옛 페이지는 화면 정리만 하게 함(late) — 알림·작성 기록은 앱이 함 (두 번 기록되지 않게)
         let delivered = await deliverCommentResult(id, result, late: !samePost)
-        if result.succeeded { releaseVPNAfterPost() }
+        if result.succeeded { submissionSucceeded() }
         if delivered && samePost {      // 화면 처리(입력창 닫기·목록 새로 받기·실패 안내·429 재시도)는 페이지가 함
             if !result.succeeded, IPBlock.matches(result.failureCause) { handleIPBlock(result.failureCause, .comment) }
             else if result.rejected { showToast("댓글이 등록되지 않았어요\n다시 등록을 눌러 주세요") }
@@ -1224,7 +1225,12 @@ final class WebViewModel: NSObject, ObservableObject {
             s.sending = false
             if r.hasPrefix("err:") {
                 let msg = String(r.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
-                showToast(msg.isEmpty ? "디시콘을 올리지 못했어요" : msg, seconds: 6)
+                // PC 디시콘은 pcRun이 alert를 가로채므로 WKUIDelegate까지 오지 않는다.
+                if IPBlock.matches(msg) {
+                    handleIPBlock(msg, .comment)
+                } else {
+                    showToast(msg.isEmpty ? "디시콘을 올리지 못했어요" : msg, seconds: 6)
+                }
             } else if r == "gone" {
                 showToast("댓글 칸을 못 찾았어요. 댓글을 다시 눌러 주세요")
             } else {
@@ -1292,6 +1298,63 @@ final class WebViewModel: NSObject, ObservableObject {
     }
     func goForward() { webView.goForward() }
     func reload() { webView.reload() }
+
+    var onSubmissionSuccess: (() -> Void)?
+    private var listRefreshTask: Task<Void, Never>?
+    private var listRestore: (navigation: WKNavigation, url: URL, y: CGFloat)?
+
+    @objc private func listPanChanged(_ pan: UIPanGestureRecognizer) {
+        if pan.state == .began { listRestore = nil }
+    }
+
+    // 댓글 응답과 cmtok가 연달아 와도 한 번만 갱신한다. 이동·드래그 중에는 시작하지 않는다.
+    func refreshSplitList() {
+        guard isSplitListPane, isGalleryListPage, let url = webView.url, Self.isListURL(url) else { return }
+        listRefreshTask?.cancel()
+        listRefreshTask = Task { @MainActor [weak self] in
+            for _ in 0..<50 {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, let self, self.isSplitListPane, self.webView.url == url,
+                      self.nativeWrite == nil, !self.pendingNavIsPost else { return }
+                let sv = self.webView.scrollView
+                guard !self.webView.isLoading, !sv.isTracking, !sv.isDragging, !sv.isDecelerating else { continue }
+                let y = self.listRestore.flatMap { $0.url == url ? $0.y : nil } ?? sv.contentOffset.y
+                if let nav = self.webView.reloadFromOrigin() { self.listRestore = (nav, url, y) }
+                return
+            }
+        }
+    }
+
+    private func restoreSplitList(_ navigation: WKNavigation?) {
+        guard let saved = listRestore, saved.navigation === navigation else { return }
+        Task { @MainActor [weak self] in
+            // 미러와 필터가 적용되며 높이가 달라진다. 그 사이 손으로 움직이면 즉시 중단.
+            var lastApplied: CGFloat?
+            for ms in [0, 100, 300, 500] {
+                try? await Task.sleep(for: .milliseconds(ms))
+                guard let self, self.listRestore?.navigation === saved.navigation else { return }
+                let sv = self.webView.scrollView
+                guard self.isSplitListPane, self.webView.url == saved.url,
+                      !sv.isTracking, !sv.isDragging, !sv.isDecelerating else {
+                    self.listRestore = nil
+                    return
+                }
+                let low = -sv.adjustedContentInset.top
+                let high = max(low, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+                // 키보드·휠 등 pan 없이 위치를 바꾼 경우도 보호한다.
+                if let lastApplied, abs(sv.contentOffset.y - min(high, max(low, lastApplied))) > 1 {
+                    self.listRestore = nil
+                    return
+                }
+                let y = min(high, max(low, saved.y))
+                if abs(sv.contentOffset.y - y) > 0.5 {
+                    sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: y), animated: false)
+                }
+                lastApplied = y
+            }
+            if self?.listRestore?.navigation === saved.navigation { self?.listRestore = nil }
+        }
+    }
 
     /// 더 많이 끌어 iOS 새로고침 표시(톱니바퀴)가 걸린 경우: 톱니바퀴와 그 여백은 바로 거둠
     /// (불러오는 중인 것은 필터 버튼의 링과 제목 옆 표시가 알려 줌). 이미 위에서 새로고침했으면 한 번 더 하지 않음
@@ -1368,6 +1431,7 @@ final class WebViewModel: NSObject, ObservableObject {
     var isSplitListPane = false {
         didSet {
             guard oldValue != isSplitListPane else { return }
+            if !isSplitListPane { listRefreshTask?.cancel(); listRestore = nil }
             installUserScript()
             pushDuoFlags()
         }
@@ -1978,7 +2042,12 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 지금 보고 있는 글의 작성자 정보 (글 보기 화면이 아니면 nil)
     func articleAuthor() async -> BlockRequest? {
-        guard let dict = await call("return window.__dcapp ? window.__dcapp.articleAuthor() : null;") as? [String: Any]
+        // 이동 중에는 웹뷰 주소가 새 글을 가리켜도 실행 중인 문서는 이전 글일 수 있다.
+        guard let key = webView.url.flatMap(PostKey.from),
+              let result = await call("return window.__dcapp ? {href: location.href, author: window.__dcapp.articleAuthor()} : null;") as? [String: Any],
+              let href = result["href"] as? String, let page = URL(string: href),
+              PostKey.from(page) == key, webView.url.flatMap(PostKey.from) == key,
+              let dict = result["author"] as? [String: Any]
         else { return nil }
         let r = BlockRequest(dict)
         return (r.userID.isEmpty && r.ip.isEmpty && r.nick.isEmpty) ? nil : r
@@ -2138,6 +2207,7 @@ final class WebViewModel: NSObject, ObservableObject {
         guard let url = webView.url, url.host == "gall.dcinside.com", url.path.contains("/board/lists"),
               let g = Gallery.parse(url), DCGalleryID.bare(g.id) == id,
               (g.kind == .mini ? "mini" : (g.kind == .person ? "person" : "board")) == section else { return }
+        if isSplitListPane { refreshSplitList(); return }
         // 디시 목록에 바로 안 보일 수 있어 두 번까지 다시 확인
         for wait in [0, 2, 4] {
             try? await Task.sleep(for: .seconds(wait))
@@ -3486,7 +3556,7 @@ final class WebViewModel: NSObject, ObservableObject {
             bg.end()
             switch finalOutcome {
             case .success(let url):
-                releaseVPNAfterPost()
+                submissionSucceeded(refreshList: false) // postedNotification에서 처리
                 if let d = DraftStore.shared.drafts.first(where: { $0.id == heldDraft }) { DraftStore.shared.remove(d) }
                 let section = gid.hasPrefix("mi$") ? "mini" : (gid.hasPrefix("pr$") ? "person" : "board")
                 let target = url.map { Self.fixSection($0, from: writeURL) } ?? Self.galleryListURL(for: gid, writeURL: writeURL)
@@ -4244,7 +4314,8 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 글·댓글 등록이 끝남 → IP 차단 때문에 켠 VPN이면 끔 (직접 켠 VPN은 그대로).
     /// 다른 화면에서 보내는 중이거나 쓰고 있는 글이 있으면 그것이 끝난 다음에
-    private func releaseVPNAfterPost() {
+    private func submissionSucceeded(refreshList: Bool = true) {
+        if refreshList { onSubmissionSuccess?() }
         AppTunnelManager.shared.releaseAfterPost(
             busy: { Self.live.allObjects.contains { m in m.isSendingAnything || (m.nativeWrite.map { !$0.closing } ?? false) } },
             loading: { Self.live.allObjects.contains { $0.webView.isLoading } },
@@ -4499,7 +4570,9 @@ final class WebViewModel: NSObject, ObservableObject {
                 guard let u = webView.url, Gallery.parse(u) != nil, PostKey.from(u) == nil else { return }
                 if let href = await call("return window.__dcapp ? window.__dcapp.findPostByTitle(t) : null;", ["t": t]) as? String,
                    let url = URL(string: href), openWrittenPost?(url) == true { return }
-                if attempt == 2 { reload() }      // 목록에 아직 없으면 새로고침해서 다시 찾음
+                if attempt == 2 {      // 목록에 아직 없으면 새로고침해서 다시 찾음
+                    if isSplitListPane { refreshSplitList() } else { reload() }
+                }
             }
         }
     }
@@ -5169,7 +5242,7 @@ extension WebViewModel: WKScriptMessageHandler {
                 if accepted != true, let send = webSends.removeValue(forKey: id) { AppTunnelManager.shared.endSend(send) }
             }
         case "imgcmtok":   // PC 화면의 사진 댓글 등록 성공
-            releaseVPNAfterPost()
+            submissionSucceeded()
         case "vpnsent":
             if let id = body["id"] as? String, let send = webSends.removeValue(forKey: id) { AppTunnelManager.shared.endSend(send) }
         case "listfilter":   // 말머리 줄 맨 왼쪽 깔때기 버튼 → 게시물 필터 시트
@@ -5430,7 +5503,7 @@ extension WebViewModel: WKScriptMessageHandler {
             if let k = lastSubmitDraftKey { CommentDraftStore.remove(k); lastSubmitDraftKey = nil }
             if let k = commentCompose?.draftKey { CommentDraftStore.remove(k) }
             sentComposer = nil
-            releaseVPNAfterPost()
+            submissionSucceeded()
             commentCarry = nil
             if commentCompose != nil { withAnimation(.easeOut(duration: 0.2)) { commentCompose = nil } }
             let moving = heldNavigation != nil      // 등록 중에 누른 이동이 있으면 새로고침하지 않고 그리로 감
@@ -5753,6 +5826,7 @@ extension WebViewModel: WKNavigationDelegate {
 
     /// 다른 페이지로 가거나 새로고침 시작 → 꺼 둔 광고 차단 다시 켜기 (새 페이지는 차단된 채로 불러옴)
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if listRestore?.navigation !== navigation { listRestore = nil }
         if isDetailPane { armTransitionCover(timeout: 0.7) }
         // 원격 필터(백그라운드 갱신)가 새로 적용됐으면 이 웹뷰에도 새 차단 규칙을 붙임
         if AdFilterStore.shared.version != appliedFilterVersion {
@@ -5821,6 +5895,7 @@ extension WebViewModel: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        restoreSplitList(navigation)
         if webView === self.webView { WebViewContainer.heal(self) }
         clearTransitionCover()
         endRefreshing()
@@ -5963,7 +6038,7 @@ extension WebViewModel: WKNavigationDelegate {
                 keepNativeWrite(s, writeURL: lastWriteURL)
                 showToast("등록하지 않았어요. 쓰던 글은 임시저장에 있어요")
             } else if s.submitting {
-                releaseVPNAfterPost()
+                submissionSucceeded()
                 DraftStore.shared.removeAuto(galleryID: s.galleryID)   // 등록됨 → 자동 저장본 지움
                 Self.suspendedWrites[s.galleryID] = nil
                 if s.quick, let list = s.quickListURL {
@@ -6043,6 +6118,7 @@ extension WebViewModel: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if listRestore?.navigation === navigation { listRestore = nil }
         clearTransitionCover()
         endRefreshing()
         if retryNativeRecoveryIfNeeded(error) { return }
@@ -6054,6 +6130,7 @@ extension WebViewModel: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if listRestore?.navigation === navigation { listRestore = nil }
         clearTransitionCover()
         endRefreshing()
         if retryNativeRecoveryIfNeeded(error) { return }

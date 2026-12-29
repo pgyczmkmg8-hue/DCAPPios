@@ -75,6 +75,10 @@ final class AppRouter: ObservableObject {
         mainBrowser = WebViewModel(url: DC.home)
         detailBrowser = WebViewModel(url: URL(string: "about:blank")!)
         detailBrowser.isDetailPane = true
+        detailBrowser.onSubmissionSuccess = { [weak self] in
+            guard let self, self.splitActive else { return }
+            self.mainBrowser.refreshSplitList()
+        }
         // 오른쪽 글 화면의 '글목록' 버튼 → 왼쪽 목록을 그 갤러리 목록으로 (이미 그 갤러리 목록이면 그대로 둠)
         detailBrowser.showListInMain = { [weak self] url in
             guard let self else { return }
@@ -87,7 +91,11 @@ final class AppRouter: ObservableObject {
             guard let self, self.splitActive || self.singleUsesDetail, let g = Gallery.parse(url) else { return false }
             let list = Gallery(galleryID: g.id, name: g.id, kind: g.kind).url
             self.suppressDetailClearUntil = Date().addingTimeInterval(2.0)
-            self.mainBrowser.load(list)
+            // 같은 갤러리는 성공 콜백에서 현재 검색·말머리·페이지 그대로 갱신한다.
+            if !self.splitActive || !self.mainBrowser.isGalleryListPage ||
+                WebViewModel.headGalleryKey(self.mainBrowser.webView.url) != WebViewModel.headGalleryKey(url) {
+                self.mainBrowser.load(list)
+            }
             if self.singleUsesDetail {
                 // 접은 화면: 고친 글은 그대로 다시, 새 글이면 목록 화면으로
                 if let modify { self.detailBrowser.load(modify) } else { self.closeSingleDetail() }
@@ -609,7 +617,15 @@ struct RootView: View {
     /// 분할 경계: 저장한 비율과, 조절 중인 값('완료' 전에는 저장하지 않음)
     @AppStorage(SplitRatio.key, store: Profile.defaults) private var splitRatio = SplitRatio.standard
     @State private var splitDraft: Double?
-    private func shownSplitRatio(_ total: CGFloat) -> Double { SplitRatio.clamped(splitDraft ?? splitRatio, total: total) }
+    @State private var bookFold = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var centerOnFold: Bool {
+        bookFold && !display.outerDisplay && isSplit && !router.splitAdjusting &&
+            !router.isGallogFullScreen && !homeFull
+    }
+    private func shownSplitRatio(_ total: CGFloat) -> Double {
+        SplitRatio.clamped(centerOnFold ? 0.5 : (splitDraft ?? splitRatio), total: total)
+    }
     /// 조절 중에는 홈 전체 폭을 풀어 두 칸이 보이게
     private var homeFull: Bool { router.homeFullWidth && !router.splitAdjusting }
 
@@ -700,6 +716,7 @@ struct RootView: View {
                     }
                 }
                 .frame(width: total, height: geo.size.height, alignment: .topLeading)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: centerOnFold)
                 // 키보드가 올라오면 이 영역이 키보드 윗변까지로 줄어드는데, 아래를 잘라 버리면 댓글 입력창의 어두운 막·배경이 키보드 아래까지 못 내려가 흰 바탕이 보임
                 // → 위·좌·우만 자르고 아래는 길게 열어 둠
                 .mask(Rectangle().padding(.bottom, -1200).padding(.top, statusRowBleed))
@@ -789,7 +806,7 @@ struct RootView: View {
         .keepsTopStatusBar()
         .modifier(DuoStatusBarBackdrop(enabled: !compactMode))
         .animation(.spring(duration: 0.35), value: compactMode)
-        .background { HingeProbe().allowsHitTesting(false) }   // 듀오가 접혔는지(바깥 디스플레이) 감지
+        .background { HingeProbe(bookFold: $bookFold).allowsHitTesting(false) }
         .onChangeCompat(of: router.sheet) { _, new in
             // 웹 화면의 키보드가 열려 있는 채로 시트가 올라오면 키보드 내려가는 동작과 시트 전환이 겹쳐 느려지므로, 시트를 띄울 때 먼저 키보드를 내림
             if new != nil { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }

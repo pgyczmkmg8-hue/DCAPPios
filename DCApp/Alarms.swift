@@ -37,6 +37,22 @@ struct AlarmItem: Codable, Identifiable, Hashable {
     }
 }
 
+/// 컨트롤바의 메뉴와 접힌 버튼이 같은 읽음 상태를 구독한다.
+struct ControlUnreadDot: View {
+    @ObservedObject private var alarms = AlarmStore.shared
+
+    var body: some View {
+        if alarms.unreadCount > 0 {
+            Circle()
+                .fill(Color(red: 1, green: 0.16, blue: 0.2))
+                .overlay(Circle().strokeBorder(.white, lineWidth: 1.25))
+                .frame(width: 10, height: 10)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 @MainActor
 final class AlarmStore: ObservableObject {
     static let shared = AlarmStore()

@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 import Combine
 
 /// 앱 테마 (설정 → 앱 → 테마). 상단바 색, 강조색(하단 바 선택 등), 웹페이지 속 디시 파란색 계열을 바꿀 색
@@ -494,7 +495,6 @@ struct BrowserView: View {
     @EnvironmentObject private var router: AppRouter
     @ObservedObject private var autoImages = AutoImageStore.shared
     @ObservedObject private var savedPosts = SavedPostStore.shared
-    @ObservedObject private var alarms = AlarmStore.shared
     @ObservedObject private var hwKeyboard = HardwareKeyboard.shared
     @ObservedObject private var fonts = FontStore.shared
     @AppStorage("compactMode", store: Profile.defaults) private var compactMode = false
@@ -1520,6 +1520,18 @@ struct BrowserView: View {
         // 뷰 타입이 너무 깊게 중첩되면 실행하자마자 스택이 넘쳐 튕김 → 단계마다 AnyView로 끊음
         // (알림은 가장 위 층 layer8에서 그림 — 댓글 입력창에 가려지지 않게)
         AnyView(layer2)
+            // 접히면 사라지는 버튼 대신 항상 남는 화면에서 목록 선택창을 표시한다.
+            .confirmationDialog("무엇을 할까요?", isPresented: $showBlockMemoChoice, titleVisibility: .visible) {
+                Button("차단할 유저 고르기") {
+                    model.setBlockPickMode(true)
+                    model.showToast("차단할 글이나 댓글의 작성자를 탭하세요")
+                }
+                Button("메모할 유저 고르기") {
+                    model.setMemoPickMode(true)
+                    model.showToast("메모할 글이나 댓글의 작성자를 탭하세요")
+                }
+                Button("취소", role: .cancel) {}
+            }
             .onChangeCompat(of: commentComposerOpen) { _, open in
                 guard showsMenuButton else { return }
                 if open {
@@ -2540,13 +2552,8 @@ struct BrowserView: View {
         } else {
             list.append(FanItem(id: "more", title: "설정", icon: "ellipsis") { showFanMore = true })
         }
-        list.append(FanItem(id: "block", title: "차단·메모", icon: "hand.raised", selected: model.isBlockPickMode || model.isMemoPickMode) {
-            if model.isBlockPickMode || model.isMemoPickMode {
-                model.setBlockPickMode(false); model.setMemoPickMode(false)
-            } else {
-                showBlockMemoChoice = true
-            }
-        })
+        list.append(FanItem(id: "block", title: "차단·메모", icon: "hand.raised",
+                            selected: pickingBlockMemo, action: openBlockMemo))
         let splitPost: WebViewModel? = (router.splitActive && detailPane.url.flatMap(PostKey.from) != nil) ? detailPane : nil
         if let target = splitPost ?? (isPostPage ? model : nil) {
             list.append(FanItem(id: "keep", title: "보관함", icon: "folder.badge.plus") { Task { await target.savePost() } })
@@ -2636,6 +2643,7 @@ struct BrowserView: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             } label: {
                 collapsedIcon("square.grid.2x2")
+                    .overlay(alignment: .topTrailing) { ControlUnreadDot().padding(5) }
             }
         }
         .buttonStyle(.plain)
@@ -2900,30 +2908,48 @@ struct BrowserView: View {
         }
     }
 
+    // 분할 컨트롤바는 목록 쪽에서 그리지만 글 작성자의 메뉴는 글 웹뷰에 띄운다.
+    private var blockMemoTarget: WebViewModel {
+        if router.splitActive, !router.isGallogFullScreen, !fullWidthSplitBar,
+           detailPane.webView.url.flatMap(PostKey.from) != nil { return detailPane }
+        return model
+    }
+
+    private var pickingBlockMemo: Bool {
+        let target = blockMemoTarget
+        return target.isBlockPickMode || target.isMemoPickMode
+    }
+
+    private func openBlockMemo() {
+        let target = blockMemoTarget
+        if pickingBlockMemo {
+            target.setBlockPickMode(false)
+            target.setMemoPickMode(false)
+            return
+        }
+        guard let key = target.webView.url.flatMap(PostKey.from) else {
+            showBlockMemoChoice = true
+            return
+        }
+        Task { @MainActor in
+            let author = await target.articleAuthor()
+            // 작성자를 읽는 동안 다른 글로 이동하거나 분할이 바뀌면 이전 글의 메뉴를 띄우지 않는다.
+            guard blockMemoTarget === target, let url = target.webView.url,
+                  PostKey.from(url) == key, target.blockRequest == nil else { return }
+            guard var request = author else {
+                target.showToast("글 작성자 정보를 읽지 못했어요. 글이 열린 뒤 다시 눌러 주세요")
+                return
+            }
+            request.pageURL = url
+            target.blockRequest = request
+        }
+    }
+
     /// 컨트롤바 둘째 칸 (설정 ⋮ 다음)
     @ViewBuilder
     private var extraBarItems: some View {
-        // 차단·메모: 누르면 무엇을 할지 고르고, 작성자를 탭해서 고름 (차단 모드·메모 모드 중이면 누르면 끔)
         barItem("hand.raised", "hand.raised.fill", "차단·메모",
-                selected: model.isBlockPickMode || model.isMemoPickMode) {
-            if model.isBlockPickMode || model.isMemoPickMode {
-                model.setBlockPickMode(false)
-                model.setMemoPickMode(false)
-            } else {
-                showBlockMemoChoice = true
-            }
-        }
-        .confirmationDialog("무엇을 할까요?", isPresented: $showBlockMemoChoice, titleVisibility: .visible) {
-            Button("차단할 유저 고르기") {
-                model.setBlockPickMode(true)
-                model.showToast("차단할 글이나 댓글의 작성자를 탭하세요")
-            }
-            Button("메모할 유저 고르기") {
-                model.setMemoPickMode(true)
-                model.showToast("메모할 글이나 댓글의 작성자를 탭하세요")
-            }
-            Button("취소", role: .cancel) {}
-        }
+                selected: pickingBlockMemo, action: openBlockMemo)
         // 빈 한 자리: 글 보기(분할화면 오른쪽에 글이 열린 경우 포함)면 보관함, 갤러리 목록이면 즐겨찾기, 그 밖에는 새로고침
         let splitPostTarget: WebViewModel? = (router.splitActive && detailPane.url.flatMap(PostKey.from) != nil) ? detailPane : nil
         if let postTarget = splitPostTarget ?? (isPostPage ? model : nil) {
@@ -3004,12 +3030,7 @@ struct BrowserView: View {
             barItem("square.stack", "square.stack.fill", "메뉴", selected: false) {
                 router.sheet = .library
             }
-            .overlay(alignment: .top) {
-                // 안 읽은 알림이 있으면 빨간 점 (갤러리 창 → 알림 탭)
-                if alarms.unreadCount > 0 {
-                    Circle().fill(.red).frame(width: 8, height: 8).offset(x: 12, y: 6).allowsHitTesting(false)
-                }
-            }
+            .overlay(alignment: .top) { ControlUnreadDot().offset(x: 11, y: 5) }
         case .recommend:
             // 글 보기 + 가로 바 + 분할 화면 아님 → 개념글 자리에 댓글작성 (앱 댓글 입력창)
             if isPostPage && !usesSideBar && !router.splitActive && splitListWidth == nil {

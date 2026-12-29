@@ -168,6 +168,9 @@ struct SwipeBar: View {
                     }
                 }
                 .frame(height: 24)
+                .overlay {
+                    if item.id == "gallery" { ControlUnreadDot().offset(x: 11, y: -9) }
+                }
                 if !vertical || length >= 46 {
                     Text(item.title).font(.system(size: 9.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
                 }
@@ -217,6 +220,9 @@ struct SwipeBar: View {
             .modifier(SwipeBarGlass())
             .contentShape(Circle())
             .modifier(ButtonLiftHighlight(active: liftStart != nil))
+            .overlay(alignment: .topTrailing) {
+                if !open { ControlUnreadDot().padding(5) }
+            }
             .accessibilityLabel(open ? "컨트롤바 닫기" : "컨트롤바 열기")
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("swipeButton")

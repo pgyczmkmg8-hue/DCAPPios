@@ -71,15 +71,17 @@ final class NamuSuggestBridge: NSObject, ObservableObject, WKNavigationDelegate 
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
-        AdBlock.apply(to: config.userContentController)
     }
 
     /// 대문을 한 번만 연다. 사이트 스크립트가 도는 동안만 화면에 붙임 (끝나면 떼어냄 — 남겨 두면 좌상단에 흐린 잔상이 보임)
     func prepare() {
         guard !started else { return }
         started = true
-        attachHidden()
-        webView.load(URLRequest(url: URL(string: "https://namu.wiki/")!))
+        Task { @MainActor in
+            await AdBlock.prepareNamu(webView.configuration.userContentController)
+            attachHidden()
+            webView.load(URLRequest(url: URL(string: "https://namu.wiki/")!))
+        }
     }
 
     /// 창에 붙이되 완전히 투명하게 (알파 0, 터치 안 받음). 이미 붙어 있으면 그대로
