@@ -18,6 +18,16 @@
       "versions": [
         {
           "version": "0.14.5",
+          "buildVersion": "3",
+          "date": "2026-12-29",
+          "localizedDescription": "보안 코드 OCR 영문 소문자·숫자·한글 외 문자 제거, 캡차 글자 영역 크롭과 320px 입력으로 PaddleOCR 개선, 보안 코드 입력칸 전체 지우기(×) 버튼 추가",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.14.5.3/DCApp.0.14.5.3.ipa",
+          "size": 26171903,
+          "minOSVersion": "16.0",
+          "sha256": "3aba8a4f18495b258f90bafb04815f24347c2e129b4a00f409e648f56c68593f"
+        },
+        {
+          "version": "0.14.5",
           "buildVersion": "2",
           "date": "2026-12-29",
           "localizedDescription": "보안 코드 OCR에서 영문 소문자·숫자·한글만 남기고 한자·기타 문자 제거, 캡차 글자 영역 크롭과 320px 입력으로 PaddleOCR 인식 개선",
