@@ -187,7 +187,43 @@ nonisolated enum CaptchaOCR {
         }
         guard let result else { return nil }
         let cleaned = sanitize(result)
-        return cleaned.isEmpty ? nil : cleaned
+        guard !cleaned.isEmpty else { return nil }
+        if let cg = image.cgImage { return refineLatinOrientations(cleaned, cg: cg) }
+        return cleaned
+    }
+
+    /// p/d/b/q는 속 빈 부분과 기둥 위치로 구분 (p=아래 왼쪽 기둥, q=아래 오른쪽, b=위 왼쪽, d=위 오른쪽)
+    private static func refineLatinOrientations(_ text: String, cg: CGImage) -> String {
+        guard let (ink, w, h) = maskPixels(cg, lumTh: 130) else { return text }
+        let (boxes, _) = groups(ink, w, h)
+        guard boxes.count == text.count else { return text }
+        var chars = Array(text)
+        for (i, ch) in chars.enumerated() where "pdbq".contains(ch) {
+            let (x0, y0, x1, y1) = boxes[i]
+            let bw = x1 - x0, bh = y1 - y0
+            guard bw >= 4, bh >= 8 else { continue }
+            let band = max(1, Int(Double(bh) * 0.18))
+            var tMin = x1, tMax = -1, bMin = x1, bMax = -1
+            for y in y0..<min(y1, y0 + band) {
+                for x in x0..<x1 where ink[y * w + x] { if x < tMin { tMin = x }; if x > tMax { tMax = x } }
+            }
+            for y in max(y0, y1 - band)..<y1 {
+                for x in x0..<x1 where ink[y * w + x] { if x < bMin { bMin = x }; if x > bMax { bMax = x } }
+            }
+            guard tMax >= tMin, bMax >= bMin else { continue }
+            let tSpan = Double(tMax - tMin + 1) / Double(bw)
+            let bSpan = Double(bMax - bMin + 1) / Double(bw)
+            let tNarrow = tSpan < 0.5, bNarrow = bSpan < 0.5
+            guard tNarrow != bNarrow else { continue }
+            if tNarrow {
+                let center = Double((tMin + tMax) / 2 - x0) / Double(max(1, bw - 1))
+                chars[i] = center < 0.5 ? "b" : "d"
+            } else {
+                let center = Double((bMin + bMax) / 2 - x0) / Double(max(1, bw - 1))
+                chars[i] = center < 0.5 ? "p" : "q"
+            }
+        }
+        return String(chars)
     }
 
     static func expectedGlyphCount(_ cg: CGImage) -> Int {
