@@ -115,7 +115,11 @@ nonisolated enum PaddleOCR {
         for ch in s {
             if ch.isWhitespace { continue }
             if ch == "×" || ch == "✕" || ch == "╳" { out.append("x"); continue }
-            if ch.isLetter || ch.isNumber { out.append(ch) }
+            if ch.isLetter {
+                out += ch.lowercased()
+            } else if ch.isNumber {
+                out.append(ch)
+            }
         }
         return out
     }

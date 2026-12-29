@@ -140,18 +140,33 @@ nonisolated enum CaptchaOCR {
     }
 
     static let modelKey = "machuplugin001OCRModel"
+    static let minLenKey = "machuplugin001OCRMinLen"
+    static let maxLenKey = "machuplugin001OCRMaxLen"
     static var selectedModel: String { Profile.defaults.string(forKey: modelKey) ?? "auto" }
+    static var autoLengthRange: ClosedRange<Int> {
+        let lo = max(1, min(12, Profile.defaults.object(forKey: minLenKey) as? Int ?? 1))
+        let hi = max(lo, min(12, Profile.defaults.object(forKey: maxLenKey) as? Int ?? 4))
+        return lo...hi
+    }
+    static func autoLengthCheck(_ image: UIImage) -> (ok: Bool, count: Int) {
+        guard let cg = image.cgImage else { return (true, 0) }
+        let n = expectedGlyphCount(cg)
+        if n <= 0 { return (true, 0) }
+        return (autoLengthRange.contains(n), n)
+    }
 
     static func recognize(_ image: UIImage) -> String? {
+        let result: String?
         switch selectedModel {
         case "paddle":
-            return PaddleOCR.recognize(image)
+            result = PaddleOCR.recognize(image)
         case "auto":
             let v = recognizeVision(image)
-            return PaddleOCR.recognize(image, vision: v) ?? v
+            result = PaddleOCR.recognize(image, vision: v) ?? v
         default:
-            return recognizeVision(image)
+            result = recognizeVision(image)
         }
+        return result?.lowercased()
     }
 
     static func expectedGlyphCount(_ cg: CGImage) -> Int {
@@ -234,6 +249,12 @@ enum machuplugin001 {
               let img = s.codeImage else { return }
         let sid = ObjectIdentifier(s)
         if solvedImages[sid] === img || solvingImages[sid] === img { return }
+        let allow = CaptchaOCR.autoLengthCheck(img)
+        if !allow.ok {
+            solvedImages[sid] = img
+            model.showToast("코드가 \(allow.count)자라서 직접 입력해 주세요", seconds: 3)
+            return
+        }
         model.showToast("보안 코드를 OCR로 읽는 중이에요…", seconds: 2)
         solve(image: img, owner: s, apply: { code in
             guard model.commentCompose === s, s.codeImage === img else { return }
@@ -253,6 +274,12 @@ enum machuplugin001 {
               let img = s.captchaImage else { return }
         let sid = ObjectIdentifier(s)
         if solvedImages[sid] === img || solvingImages[sid] === img { return }
+        let allow = CaptchaOCR.autoLengthCheck(img)
+        if !allow.ok {
+            solvedImages[sid] = img
+            model.showToast("코드가 \(allow.count)자라서 직접 입력해 주세요", seconds: 3)
+            return
+        }
         model.showToast("보안 코드를 OCR로 읽는 중이에요…", seconds: 2)
         solve(image: img, owner: s, apply: { code in
             guard model.nativeWrite === s, s.captchaImage === img else { return }
