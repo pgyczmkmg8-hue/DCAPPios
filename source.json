@@ -17,6 +17,16 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.14.7",
+          "buildVersion": "0",
+          "date": "2026-12-30",
+          "localizedDescription": "이미지 차단 블러 해제 속도 최적화(병렬 처리·중복 다운로드 제거·화면 내 이미지 우선 검사), Cloudflare Turnstile 확인 실패 문제 수정",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.14.7.0/DCApp.0.14.7.0.ipa",
+          "size": 26230719,
+          "minOSVersion": "16.0",
+          "sha256": "a1e85e976beab54b47a8c0f827fb7cca3c1d0199ef967f79d63fc4601b7b797a"
+        },
+        {
           "version": "0.14.6",
           "buildVersion": "1",
           "date": "2026-12-30",
