@@ -8,6 +8,25 @@ import CoreGraphics
 /// 글자 사이 빈 칸을 좁히거나 글자를 다시 이어 붙여 Vision이 한 줄로 읽게 함.
 /// 여러 전처리 결과 중 글자 수가 맞는 것을 우선 고름.
 nonisolated enum CaptchaOCR {
+    /// 캡차에 나오는 글자만 남김: 영문 소문자(a-z), 숫자(0-9), 한글(음절·자모). 한자·키릴·기타 문자는 제거
+    static func sanitize(_ s: String) -> String {
+        var out = ""
+        for ch in s {
+            if ch == "×" || ch == "✕" || ch == "╳" { out.append("x"); continue }
+            guard ch.unicodeScalars.count == 1, let sc = ch.unicodeScalars.first else { continue }
+            let v = sc.value
+            if (48...57).contains(v) || (97...122).contains(v) {
+                out.append(ch)
+            } else if (65...90).contains(v) {
+                if let lower = UnicodeScalar(v + 32) { out.append(Character(lower)) }
+            } else if (0xAC00...0xD7A3).contains(v) || (0x1100...0x11FF).contains(v)
+                        || (0x3130...0x318F).contains(v) || (0xA960...0xA97F).contains(v) || (0xD7B0...0xD7FF).contains(v) {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
     private static func maskPixels(_ cg: CGImage, lumTh: Double) -> ([Bool], Int, Int)? {
         let w = cg.width, h = cg.height
         var buf = [UInt8](repeating: 255, count: w * h * 4)
@@ -133,7 +152,7 @@ nonisolated enum CaptchaOCR {
         guard (try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])) != nil else { return nil }
         let obs = (req.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }
         let raw = obs.compactMap { $0.topCandidates(1).first?.string }.joined()
-        let clean = String(raw.filter { $0.isLetter || $0.isNumber })
+        let clean = sanitize(raw)
         guard !clean.isEmpty else { return nil }
         let confs = obs.compactMap { o -> Double? in o.topCandidates(1).first.map { Double($0.confidence) } }
         return (clean, confs.reduce(0, +) / Double(max(1, confs.count)))
@@ -166,7 +185,9 @@ nonisolated enum CaptchaOCR {
         default:
             result = recognizeVision(image)
         }
-        return result?.lowercased()
+        guard let result else { return nil }
+        let cleaned = sanitize(result)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     static func expectedGlyphCount(_ cg: CGImage) -> Int {
@@ -174,8 +195,27 @@ nonisolated enum CaptchaOCR {
         return groups(ink, w, h).1
     }
 
+    static func croppedInk(_ cg: CGImage, th: Double = 130, pad: Int = 2) -> CGImage? {
+        guard let (ink, w, h) = maskPixels(cg, lumTh: th) else { return nil }
+        var minX = w, minY = h, maxX = -1, maxY = -1
+        for y in 0..<h {
+            for x in 0..<w where ink[y * w + x] {
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        let x0 = max(0, minX - pad), y0 = max(0, minY - pad)
+        let x1 = min(w, maxX + pad + 1), y1 = min(h, maxY + pad + 1)
+        return cg.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0))
+    }
+
     static func paddleVariants(_ cg: CGImage) -> [CGImage] {
-        var out: [CGImage] = [cg]
+        var out: [CGImage] = []
+        if let crop = croppedInk(cg) { out.append(crop) }
+        out.append(cg)
         let params: [(Double, Int, Int)] = [
             (130, 8, 3), (110, 8, 3), (150, 8, 3), (130, 12, 4),
             (150, 12, 4), (110, 4, 2), (130, 4, 2)

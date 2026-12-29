@@ -40,7 +40,7 @@ nonisolated enum PaddleOCR {
     }
 
     private static func makeInput(_ cg: CGImage) -> CGImage? {
-        let w = 208, h = 48
+        let w = 320, h = 48
         var buf = [UInt8](repeating: 255, count: w * h * 4)
         let cs = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs,
@@ -111,17 +111,7 @@ nonisolated enum PaddleOCR {
     }
 
     private static func normalize(_ s: String) -> String {
-        var out = ""
-        for ch in s {
-            if ch.isWhitespace { continue }
-            if ch == "×" || ch == "✕" || ch == "╳" { out.append("x"); continue }
-            if ch.isLetter {
-                out += ch.lowercased()
-            } else if ch.isNumber {
-                out.append(ch)
-            }
-        }
-        return out
+        CaptchaOCR.sanitize(s)
     }
 
     /// vision을 넘기면 Vision 결과도 함께 문자별 투표에 넣음 (자동 모드)
@@ -137,7 +127,7 @@ nonisolated enum PaddleOCR {
             guard let input = makeInput(variant), let r = predict(input, model: model, chars: chars) else { continue }
             let t = normalize(r.0)
             guard !t.isEmpty else { continue }
-            let weight = Double(max(1, 8 - idx))
+            let weight = Double(max(1, 9 - idx))
             cands.append((t, weight, r.1))
         }
         guard !cands.isEmpty else { return nil }
