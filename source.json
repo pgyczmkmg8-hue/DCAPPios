@@ -18,6 +18,16 @@
       "versions": [
         {
           "version": "0.14.5",
+          "buildVersion": "5",
+          "date": "2026-12-29",
+          "localizedDescription": "보안 코드 최대 8자 제한, 9자 이상 또는 실제 글자 수와 다르면 다른 OCR 모델로 재인식, OCR 글자 수 설정 범위 1~8자, p/d/b/q 방향 보정과 영문 소문자·숫자·한글 필터 포함",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.14.5.5/DCApp.0.14.5.5.ipa",
+          "size": 26173266,
+          "minOSVersion": "16.0",
+          "sha256": "c5267d5539b5945d0be7d673a2e488a280a6e1614db657dd0734f3e30f05ed92"
+        },
+        {
+          "version": "0.14.5",
           "buildVersion": "4",
           "date": "2026-12-29",
           "localizedDescription": "보안 코드 OCR에서 p/d/b/q를 헷갈릴 때 글자 모양의 기둥 위치로 바로잡기, 보안 코드 입력칸 전체 지우기 버튼, OCR 결과 영문 소문자·숫자·한글 외 문자 제거",
