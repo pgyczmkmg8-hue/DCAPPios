@@ -782,7 +782,7 @@ struct BrowserView: View {
 
     // 분할에서는 목록 뷰가 두 칸 위에 바를 그린다. 하드웨어 키보드는 화면 키보드가 안 떠도 입력창이 열린다.
     private var commentComposerOpen: Bool { model.commentCompose != nil || detailPane.commentCompose != nil }
-    private var inputHidesBars: Bool { keyboardVisible || commentComposerOpen }
+    private var inputHidesBars: Bool { keyboardVisible || commentComposerOpen || model.manageLogOpen || detailPane.manageLogOpen }
 
     private var filters: FilterStore { FilterStore.shared }
 

@@ -124,7 +124,9 @@ final class AlarmStore: ObservableObject {
                 .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#039;", with: "'")
                 .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&#x27;", with: "'")
                 .replacingOccurrences(of: "&amp;", with: "&")
-            let cno = int(d["comment_no"]), time = int(d["time"]) ?? 0
+            let rawCno = int(d["comment_no"]) ?? int(d["fcno"]) ?? int(d["c_no"]) ?? int(d["cno"]) ?? int(d["reply_no"])
+            let cno = rawCno.flatMap { $0 > 0 ? $0 : nil }
+            let time = int(d["time"]) ?? 0
             let item = AlarmItem(galleryID: gid, postNo: no, commentNo: cno,
                                  type: d["type"] as? String ?? "", subject: subject,
                                  receivedAt: time > 0 ? Date(timeIntervalSince1970: TimeInterval(time)) : Date(),

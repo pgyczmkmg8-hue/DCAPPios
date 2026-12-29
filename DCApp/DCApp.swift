@@ -57,6 +57,9 @@ final class AppRouter: ObservableObject {
     @Published private(set) var isGallogFullScreen = false
     /// 분할 화면에서 왼쪽이 디시 홈이고 오른쪽 글 화면이 비어 있으면 홈을 창 전체 폭으로 씀 (오른쪽 빈 칸 숨김, 홈 카드 2×2)
     @Published private(set) var homeFullWidth = false
+    /// 분할 화면에서 PC 갤러리 관리 내역 팝업이 열려 있으면 양쪽 분할 위로 전체 폭 표시
+    @Published private(set) var mainManageLogFull = false
+    @Published private(set) var detailManageLogFull = false
     /// 한 화면으로 접었을 때 오른쪽(글) 화면이 보던 글을 새로고침 없이 그대로 이어 보려고, 그 화면을 한 화면 자리에 보여 주는 중인지
     @Published private(set) var singleUsesDetail = false
     /// 접는 판단을 기다리는 동안(900ms) 글 화면을 미리 한 화면 자리에 보여 주는 중인지 (글목록이 먼저 떴다가 글로 바뀌는 깜빡임 방지)
@@ -156,6 +159,7 @@ final class AppRouter: ObservableObject {
         // 접은 듀오도 글은 오른쪽(글) 화면에서 엶 → 펼칠 때 새로 불러오지 않고, 뒤로 가면 목록이 그대로 있음
         mainBrowser.postInterceptor = { [weak self] url in
             guard let self else { return false }
+            if self.mainBrowser.manageLogOpen { self.mainBrowser.closeManageLog() }
             if self.splitActive {
                 self.detailBrowser.load(url)
                 return true
@@ -222,6 +226,17 @@ final class AppRouter: ObservableObject {
                 self.suppressDetailClearUntil = Date().addingTimeInterval(2.0)
                 self.mainBrowser.load(Gallery(galleryID: dg.id, name: dg.id, kind: dg.kind).url)
             }
+            .store(in: &syncBag)
+        // PC 갤러리 관리 내역 팝업은 분할 화면에서도 전체 화면 폭으로 표시 (닫으면 원래 분할 폭 복귀)
+        mainBrowser.$manageLogOpen
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] open in self?.mainManageLogFull = open }
+            .store(in: &syncBag)
+        detailBrowser.$manageLogOpen
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] open in self?.detailManageLogFull = open }
             .store(in: &syncBag)
         // 홈이 분할 왼쪽에 있고 오른쪽 글 화면이 비어 있으면 홈을 전체 폭으로 (오른쪽 빈 칸 숨김). 글을 열면 다시 분할
         Publishers.CombineLatest3(mainBrowser.$url, detailBrowser.$url, detailBrowser.$loadFailure)
@@ -335,16 +350,32 @@ final class AppRouter: ObservableObject {
                     mainBrowser.load(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
                 }
             }
-            openInSingleDetail(url)
-            if let focus, let key { detailBrowser.focusAlarmComment(focus, in: key) }
+            let sameDetail = key != nil && detailBrowser.url.flatMap(PostKey.from) == key
+            if sameDetail {
+                saveListOffset()
+                detailBrowser.isDetailPane = false
+                singleUsesDetail = true
+                if let focus, let key {
+                    detailBrowser.focusOrReloadAlarmComment(focus, in: key)
+                } else {
+                    detailBrowser.reloadPost(commentsAnchor: url.fragment == "comment_box" || url.fragment == "focus_cmt")
+                }
+            } else {
+                openInSingleDetail(url)
+                if let focus, let key { detailBrowser.focusAlarmComment(focus, in: key, waitForLoad: true) }
+            }
             return
         }
-        if let focus, let key { target.focusAlarmComment(focus, in: key) }
-        // 그 화면에 이미 같은 글이 떠 있으면 주소만 바꿔 불러서는 아무 일도 안 일어남 (WebKit이 새로 받지 않음) → 다시 받아 옴
+        // 그 화면에 이미 같은 글이 떠 있으면 주소만 바꿔 불러서는 아무 일도 안 일어남 (WebKit이 새로 받지 않음) → 댓글 갱신·강조 또는 재로딩
         if let key, let cur = target.url, PostKey.from(cur) == key {
-            target.reloadPost(commentsAnchor: url.fragment == "comment_box")
+            if let focus {
+                target.focusOrReloadAlarmComment(focus, in: key)
+            } else {
+                target.reloadPost(commentsAnchor: url.fragment == "comment_box" || url.fragment == "focus_cmt")
+            }
             return
         }
+        if let focus, let key { target.focusAlarmComment(focus, in: key, waitForLoad: true) }
         target.load(url)
     }
 
@@ -630,13 +661,15 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var centerOnFold: Bool {
         bookFold && !display.outerDisplay && isSplit && !router.splitAdjusting &&
-            !router.isGallogFullScreen && !homeFull
+            !router.isGallogFullScreen && !homeFull && !router.mainManageLogFull && !router.detailManageLogFull
     }
     private func shownSplitRatio(_ total: CGFloat) -> Double {
         SplitRatio.clamped(centerOnFold ? 0.5 : (splitDraft ?? splitRatio), total: total)
     }
     /// 조절 중에는 홈 전체 폭을 풀어 두 칸이 보이게
     private var homeFull: Bool { router.homeFullWidth && !router.splitAdjusting }
+    private var mainManageFull: Bool { router.mainManageLogFull && !router.splitAdjusting }
+    private var detailManageFull: Bool { !homeFull && !mainManageFull && router.detailManageLogFull && !router.splitAdjusting }
 
     /// 충분히 넓으면 글 목록 | 글 나란히. 가로와 세로는 설정이 따로
     private var isSplit: Bool {
@@ -693,10 +726,11 @@ struct RootView: View {
                 let list = (total * shownSplitRatio(total)).rounded()
                 ZStack(alignment: .topLeading) {
                     if isSplit && !router.isGallogFullScreen {
+                        let mainExpanded = homeFull || mainManageFull
                         // 아래층: 오른쪽(글) 화면
                         HStack(spacing: 0) {
-                            Color.clear.frame(width: list).allowsHitTesting(false)
-                            Divider().ignoresSafeArea()
+                            Color.clear.frame(width: detailManageFull ? 0 : list).allowsHitTesting(false)
+                            if !detailManageFull { Divider().ignoresSafeArea() }
                             NavigationStack {
                                 BrowserView(model: router.detailBrowser, fallbackTitle: "글", showsMenuButton: false)
                             }
@@ -705,16 +739,18 @@ struct RootView: View {
                             .id(themeRaw)
                         }
                         .frame(width: total, height: geo.size.height, alignment: .leading)
-                        // 홈을 전체 폭으로 쓸 때는 오른쪽 글 화면(빈 칸)을 숨김 — 화면 구조는 그대로 둬서 웹뷰가 빠지지 않게
-                        .opacity(homeFull ? 0 : 1)
-                        .allowsHitTesting(!homeFull)
+                        // 홈·관리내역을 전체 폭으로 쓸 때는 오른쪽 글 화면을 숨김 — 화면 구조는 그대로 둬서 웹뷰가 빠지지 않게
+                        .opacity(mainExpanded ? 0 : 1)
+                        .allowsHitTesting(!mainExpanded)
                         // 위층: 왼쪽(목록) 화면을 창 전체 폭으로 (내비게이션 바 없이 SwiftUI로만) — 목록 폭 밖은 비어 있어 글 화면이 눌리고,
                         // 컨트롤바는 창 오른쪽 끝에서 글 위에 떠 있음
-                        BrowserView(model: router.mainBrowser, fallbackTitle: "홈", showsMenuButton: true, splitListWidth: homeFull ? nil : list, detailPane: router.detailBrowser, fullWidthSplitBar: homeFull)
+                        BrowserView(model: router.mainBrowser, fallbackTitle: "홈", showsMenuButton: true, splitListWidth: mainExpanded ? nil : list, detailPane: router.detailBrowser, fullWidthSplitBar: mainExpanded)
                             .duoStatusRowHost()
                             .safeAreaPaddingBottomCompat(Self.windowBottomSafe)   // 내비게이션 스택이 없어진 만큼 아래 안전 영역(홈 바)을 되돌려 컨트롤바 높이를 한 화면일 때와 같게
                             .id(themeRaw)
                             .frame(width: total, height: geo.size.height, alignment: .topLeading)
+                            .opacity(detailManageFull ? 0 : 1)
+                            .allowsHitTesting(!detailManageFull)
                     } else {
                         NavigationStack {
                             BrowserView(model: router.primaryBrowser, fallbackTitle: "홈", showsMenuButton: true)

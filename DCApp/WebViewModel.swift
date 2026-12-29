@@ -431,13 +431,15 @@ final class WebViewModel: NSObject, ObservableObject {
             }
             .store(in: &cancellables)
 
-        // 다른 탭에서 로그인/로그아웃하면 새로고침
+        // 다른 탭에서 로그인/로그아웃하면 디시콘 캐시를 비우고 새로고침
         NotificationCenter.default.publisher(for: DC.sessionChanged)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] note in
                 let senderID = (note.object as AnyObject?).map(ObjectIdentifier.init)
                 Task { @MainActor in
-                    guard let self, senderID != ObjectIdentifier(self) else { return }
+                    guard let self else { return }
+                    _ = await self.call("if (window.__dcapp && window.__dcapp.clearDcconCache) window.__dcapp.clearDcconCache(true); return true;")
+                    guard senderID != ObjectIdentifier(self) else { return }
                     self.webView.reload()
                 }
             }
@@ -1844,6 +1846,7 @@ final class WebViewModel: NSObject, ObservableObject {
         controller.addUserScript(WKUserScript(source: PCMirror.preload, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: "window.__DCAPP_EARLY__ = \(machuplugin001.turnstileEarlyConfigJSON);\n" + machuplugin001.turnstileScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: machuplugin001.turnstileFrameScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+        controller.addUserScript(WKUserScript(source: machuplugin001.recaptchaFrameScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         controller.addUserScript(WKUserScript(source: DcconShop.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // 알림 주소 찾기용 네트워크 기록 (페이지 맨 처음에 넣어야 처음부터 기록됨)
         controller.addUserScript(WKUserScript(source: "window.__dcappSplitDetail = \(isDetailPane);\n" + ContentScript.netLog, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -2242,19 +2245,50 @@ final class WebViewModel: NSObject, ObservableObject {
     }
 
     private var alarmFocusTask: Task<Void, Never>?
+    /// 페이지 로딩 완료 횟수 (같은 글 재로딩 시 이전 문서에서 알림 댓글 강조가 먼저 실행되어 'miss'로 끝나는 레이스 방지)
+    private var loadGeneration = 0
 
     /// 알림으로 연 글에서 대상 댓글이 그려지기를 기다렸다가 화면 가운데로 옮기고 잠깐 강조
-    func focusAlarmComment(_ comment: Int, in key: String) {
+    func focusAlarmComment(_ comment: Int, in key: String, waitForLoad: Bool = false) {
         alarmFocusTask?.cancel()
+        let startGen = loadGeneration
         alarmFocusTask = Task { @MainActor [weak self] in
-            for _ in 0..<60 {      // 글이 다 열릴 때까지 최대 약 20초
+            for _ in 0..<75 {      // 글이 다 열릴 때까지 최대 약 25초
                 try? await Task.sleep(for: .milliseconds(330))
                 guard !Task.isCancelled, let self else { return }
+                if waitForLoad, self.loadGeneration == startGen { continue }
                 guard !self.webView.isLoading, self.webView.url.flatMap(PostKey.from) == key else { continue }
                 let done = await self.call("return window.__dcappFocusComment ? await window.__dcappFocusComment(no, rgb) : 'wait';",
                                            ["no": String(comment), "rgb": self.accentRGB]) as? String
                 if done != nil && done != "wait" { return }
             }
+        }
+    }
+
+    /// 이미 같은 글이 열려 있을 때 알림을 누른 경우: 현재 화면에서 먼저 찾고, 없으면 PC 댓글 새로고침 후 탐색, 그래도 안 되면 페이지 재로딩
+    func focusOrReloadAlarmComment(_ comment: Int, in key: String) {
+        alarmFocusTask?.cancel()
+        alarmFocusTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            if !self.webView.isLoading, self.webView.url.flatMap(PostKey.from) == key {
+                let quick = await self.call("return window.__dcappFocusComment ? await window.__dcappFocusComment(no, rgb, { quick: true }) : 'wait';",
+                                            ["no": String(comment), "rgb": self.accentRGB]) as? String
+                if quick == "ok" { return }
+                // PC 글 화면이면 전체 페이지 새로고침 없이 댓글만 새로 받아서 바로 찾음
+                if self.webView.url?.host == "gall.dcinside.com", self.loadFailure == nil {
+                    let reloaded = await self.call("return window.__dcappReloadComments ? window.__dcappReloadComments() : false;") as? Bool ?? false
+                    if reloaded {
+                        try? await Task.sleep(for: .milliseconds(650))
+                        guard !Task.isCancelled, self.webView.url.flatMap(PostKey.from) == key else { return }
+                        let found = await self.call("return window.__dcappFocusComment ? await window.__dcappFocusComment(no, rgb) : 'wait';",
+                                                    ["no": String(comment), "rgb": self.accentRGB]) as? String
+                        if found == "ok" { return }
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self.focusAlarmComment(comment, in: key, waitForLoad: true)
+            self.reloadPost(commentsAnchor: false)
         }
     }
 
@@ -2517,6 +2551,7 @@ final class WebViewModel: NSObject, ObservableObject {
             }
             guard attempt == loginAttempt else { return }
             if CredentialStore.currentAccountID != nil || account != nil {
+                _ = await call("if (window.__dcapp && window.__dcapp.clearDcconCache) window.__dcapp.clearDcconCache(true); return true;")
                 // 다른 계정으로 바꿀 때는 기존 로그인 지우기. 못 지운 채 로그인 화면을 열면 이전 계정 그대로 '완료'로 보이므로 멈춤
                 guard await finishes(within: 12, { await DCSession.clear(notify: false) { attempt == self.loginAttempt } }) else {
                     guard attempt == loginAttempt else { return }
@@ -2586,14 +2621,17 @@ final class WebViewModel: NSObject, ObservableObject {
         loginWatchTask?.cancel()
         pendingLogin = nil
         hideLoginCover()
+        if nativeWrite != nil {
+            // 앱 글쓰기는 화면(사진 포함)을 그대로 두고, 페이지가 다시 열리면 양식(유동 닉·비번·코드)만 다시 읽음
+            nativeWriteNeedsReread = true
+        }
         Task {
-            if nativeWrite != nil {
-                // 앱 글쓰기는 화면(사진 포함)을 그대로 두고, 페이지가 다시 열리면 양식(유동 닉·비번·코드)만 다시 읽음
-                nativeWriteNeedsReread = true
-            } else {
+            if nativeWrite == nil {
                 _ = await finishes(within: 5) { await self.keepWriteBeforeReload() }
             }
             if AutoImageStore.writeGalleryID(from: back ?? DC.login) != nil { loginRestoreDeadline = Date().addingTimeInterval(1800) }
+            _ = await call("if (window.__dcapp && window.__dcapp.clearDcconCache) window.__dcapp.clearDcconCache(true); return true;")
+            RecentDccon.clearAnon()
             guard await finishes(within: 12, { await DCSession.clear(notify: false) { attempt == self.loginAttempt } }) else {
                 guard attempt == loginAttempt else { return }
                 loginAttempt += 1
@@ -4185,7 +4223,12 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 디시콘 목록 첫 화면: 탭(보유·최근 디시콘 묶음)과 지금 탭의 디시콘
     func dcconTabs() async -> (tabs: [DcconTab], current: String, items: [DcconItem])? {
-        guard let r = await call("return window.__dcapp ? await window.__dcapp.dcconTabs() : null;") as? [String: Any] else { return nil }
+        // 로그아웃·계정 전환 직후 페이지가 다시 열리는 중이면 새 세션 문서가 열릴 때까지 잠깐 기다림 (이전 계정 목록 방지)
+        for _ in 0..<35 where webView.isLoading || nativeWriteNeedsReread {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        let acc = CredentialStore.currentAccountID ?? ""
+        guard let r = await call("return window.__dcapp ? await window.__dcapp.dcconTabs(acc) : null;", ["acc": acc]) as? [String: Any] else { return nil }
         let tabs = (r["tabs"] as? [[String: Any]] ?? []).map { t in
             DcconTab(idx: t["idx"] as? String ?? "", folder: t["folder"] as? String ?? "",
                      name: t["name"] as? String ?? "", thumb: (t["thumb"] as? String).flatMap(URL.init(string:)))
@@ -4241,20 +4284,41 @@ final class WebViewModel: NSObject, ObservableObject {
         }
     }
 
-    /// 고른 디시콘을 디시 방식 그대로 칸으로 만들어 글 끝에 붙임
-    func insertDccon(_ item: DcconItem, preview: UIImage?) async -> Bool {
+    /// 고른 디시콘을 디시 방식 그대로 칸으로 만들어 글 끝에 붙임 (더블콘·대왕콘 지원)
+    func insertDccon(_ item: DcconItem, first: DcconItem? = nil, big: Bool = false, firstPreview: UIImage? = nil, preview: UIImage?) async -> Bool {
         guard let s = nativeWrite else { return false }
-        let r = await call("return window.__dcapp ? window.__dcapp.dcconMake(p, d) : {error:'noscript'};",
-                           ["p": item.pkg, "d": item.detail]) as? [String: Any] ?? [:]
+        var opt: [String: Any] = ["big": big]
+        if let first { opt["first"] = ["pkg": first.pkg, "detail": first.detail] }
+        let r = await call("return window.__dcapp ? await window.__dcapp.dcconMake(p, d, o) : {error:'noscript'};",
+                           ["p": item.pkg, "d": item.detail, "o": opt]) as? [String: Any] ?? [:]
         if let err = r["error"] as? String {
-            showToast(err == "denied" ? "이 디시콘은 쓸 수 없어요" : "디시콘을 넣지 못했어요")
+            let msg = (r["msg"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !msg.isEmpty {
+                showToast(msg, seconds: 5)
+            } else {
+                showToast(err == "denied" ? "이 디시콘은 쓸 수 없어요" : "디시콘을 넣지 못했어요")
+            }
             return false
         }
         var blocks = Self.writeBlocks(from: r["blocks"])
         guard !blocks.isEmpty else { showToast("디시콘을 넣지 못했어요"); return false }
-        if let preview, blocks.count == 1 { blocks[0].image?.preview = preview }
+        if blocks.count == 1 {
+            if let p = (first == nil ? preview : (firstPreview ?? preview)) { blocks[0].image?.preview = p }
+            if first != nil {
+                blocks[0].image?.label = big ? "대왕 더블콘" : "더블 디시콘"
+            } else if big {
+                blocks[0].image?.label = "대왕 디시콘"
+            }
+        } else if blocks.count == 2, first != nil {
+            if let firstPreview { blocks[0].image?.preview = firstPreview }
+            if let preview { blocks[1].image?.preview = preview }
+            if big {
+                blocks[0].image?.label = "대왕 디시콘"
+                blocks[1].image?.label = "대왕 디시콘"
+            }
+        }
         appendBlocks(blocks, to: s)
-        RecentDccon.add([item])
+        RecentDccon.add([first, item].compactMap { $0 })
         return true
     }
 
@@ -4885,24 +4949,24 @@ final class WebViewModel: NSObject, ObservableObject {
 
     // MARK: - 갤러리 관리 내역
 
+    /// PC 갤러리 관리 내역 팝업(#dcapp-report)이 열려 있는지 (분할 화면에서 전체 폭으로 표시)
+    @Published var manageLogOpen = false
+
     func openManageLog() {
-        // PC 화면의 관리 내역 창은 숨겨 둔 화면 안에 떠서 안 보임 → 모바일 관리 내역 화면으로 (마이너 갤러리)
-        if let url = webView.url, url.host == "gall.dcinside.com", let g = Gallery.parse(url), g.kind == .board,
-           let target = URL(string: "https://m.dcinside.com/managehistory/minor/\(g.id)") {
-            load(target)
-            return
-        }
         Task {
             let r = await call("return window.__dcapp ? window.__dcapp.openManageLog() : 'none';") as? String
-            if r == "none" || r == nil {
-                // 글 보기 등 '갤러리 정보' 창이 없는 화면: 관리 내역 주소로 바로 이동 (디시가 모든 갤러리에 같은 주소를 씀)
-                if let url = webView.url, let g = Gallery.parse(url), g.kind == .board,
-                   let target = URL(string: "https://m.dcinside.com/managehistory/minor/\(g.id)") {
-                    load(target)
-                } else {
-                    showToast("관리 내역을 열 수 없는 화면이에요 (갤러리 목록 화면에서 눌러 주세요)")
-                }
+            if r == "open" {
+                manageLogOpen = true
+            } else if r == "none" || r == nil {
+                showToast("이 화면에서 갤러리 관리 내역을 열 수 없어요.")
             }
+        }
+    }
+
+    func closeManageLog() {
+        if manageLogOpen { manageLogOpen = false }
+        Task {
+            _ = await call("var d = document.getElementById('dcapp-report'); if (d && d.open) d.close(); return true;")
         }
     }
 
@@ -5360,6 +5424,8 @@ extension WebViewModel: WKScriptMessageHandler {
                 }
                 presentShare(file)
             }
+        case "managelog":
+            manageLogOpen = (body["open"] as? Bool) ?? false
         case "pctsopen":   // PC Turnstile 오버레이 열림 → 앱 댓글 입력창·키보드 즉시 내리기
             commentCompose = nil
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -5391,11 +5457,19 @@ extension WebViewModel: WKScriptMessageHandler {
             let state = body["state"] as? String
             if state == "back" {             // 카드의 '앱 화면으로'
                 cancelWebSubmit()
-            } else if state == "revealed" {  // 눌렀는데 넘어가지 않아 디시 화면을 다시 보임
-                s.manualRevealed = true
-                s.showingWeb = true
-                pcCardShowing = true
-                s.submitting = false
+            } else if state == "revealed" {  // 눌렀는데 넘어가지 않아 디시 화면을 다시 보임 (IP 제한 팝업이 떠 있으면 웹으로 내리지 않고 앱에서 처리)
+                Task { @MainActor in
+                    let pop = await call("return window.__dcapp && window.__dcapp.submitPopupText ? window.__dcapp.submitPopupText() : '';") as? String ?? ""
+                    guard nativeWrite === s else { return }
+                    if !pop.isEmpty, IPBlock.matches(pop) {
+                        _ = handleWriteRestriction(pop)
+                        return
+                    }
+                    s.manualRevealed = true
+                    s.showingWeb = true
+                    pcCardShowing = true
+                    s.submitting = false
+                }
             } else if state == "needcheck" {
                 showToast("Cloudflare 확인이 끝난 뒤에 '등록'을 눌러 주세요")
             } else {
@@ -5940,6 +6014,7 @@ extension WebViewModel: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // 같은 주소 새로고침도 새 문서에서 탭을 확인하기 전에는 표시하지 않음.
         rankPage = nil
+        if manageLogOpen { manageLogOpen = false }
         if nativeRecovery != nil { ipBlockDoneAt = .distantPast }      // 새로 받은 양식에서 또 막히면 앞의 안내와 별개로 알림
         if homeDataLoading { homeDataLoading = false }      // 새 페이지가 홈이면 다시 알려 줌
         if navigation === openingNavigation { openingURL = nil }      // 응답이 옴
@@ -5964,6 +6039,7 @@ extension WebViewModel: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loadGeneration += 1
         restoreSplitList(navigation)
         if webView === self.webView { WebViewContainer.heal(self) }
         clearTransitionCover()
@@ -6037,6 +6113,8 @@ extension WebViewModel: WKNavigationDelegate {
                     return
                 }
                 CredentialStore.currentAccountID = nil
+                _ = await call("if (window.__dcapp && window.__dcapp.clearDcconCache) window.__dcapp.clearDcconCache(true); return true;")
+                NotificationCenter.default.post(name: DC.sessionChanged, object: self)
             }
         }
         if isPickMode { setPickMode(true) }   // 새 페이지에도 선택 모드 유지
@@ -6389,6 +6467,7 @@ extension WebViewModel: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if manageLogOpen { manageLogOpen = false }
         let looping = isCrashLooping()
         abortLogin("로그인 중에 화면이 다시 시작됐어요. 다시 시도해 주세요", forgetForm: true)
         // 앱 글쓰기 중 웹 프로세스가 (백그라운드에서) 종료됐으면: 화면·내용은 그대로 두고 쓰던 글을 임시저장, 글쓰기 페이지만 다시 열어 양식을 다시 읽음
@@ -6735,13 +6814,28 @@ extension WebViewModel: UIGestureRecognizerDelegate {
     }
 }
 
-/// 최근 사용 디시콘: 디시 웹페이지 저장소에만 두면 앱을 다시 켰을 때 비어 보여 앱에 따로 저장 (프로필별, 최근 24개)
+/// 최근 사용 디시콘: 디시 웹페이지 저장소에만 두면 앱을 다시 켰을 때 비어 보여 앱에 따로 저장 (프로필·계정별, 최근 24개)
 @MainActor
 enum RecentDccon {
     static let key = "recentDccon"
+    private static let anonKey = "recentDccon.__anon__"
+
+    private static var activeKey: String {
+        if let acc = CredentialStore.currentAccountID, !acc.isEmpty { return "\(key).\(acc)" }
+        return anonKey
+    }
+
+    static func clearAnon() {
+        Profile.defaults.removeObject(forKey: anonKey)
+    }
 
     static func load() -> [DcconItem] {
-        (Profile.defaults.array(forKey: key) as? [[String: String]] ?? []).compactMap { d in
+        let k = activeKey
+        // 기존 단일 키(recentDccon)는 로그인 상태에서만 첫 회 호환 읽기 (로그아웃 시 이전 계정 목록 노출 방지)
+        let raw = (Profile.defaults.array(forKey: k) as? [[String: String]])
+            ?? (k != anonKey ? Profile.defaults.array(forKey: key) as? [[String: String]] : nil)
+            ?? []
+        return raw.compactMap { d in
             guard let pkg = d["pkg"], let detail = d["detail"], let src = d["src"].flatMap(URL.init(string:)) else { return nil }
             return DcconItem(pkg: pkg, detail: detail, alt: d["alt"] ?? "", src: src)
         }
@@ -6754,7 +6848,7 @@ enum RecentDccon {
             list.insert(item, at: 0)
         }
         Profile.defaults.set(list.prefix(24).map { ["pkg": $0.pkg, "detail": $0.detail, "alt": $0.alt, "src": $0.src?.absoluteString ?? ""] },
-                             forKey: key)
+                             forKey: activeKey)
     }
 
     /// 앱에 저장한 것 먼저, 그 뒤에 디시가 준 최근 목록(겹치는 것 제외)

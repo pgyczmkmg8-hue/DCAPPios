@@ -216,7 +216,9 @@ enum DCNotify {
 
     private static func item(_ d: [String: Any]) -> Item? {
         guard let gid = d["gallery_id"] as? String, let no = intValue(d["gallery_no"]) else { return nil }
-        return Item(galleryID: gid, postNo: no, commentNo: intValue(d["comment_no"]),
+        let rawCno = intValue(d["comment_no"]) ?? intValue(d["fcno"]) ?? intValue(d["c_no"]) ?? intValue(d["cno"]) ?? intValue(d["reply_no"])
+        let cno = rawCno.flatMap { $0 > 0 ? $0 : nil }
+        return Item(galleryID: gid, postNo: no, commentNo: cno,
                     type: d["type"] as? String ?? "", subject: decodeEntities(d["subject"] as? String ?? ""))
     }
 

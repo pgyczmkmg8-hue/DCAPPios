@@ -380,7 +380,7 @@ private struct CommentDcconPanel: View {
                 if loading {
                     ProgressView().padding(40)
                 } else if items.isEmpty {
-                    Text(failed ? "디시콘 목록을 불러오지 못했어요" : "디시콘이 없어요")
+                    Text(failed ? "디시콘 목록을 불러오지 못했어요" : (CredentialStore.currentAccountID == nil ? "로그인하면 보유한 디시콘을 쓸 수 있어요" : "디시콘이 없어요"))
                         .font(fonts.styleFont(.subheadline)).foregroundStyle(.secondary).padding(40)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 8)], spacing: 8) {
@@ -434,6 +434,9 @@ private struct CommentDcconPanel: View {
         .sheet(isPresented: $showOrder) {
             DcconOrderSheet(rawTabs: rawTabs, model: model)
         }
+        .onReceive(NotificationCenter.default.publisher(for: DC.sessionChanged)) { _ in
+            Task { await reloadAll() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.serverChanged)) { _ in
             Task {
                 guard let r = await model.dcconTabs() else { return }
@@ -452,25 +455,40 @@ private struct CommentDcconPanel: View {
         }
         .task {
             guard rawTabs.isEmpty else { return }
-            if let r = await model.dcconTabs() {
-                rawTabs = r.tabs
-                tabs = DcconOrderStore.pickerTabs(r.tabs)
-                if let recent = tabs.first(where: { $0.idx == "0" }) {
-                    current = recent.idx
-                    if r.current == "0" {
-                        items = r.items
-                    } else {
-                        items = await model.dcconItems(recent)
-                    }
-                } else {
-                    current = r.current.isEmpty ? (tabs.first?.idx ?? "") : r.current
+            await reloadAll()
+        }
+    }
+
+    private func reloadAll() async {
+        rawTabs = []
+        tabs = []
+        items = []
+        current = ""
+        firstPick = nil
+        doubleOn = false
+        autoDouble = false
+        bigOn = false
+        bigStatus = nil
+        failed = false
+        loading = true
+        if let r = await model.dcconTabs() {
+            rawTabs = r.tabs
+            tabs = DcconOrderStore.pickerTabs(r.tabs)
+            if let recent = tabs.first(where: { $0.idx == "0" }) {
+                current = recent.idx
+                if r.current == "0" {
                     items = r.items
+                } else {
+                    items = await model.dcconItems(recent)
                 }
             } else {
-                failed = true
+                current = r.current.isEmpty ? (tabs.first?.idx ?? "") : r.current
+                items = r.items
             }
-            loading = false
+        } else {
+            failed = true
         }
+        loading = false
     }
 
     private func select(_ t: DcconTab) {

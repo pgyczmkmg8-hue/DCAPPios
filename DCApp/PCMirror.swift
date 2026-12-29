@@ -156,6 +156,148 @@ enum PCMirror {
   function t(n) { return n ? n.textContent.replace(/\s+/g, ' ').trim() : ''; }
   function num(n) { return (t(n).match(/[\d,]+/) || ['0'])[0].replace(/,/g, ''); }
 
+  // PC의 get_manage_report는 탭·검색·쪽 이동마다 기존 팝업을 제거한 뒤
+  // 숨겨진 .minor_intro_box에 새 DOM을 붙인다. 원본 노드와 이벤트를 그대로 옮긴다.
+  window.__dcappOpenManageReport = function () {
+    if (document.getElementById('dcapp-report')) return 'open';
+    var trigger = document.querySelector('.minor_intro_box .btn_mngadmin_report, .mini_intro_box .btn_mngadmin_report, .person_intro_box .btn_mngadmin_report, .btn_mngadmin_report');
+    if (!trigger || typeof window.get_manage_report !== 'function') return 'none';
+    var intro = trigger.closest('.minor_intro_box, .mini_intro_box, .person_intro_box') || document.body;
+    var old = document.getElementById('pop_manage_report_list');
+    trigger.click(); // PC 원본의 동기 조회. 비공개 갤러리는 사이트 안내만 표시한다.
+    var popup = intro.querySelector('#pop_manage_report_list') || document.getElementById('pop_manage_report_list');
+    if (!popup || popup === old) return 'none';
+
+    var host = el('dialog');
+    host.id = 'dcapp-report';
+    host.setAttribute('aria-label', '갤러리 관리 내역');
+    var close = el('button', 'dcm-report-close', '닫기');
+    close.type = 'button';
+    var card = el('div', 'dcm-report-card');
+    card.appendChild(close);
+    host.appendChild(card);
+    var savedY = window.scrollY;
+    var style = el('style');
+    style.id = 'dcapp-report-style';
+    style.textContent = `
+      #dcapp-report{--paper:#fff;--surface:#f2f2f7;--ink:#1c1c1e;--muted:#63636a;--accent:#3b4890;
+        position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;box-sizing:border-box;
+        margin:0;border:0;background:transparent;color:var(--ink);font:14px/1.45 -apple-system,sans-serif;
+        padding:calc(10px + env(safe-area-inset-top)) calc(12px + max(env(safe-area-inset-right),var(--dcapp-safe-r,0px)))
+          calc(14px + env(safe-area-inset-bottom)) calc(12px + max(env(safe-area-inset-left),var(--dcapp-safe-l,0px)))}
+      #dcapp-report[open]{display:flex;align-items:center;justify-content:center}
+      #dcapp-report::backdrop{background:rgba(0,0,0,.46)}
+      html.darkmode #dcapp-report{--paper:#2c2c2e;--surface:#19191b;--ink:#f5f5f7;--muted:#b6b6bc;--accent:#b2c0ff}
+      #dcapp-report *{box-sizing:border-box;float:none;max-width:100%;color:inherit;font:inherit;text-indent:0}
+      #dcapp-report .dcm-report-card{position:relative;width:100%;max-width:740px;max-height:100%;overflow:auto;
+        overscroll-behavior:contain;border-radius:18px;background:var(--surface);padding:0 12px 16px}
+      #dcapp-report #pop_manage_report_list{position:static!important;display:block!important;width:100%;background:none}
+      #dcapp-report .poply_whiteclose,#dcapp-report caption,#dcapp-report colgroup,#dcapp-report thead{display:none}
+      #dcapp-report .pop_head{position:sticky;top:0;z-index:1;background:var(--surface);padding:14px 48px 12px 2px}
+      #dcapp-report h3{font-size:17px;font-weight:700}
+      #dcapp-report button,#dcapp-report .bottom_paging_box :is(a,em){display:inline-flex;align-items:center;justify-content:center;
+        min-height:40px;padding:5px 8px;border:0;border-radius:10px;background:var(--paper);color:var(--accent);font-weight:600;cursor:pointer}
+      #dcapp-report .dcm-report-close{position:sticky;top:6px;z-index:2;float:right;background:transparent}
+      #dcapp-report .tablist_head ul{display:flex;gap:5px;list-style:none;margin:0;padding:0}
+      #dcapp-report .tablist_head li{flex:1;min-width:0}
+      #dcapp-report .tablist_head button{width:100%;padding:6px 2px;word-break:keep-all}
+      #dcapp-report .tablist_head .fr:has(button){margin-top:6px}
+      #dcapp-report .tablist_head button[aria-pressed=true],#dcapp-report .bottom_paging_box em{background:var(--accent);color:var(--paper)}
+      #dcapp-report table,#dcapp-report tbody{display:block;width:100%}
+      #dcapp-report tbody tr{display:block;background:var(--paper);border-radius:12px;margin:10px 0;padding:10px 12px}
+      #dcapp-report tbody td{display:flex;gap:8px;flex-wrap:wrap;padding:3px 0;white-space:normal;overflow-wrap:anywhere;text-align:left}
+      #dcapp-report tbody td[data-label]{display:grid;grid-template-columns:minmax(54px,26%) minmax(0,1fr);row-gap:0}
+      #dcapp-report tbody td[data-label="번호"]{display:none!important}
+      #dcapp-report td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:12px;align-self:center}
+      #dcapp-report td[data-label]>*{grid-column:2;min-width:0}
+      #dcapp-report .blockcontent em{color:var(--accent);margin-right:6px;font-weight:600}
+      #dcapp-report tbody td[colspan]{justify-content:center;padding:24px 0;color:var(--ink)!important}
+      #dcapp-report td[colspan] b{color:var(--ink)!important}
+      #dcapp-report .tiptxt{color:var(--muted);font-size:13px;margin:10px 0}
+      #dcapp-report .bottom_paging_box{display:flex;flex-wrap:wrap;justify-content:center;gap:4px}
+      #dcapp-report .bottom_paging_box :is(a,em){min-width:36px}
+      #dcapp-report .box:has(#search_keyword_report){display:flex;align-items:center;gap:6px}
+      #dcapp-report .inner_search{flex:1;min-width:0}
+      #dcapp-report #search_keyword_report{font-size:16px;width:100%;padding:9px;background:var(--paper);border-radius:8px}
+      #dcapp-report .btn_greysearch::after{content:'검색'}
+      #dcapp-report .btn_greysearch .blind{display:none}
+    `;
+    function notifyManage(open) {
+      try { window.webkit.messageHandlers.dcapp.postMessage({ type: 'managelog', open: !!open }); } catch (e) {}
+    }
+    var mine = false;
+    function mount(node) {
+      var prev = card.querySelector('#pop_manage_report_list');
+      if (prev && prev !== node) prev.remove();
+      node.classList.remove('closure-lightpop');
+      var own = node.querySelector('.tablist_head .fr button');
+      if (own) own.setAttribute('aria-pressed', String(mine));
+      var active = node.querySelector('.tablist_head li.on button');
+      if (active) {
+        active.setAttribute('aria-pressed', String(!own || !mine));
+        if (own && mine) active.textContent = '전체 ' + t(active);
+      }
+      node.querySelectorAll('.minor_block_list').forEach(function (table) {
+        var labels = Array.from(table.querySelectorAll('thead th'), t);
+        table.querySelectorAll('tbody tr').forEach(function (row) {
+          Array.from(row.cells).forEach(function (cell, i) {
+            if (labels[i] && cell.colSpan === 1) {
+              var lbl = labels[i];
+              cell.dataset.label = lbl;
+              if (/^(?:번호|no\.?)$/i.test(lbl)) {
+                cell.dataset.label = '번호';
+                cell.hidden = true;
+              }
+            }
+          });
+        });
+      });
+      card.appendChild(node);
+      card.scrollTop = 0;
+    }
+    host.addEventListener('click', function (ev) {
+      if (ev.target === host || ev.target === close) { host.close(); return; }
+      var btn = ev.target.closest('button[onclick*="get_manage_report"]');
+      if (btn) { mine = btn.getAttribute('onclick').includes("'_MY_'"); return; }
+      var link = ev.target.closest('a[href]');
+      if (link && !link.closest('.bottom_paging_box')) {
+        var href = (link.getAttribute('href') || '').trim();
+        if (href && href !== '#' && !/^javascript:/i.test(href)) {
+          setTimeout(function () { if (host.open) host.close(); }, 0);
+        }
+      }
+    }, true);
+    var observer = new MutationObserver(function () {
+      var next = intro.querySelector('#pop_manage_report_list');
+      if (next && host.open) mount(next);
+    });
+    var disposed = false;
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      observer.disconnect();
+      window.removeEventListener('pagehide', dispose);
+      host.remove();
+      style.remove();
+      notifyManage(false);
+      // 분할 화면에서 전체 폭으로 열었다 닫을 때 목록 스크롤 위치 복원
+      if (savedY > 0) {
+        [0, 80, 200].forEach(function (ms) {
+          setTimeout(function () { window.scrollTo(0, savedY); }, ms);
+        });
+      }
+    }
+    host.addEventListener('close', dispose, { once: true });
+    window.addEventListener('pagehide', dispose);
+    document.head.appendChild(style);
+    document.body.appendChild(host);
+    mount(popup);
+    host.showModal();
+    notifyManage(true);
+    observer.observe(intro, { childList: true });
+    return 'open';
+  };
+
   // ---------- 스타일: PC 시트를 끄고 모바일 시트를 입힘 ----------
   var root = el('div'); root.id = 'dcapp-m';
   var own = el('style'); own.id = 'dcapp-mirror-style';
@@ -1225,7 +1367,16 @@ enum PCMirror {
             made.push(b);
             return b;
           }
-          function check(id, on) { var c = document.getElementById(id); if (c) c.checked = on; return !!c; }
+          function check(id, on) {
+            var c = document.getElementById(id);
+            if (!c && on) {
+              c = el('input'); c.type = 'checkbox'; c.id = id; c.style.display = 'none';
+              guide.appendChild(c);
+              made.push(c);
+            }
+            if (c) c.checked = on;
+            return !!c;
+          }
           function reset() {      // 디시가 쌓아 둔 더블콘 선택을 비움
             if (window.arr_package_idx) window.arr_package_idx.length = 0;
             if (window.arr_detail_idx) window.arr_detail_idx.length = 0;
@@ -1784,7 +1935,13 @@ enum PCMirror {
       var info = src.querySelector(':scope > .cmt_info, :scope > .reply_info') || src;
       var w = writerParts(info.querySelector('.gall_writer'));
       var li = el('li', reply ? 'comment-add' : 'comment');
-      var cno = (src.id.match(/\d+$/) || [info.getAttribute('data-no') || ''])[0];
+      var cnoEl = info.querySelector('.btn_cmt_more[data-no], .btn_cmt_modify[data-no], .btn_cmt_delete[data-no]');
+      var cno = (src.id && (src.id.match(/\d+$/) || [])[0])
+        || src.getAttribute('data-no') || src.getAttribute('no')
+        || info.getAttribute('data-no') || info.getAttribute('no')
+        || (info.id && (info.id.match(/\d+$/) || [])[0])
+        || (cnoEl && cnoEl.getAttribute('data-no'))
+        || '';
       li.setAttribute('no', cno); li.setAttribute('ch', String(i));
       if (byAuthor(info.querySelector('.gall_writer'))) li.classList.add('on');      // 글쓴이 댓글은 디시 모바일처럼 색을 입힘
       var p = info.querySelector('.usertxt'), body = '';
@@ -1875,33 +2032,87 @@ enum PCMirror {
       if (rc && up && rc.textContent !== t(up)) rc.textContent = t(up);
     }
     // 알림으로 들어온 댓글: 화면 가운데로 옮기고 1초 강조한 뒤 서서히 지움. 'ok' / 'miss'(못 찾음)
-    window.__dcappFocusComment = async function (no, rgb) {
+    window.__dcappFocusComment = async function (no, rgb, opt) {
+      var targetNo = String(no || '').replace(/[^0-9]/g, '');
+      if (!targetNo) return 'miss';
+      var quick = !!(opt && opt.quick);
       function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-      function find() { return root.querySelector('li.comment[no="' + no + '"], li.comment-add[no="' + no + '"]'); }
+      function find() {
+        return root.querySelector(
+          'li.comment[no="' + targetNo + '"], li.comment-add[no="' + targetNo + '"], ' +
+          'li.comment[data-no="' + targetNo + '"], li.comment-add[data-no="' + targetNo + '"], ' +
+          '#comment_li_' + targetNo + ', #reply_li_' + targetNo
+        );
+      }
+      function curPageLabel() {
+        var s = root.querySelector('.dcm-cpage > strong');
+        return s ? s.textContent.trim() : '';
+      }
+      function cmtSig() {
+        var first = cmtUL.firstElementChild, last = cmtUL.lastElementChild;
+        return cmtUL.children.length + '|' + (first ? first.getAttribute('no') : '') + '|' + (last ? last.getAttribute('no') : '');
+      }
       var touched = false;
       function onTouch() { touched = true; }
       var events = ['touchstart', 'wheel', 'mousedown'];
       events.forEach(function (n) { window.addEventListener(n, onTouch, { passive: true, capture: true }); });
       try {
-        // 댓글은 글보다 늦게 옴. 다른 댓글은 그려졌는데 대상만 없으면 다른 댓글 쪽을 차례로 확인
-        for (var i = 0; i < 20 && !find(); i++) {
-          if (i >= 8 && root.querySelector('li.comment')) break;
-          await sleep(250);
+        try { syncComments(); } catch (e) {}
+        if (!quick) {
+          // 댓글은 글보다 늦게 옴. 다른 댓글은 그려졌는데 대상만 없으면 다른 댓글 쪽을 차례로 확인
+          for (var i = 0; i < 24 && !find(); i++) {
+            try { syncComments(); } catch (e) {}
+            if (i >= 8 && root.querySelector('li.comment, li.comment-add')) break;
+            await sleep(250);
+          }
         }
-        if (!find()) {
+        if (!find() && !quick) {
           function pageButtons() { return Array.prototype.slice.call(root.querySelectorAll('.dcm-cpage > *')); }
-          var start = pageButtons().filter(function (b) { return b.tagName === 'STRONG'; })[0];
-          var labels = pageButtons().filter(function (b) { return b.tagName === 'A' && /^\d+$/.test(b.textContent.trim()); })
-            .map(function (b) { return b.textContent.trim(); }).reverse().slice(0, 10);
+          var startLabel = curPageLabel();
+          var visited = {};
+          if (startLabel) visited[startLabel] = true;
+          async function waitPageChange(prevPage, prevSig) {
+            for (var j = 0; j < 14 && !find(); j++) {
+              await sleep(200);
+              try { syncComments(); } catch (e) {}
+              var nowPage = curPageLabel(), nowSig = cmtSig();
+              if ((prevPage && nowPage && nowPage !== prevPage) || (nowSig && nowSig !== prevSig)) {
+                await sleep(150);
+                try { syncComments(); } catch (e) {}
+                return true;
+              }
+            }
+            return false;
+          }
           function go(label) {
             var b = pageButtons().filter(function (x) { return x.tagName === 'A' && x.textContent.trim() === label; })[0];
-            if (b) b.click();
+            if (b) { b.click(); return true; }
+            return false;
           }
-          for (var p = 0; p < labels.length && !find() && !touched; p++) {
-            go(labels[p]);
-            for (var j = 0; j < 12 && !find(); j++) await sleep(250);
+          var checked = 0;
+          for (var groupHop = 0; groupHop < 3 && !find() && !touched && checked < 15; groupHop++) {
+            var labels = pageButtons()
+              .filter(function (b) { return b.tagName === 'A' && /^\d+$/.test(b.textContent.trim()) && !visited[b.textContent.trim()]; })
+              .map(function (b) { return b.textContent.trim(); })
+              .reverse();
+            for (var p = 0; p < labels.length && !find() && !touched && checked < 15; p++) {
+              var lbl = labels[p];
+              visited[lbl] = true;
+              checked++;
+              var prevPage = curPageLabel(), prevSig = cmtSig();
+              if (go(lbl)) await waitPageChange(prevPage, prevSig);
+            }
+            if (find() || touched || checked >= 15) break;
+            // 10쪽 넘는 댓글은 이전/다음 묶음 화살표도 한 번 더 넘겨서 찾음
+            var hopBtn = pageButtons().filter(function (b) {
+              return b.tagName === 'A' && /^(이전|다음|<|>|‹|›|«|»)$/.test(b.textContent.trim());
+            })[0];
+            if (!hopBtn) break;
+            var pPage = curPageLabel(), pSig = cmtSig();
+            hopBtn.click();
+            if (!(await waitPageChange(pPage, pSig))) break;
           }
-          if (!find() && start && labels.length && !touched) go(start.textContent.trim());
+          if (!find() && startLabel && checked > 0 && !touched) go(startLabel);
         }
         var li = find();
         if (!li || !li.offsetHeight) return 'miss';      // 지워졌거나 차단으로 가려진 댓글

@@ -2292,6 +2292,7 @@ struct DcconThumb: View {
 }
 
 struct DcconPickerSheet: View {
+    @ObservedObject var fonts = FontStore.shared
     let model: WebViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var rawTabs: [DcconTab] = []
@@ -2302,7 +2303,13 @@ struct DcconPickerSheet: View {
     @State private var loading = true
     @State private var failed = false
     @State private var inserting: String?
-    @State private var held: DcconItem?      // 꾹 누른 스티커 (즐겨찾기 막대)
+    @State private var doubleOn = false
+    @State private var firstPick: DcconItem?      // 더블콘: 먼저 고른 것 (꾹 누름 즐겨찾기 막대 겸용)
+    @State private var autoDouble = false      // 꾹 눌러서 더블콘이 켜짐 → 닫으면 다시 끔
+    @State private var bigOn = false
+    @State private var bigStatus: DcconBigStatus?
+    @State private var bigNotice = false
+    @State private var bigChecking = false
 
     var body: some View {
         NavigationStack {
@@ -2326,27 +2333,30 @@ struct DcconPickerSheet: View {
                     }
                     Divider()
                 }
-                if let held {
-                    DcconPickBar(item: held, hint: "별을 누르면 즐겨찾기에 담아요") { self.held = nil }
-                        .padding(.horizontal, 12).padding(.top, 8)
+                optionRow
+                    .padding(.horizontal, 12).padding(.top, 8)
+                if let first = firstPick {
+                    DcconPickBar(item: first, hint: "두 번째를 고르면 글에 들어가요") { closeFirst() }
+                        .padding(.horizontal, 12).padding(.top, 6)
                 }
                 ScrollView {
                     if loading {
                         ProgressView().padding(40)
                     } else if items.isEmpty {
-                        Text(failed ? "디시콘 목록을 불러오지 못했어요" : "디시콘이 없어요")
+                        Text(failed ? "디시콘 목록을 불러오지 못했어요" : (CredentialStore.currentAccountID == nil ? "로그인하면 보유한 디시콘을 쓸 수 있어요" : "디시콘이 없어요"))
                             .foregroundStyle(.secondary).padding(40)
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
                             ForEach(items) { it in
                                 DcconStickerCell(item: it, size: 72, busy: inserting == it.id,
-                                                 tap: { if inserting == nil { pick(it) } }, hold: { held = it })
+                                                 tap: { if inserting == nil { pick(it) } }, hold: { hold(it) })
                             }
                         }
                         .padding(12)
                     }
                 }
             }
+            .overlay(alignment: .bottom) { NativeWriteToast(model: model).padding(.bottom, 16) }
             .navigationTitle(tabs.first(where: { $0.idx == current }).map { $0.idx == "0" ? "최근 사용" : $0.name } ?? "디시콘")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2361,9 +2371,22 @@ struct DcconPickerSheet: View {
                 }
             }
         }
+        .alert("대왕콘", isPresented: $bigNotice) {
+            if let s = bigStatus, s.canIssue {
+                Button("사용권 받기") { issueBig() }
+                Button("취소", role: .cancel) {}
+            } else {
+                Button("확인", role: .cancel) {}
+            }
+        } message: {
+            Text(bigStatus?.message ?? "대왕콘 상태를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요")
+        }
         .sheetUnderBlueBar(medium: true)
         .sheet(isPresented: $showOrder) {
             DcconOrderSheet(rawTabs: rawTabs, model: model)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DC.sessionChanged)) { _ in
+            Task { await reloadAll() }
         }
         .onReceive(NotificationCenter.default.publisher(for: DcconOrderStore.serverChanged)) { _ in
             Task {
@@ -2383,25 +2406,40 @@ struct DcconPickerSheet: View {
         }
         .task {
             guard rawTabs.isEmpty else { return }
-            if let r = await model.dcconTabs() {
-                rawTabs = r.tabs
-                tabs = DcconOrderStore.pickerTabs(r.tabs)
-                if let recent = tabs.first(where: { $0.idx == "0" }) {
-                    current = recent.idx
-                    if r.current == "0" {
-                        items = r.items
-                    } else {
-                        items = await model.dcconItems(recent)
-                    }
-                } else {
-                    current = r.current.isEmpty ? (tabs.first?.idx ?? "") : r.current
+            await reloadAll()
+        }
+    }
+
+    private func reloadAll() async {
+        rawTabs = []
+        tabs = []
+        items = []
+        current = ""
+        firstPick = nil
+        doubleOn = false
+        autoDouble = false
+        bigOn = false
+        bigStatus = nil
+        failed = false
+        loading = true
+        if let r = await model.dcconTabs() {
+            rawTabs = r.tabs
+            tabs = DcconOrderStore.pickerTabs(r.tabs)
+            if let recent = tabs.first(where: { $0.idx == "0" }) {
+                current = recent.idx
+                if r.current == "0" {
                     items = r.items
+                } else {
+                    items = await model.dcconItems(recent)
                 }
             } else {
-                failed = true
+                current = r.current.isEmpty ? (tabs.first?.idx ?? "") : r.current
+                items = r.items
             }
-            loading = false
+        } else {
+            failed = true
         }
+        loading = false
     }
 
     private func select(_ t: DcconTab) {
@@ -2416,15 +2454,90 @@ struct DcconPickerSheet: View {
         }
     }
 
-    private func pick(_ it: DcconItem) {
-        inserting = it.id
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    /// 더블콘(두 개를 나란히)·대왕콘(크게) 고르기
+    private var optionRow: some View {
+        HStack(spacing: 8) {
+            chip("더블콘", on: doubleOn) {
+                doubleOn.toggle()
+                firstPick = nil
+                autoDouble = false
+            }
+            chip("대왕콘", on: bigOn) { toggleBig() }
+            if bigChecking { ProgressView().controlSize(.small) }
+            if firstPick == nil, doubleOn {
+                Text("첫 번째를 골라 주세요").font(fonts.styleFont(.footnote)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: on ? "checkmark.circle.fill" : "circle")
+                .font(fonts.styleFont(.footnote, weight: .semibold))
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(on ? DCTheme.accent.opacity(0.18) : Color(uiColor: .secondarySystemBackground), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleBig() {
+        if bigOn { bigOn = false; return }
+        guard !bigChecking else { return }
+        bigChecking = true
         Task {
+            bigStatus = await model.dcconBigStatus()
+            bigChecking = false
+            if bigStatus?.enabled == true { bigOn = true } else { bigNotice = true }
+        }
+    }
+
+    private func issueBig() {
+        bigChecking = true
+        Task {
+            let expire = await model.issueDcconBig()
+            bigChecking = false
+            if expire > 0 {
+                bigOn = true
+                model.showToast("대왕콘 사용권을 받았어요 (\(DcconBigStatus.date(expire))까지)")
+            } else {
+                model.showToast("대왕콘 사용권을 받지 못했어요. 잠시 뒤 다시 해 주세요")
+            }
+        }
+    }
+
+    /// 꾹 누름: 더블콘을 켜고 첫 번째 칸에 넣음 (글에 넣지 않음, 즐겨찾기 막대 겸용)
+    private func hold(_ it: DcconItem) {
+        guard inserting == nil else { return }
+        if !doubleOn { doubleOn = true; autoDouble = true }
+        firstPick = it
+    }
+
+    private func closeFirst() {
+        firstPick = nil
+        if autoDouble { doubleOn = false; autoDouble = false }
+    }
+
+    private func pick(_ it: DcconItem) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if doubleOn && firstPick == nil {
+            firstPick = it
+            return
+        }
+        inserting = it.id
+        let first = doubleOn ? firstPick : nil
+        let big = bigOn
+        Task {
+            var firstPreview: UIImage?
+            if let u = first?.src { firstPreview = await DcconImageCache.shared.animated(u) }
             var preview: UIImage?
             if let u = it.src { preview = await DcconImageCache.shared.animated(u) }
-            let ok = await model.insertDccon(it, preview: preview)
+            let ok = await model.insertDccon(it, first: first, big: big, firstPreview: firstPreview, preview: preview)
             inserting = nil
-            if ok { dismiss() }
+            if ok {
+                firstPick = nil
+                dismiss()
+            }
         }
     }
 }

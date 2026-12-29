@@ -944,6 +944,9 @@ enum ContentScript {
       'html.darkmode.dcapp-managehistory .tab-twoline ul.tab-lst > li.on > a,html.darkmode.dcapp-managehistory .tab-twoline ul.tab-lst > li.on > button,html.darkmode.dcapp-managehistory .tab-twoline ul.tab-lst > li > a.on{background:#2c2c2e!important;color:#f5f5f7!important}',
       'html.dcapp-managehistory .ct-info-box{margin:4px 12px 10px!important;padding:12px 14px!important;border-radius:12px!important;border:0!important;background:rgba(120,120,128,.08)!important;font-size:13px!important;line-height:1.45!important}',
       'html.darkmode.dcapp-managehistory .ct-info-box{background:#1c1c1e!important;color:#aeaeb2!important}',
+      // 빈 결과('내역이 없습니다')는 디시가 글자색을 검정으로 고정해 둬서 검은 배경에서 안 보였음
+      'html.darkmode.dcapp-managehistory .full-info-box .tit{color:#f5f5f7!important}',
+      'html.darkmode.dcapp-managehistory .full-info-box .txt{color:#aeaeb2!important}',
       'html.dcapp-managehistory .adm-detail-lst{background:#fff!important;border-radius:14px!important;margin:0 12px 10px!important;padding:10px 14px!important;border:1px solid rgba(0,0,0,.05)!important;box-shadow:0 1px 2px rgba(0,0,0,.04)!important}',
       'html.darkmode.dcapp-managehistory .adm-detail-lst{background:#1c1c1e!important;border-color:rgba(255,255,255,.08)!important;box-shadow:none!important}',
       'html.dcapp-managehistory ul.adm-detail-inr{display:flex!important;flex-direction:column!important;gap:0!important;background:transparent!important;border:0!important;padding:0!important;margin:0!important}',
@@ -3628,9 +3631,9 @@ enum ContentScript {
         line.appendChild(el('span', '', names.length ? names.join(', ') : clean(cont.textContent)));
         card.appendChild(line);
       });
-      if (report && sec === 'mgallery') {
+      if (report) {
         var mng = el('button', 'gi-btn', '갤러리 관리 내역'); mng.type = 'button';
-        mng.addEventListener('click', function () { wrap.remove(); location.href = 'https://m.dcinside.com/managehistory/minor/' + encodeURIComponent(id); });
+        mng.addEventListener('click', function () { if (openManageLog() === 'open') wrap.remove(); });
         card.appendChild(mng);
       }
       var close = el('button', 'gi-btn', '닫기'); close.type = 'button';
@@ -3663,6 +3666,9 @@ enum ContentScript {
     return 'none';
   }
   function openManageLog() {
+    if (location.hostname === 'gall.dcinside.com') {
+      return window.__dcappOpenManageReport ? window.__dcappOpenManageReport() : 'none';
+    }
     suppressGallInfoPop(5000);
     var a = manageLogLink();
     if (!a) return 'none';
@@ -5874,24 +5880,84 @@ enum ContentScript {
     cmtRetry.watchdog = setTimeout(scheduleCmtRetry, 25000);
   }
 
-  // ---------- 등록을 막는 안내 창(#ip_not_popup: 차단된 IP·매니저 차단 등) → 앱으로 문구를 넘김 ----------
-  function checkIpPopup() {
-    var pop = document.getElementById('ip_not_popup');
-    if (!pop) return;
-    var d = pop.style.display;
-    if (!d || d === 'none') return;           // 디시가 .show()로 띄운 순간만
-    var msg = Array.prototype.map.call(pop.querySelectorAll('.txt'), function (e) { return (e.innerText || '').trim(); })
-      .filter(Boolean).join(' ').replace(/IP 오류 신고/g, '').replace(/\s+/g, ' ').trim();
-    pop.style.display = 'none';
-    post('banned', { msg: msg });
+  // ---------- 등록을 막는 안내 창(#ip_not_popup · PC/모바일 통신사 IP 제한 팝업 등) → 앱으로 문구를 넘김 ----------
+  var lastIpPopMsg = '', lastIpPopAt = 0;
+  function ipBlockPopupMsg(el) {
+    if (!el || el.nodeType !== 1 || (el.closest && el.closest('#dcapp-style'))) return '';
+    var isLegacyId = el.id === 'ip_not_popup';
+    var cs = getComputedStyle(el);
+    if (isLegacyId) {
+      // #ip_not_popup은 CSS로 display:none!important가 걸려 있어 인라인 display로 노출 여부를 판별
+      if (!el.style.display || el.style.display === 'none') return '';
+    } else {
+      var pcm = document.documentElement.classList.contains('dcapp-pcm');
+      if (cs.display === 'none' || (!pcm && cs.visibility === 'hidden')) return '';
+      var r = el.getBoundingClientRect();
+      if (r.width < 40 || r.height < 20) return '';
+    }
+    var txts = el.querySelectorAll('.txt, .txtbox, #ip_not_msg, #ip_not_time');
+    var msg = (txts.length
+      ? Array.prototype.map.call(txts, function (e) { return (e.innerText || e.textContent || '').trim(); }).filter(Boolean).join(' ')
+      : (el.innerText || el.textContent || '').trim())
+      .replace(/IP 오류 신고/g, '').replace(/\s+확인\s*$/, '').replace(/\s+/g, ' ').trim();
+    if (!msg) return '';
+    if (isLegacyId) return msg;
+    // 일반 팝업(임시저장·설정 등)은 제외하고 IP·통신사·VPN 제한 팝업만 차단 안내로 전달
+    return /\[통신사\s*IP\s*제한\]|통신사\s*(?:IP|아이피)|VPN\s*IP|IP\s*오류\s*신고|(?:\bIP\b|아이피)\s*(?:차단|제한|금지|불가)/i.test(msg)
+      ? msg.slice(0, 300) : '';
   }
-  // 0.15초마다 확인하던 것을 없애고, 안내 창이 있는 페이지에서 그 칸의 style이 바뀔 때만 반응 (배터리: 평소엔 아무것도 돌지 않음)
-  var ipPopWatched = null;
+  function checkIpPopup() {
+    var sels = ['#ip_not_popup', '.pop_content.error_report', '.ip-report-layer', '.layer-center-popup', '.pop_wrap'];
+    for (var i = 0; i < sels.length; i++) {
+      var els = document.querySelectorAll(sels[i]);
+      for (var j = 0; j < els.length; j++) {
+        var el = els[j];
+        var msg = ipBlockPopupMsg(el);
+        if (!msg) continue;
+        var host = (el.closest && el.closest('#ip_not_popup, .layer-center-popup, .pop_wrap')) || el;
+        host.style.display = 'none';
+        if (typeof pcRevealTimer !== 'undefined' && pcRevealTimer) { clearTimeout(pcRevealTimer); pcRevealTimer = 0; }
+        var now = Date.now();
+        if (msg === lastIpPopMsg && now - lastIpPopAt < 1500) return true;
+        lastIpPopMsg = msg; lastIpPopAt = now;
+        post('banned', { msg: msg });
+        return true;
+      }
+    }
+    return false;
+  }
+  // 안내 창이 있는 페이지에서 style/class 변경 + body에 동적 추가(ip_not_pop 등)를 함께 감지
+  var ipPopWatched = null, ipBodyWatched = false;
   function watchIpPopup() {
     var pop = document.getElementById('ip_not_popup');
-    if (!pop || pop === ipPopWatched) return;
-    ipPopWatched = pop;
-    new MutationObserver(function () { try { checkIpPopup(); } catch (e) {} }).observe(pop, { attributes: true, attributeFilter: ['style', 'class'] });
+    if (pop && pop !== ipPopWatched) {
+      ipPopWatched = pop;
+      new MutationObserver(function () { try { checkIpPopup(); } catch (e) {} }).observe(pop, { attributes: true, attributeFilter: ['style', 'class'] });
+    }
+    if (!ipBodyWatched && document.body && (isWritePage() || /\/board\/view|\/board\/|\/mini\/|\/person\//.test(location.pathname))) {
+      ipBodyWatched = true;
+      new MutationObserver(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          var added = muts[i].addedNodes;
+          for (var j = 0; j < added.length; j++) {
+            var n = added[j];
+            if (!n || n.nodeType !== 1) continue;
+            if (n.id === 'ip_not_popup' || (n.matches && n.matches('.layer-center-popup, .pop_wrap, .pop_content.error_report, .ip-report-layer')) ||
+                (n.querySelector && n.querySelector('#ip_not_popup, .pop_content.error_report, .ip-report-layer'))) {
+              try {
+                if (n.id === 'ip_not_popup' && n !== ipPopWatched) {
+                  ipPopWatched = n;
+                  new MutationObserver(function () { try { checkIpPopup(); } catch (e) {} }).observe(n, { attributes: true, attributeFilter: ['style', 'class'] });
+                }
+                checkIpPopup();
+                setTimeout(function () { try { checkIpPopup(); } catch (e) {} }, 60);
+              } catch (e) {}
+              return;
+            }
+          }
+        }
+      }).observe(document.body, { childList: true });
+    }
     try { checkIpPopup(); } catch (e) {}
   }
   watchIpPopup();
@@ -5990,7 +6056,7 @@ enum ContentScript {
           }
         } catch (e) { data = ''; }
       }
-      if (/mode=com_modify/.test(data)) return orig.apply(this, arguments);
+      if (/mode=com_modify|input_type=write/.test(data)) return orig.apply(this, arguments);
       var key = data ? o.url + '|' + data : '';
       if (key && vpnHeld[key]) return vpnHeld[key];      // 붙잡아 둔 사이에 같은 등록을 또 누름 → 한 번만 보냄
       var self = this, args = arguments;
@@ -6973,8 +7039,11 @@ enum ContentScript {
           if (!id || !no) return null;
           out.gallery_id = (/\/mini\//.test(u.pathname) ? 'mi$' : /\/person\//.test(u.pathname) ? 'pr$' : '') + id;
           out.gallery_no = no;
-          var cno = u.searchParams.get('fcno') || u.searchParams.get('comment_no');
-          if (cno) out.comment_no = cno;
+          var hm = (u.hash || '').match(/(?:comment_li_|reply_li_|comment_|reply_|c_|dcapp_c)(\d+)$|^#(\d+)$/);
+          var cno = u.searchParams.get('fcno') || u.searchParams.get('comment_no') || u.searchParams.get('c_no') ||
+            u.searchParams.get('cno') || u.searchParams.get('reply_no') ||
+            a.comment_no || a.fcno || a.c_no || a.reply_no || (hm && (hm[1] || hm[2]));
+          if (cno && /^\d+$/.test(String(cno)) && Number(cno) > 0) out.comment_no = String(cno);
           return out;
         }).filter(Boolean);
       }).catch(function () { return null; });
@@ -7032,6 +7101,44 @@ enum ContentScript {
     var box = document.getElementById('comment_box') || document.querySelector('[class*="comment-box"], [class*="comment_box"]');
     if (box) box.scrollIntoView({ block: 'start' });
     return !!box;
+  }
+  // 모바일 글 페이지용 알림 댓글 이동·강조 폴백 (PC 미러링 페이지에서는 PCMirror.swift가 덮어씀)
+  if (!window.__dcappFocusComment) {
+    window.__dcappFocusComment = async function (no, rgb, opt) {
+      var targetNo = String(no || '').replace(/[^0-9]/g, '');
+      if (!targetNo) return 'miss';
+      var quick = !!(opt && opt.quick);
+      function find() {
+        return document.querySelector(
+          'li.comment[no="' + targetNo + '"], li.comment-add[no="' + targetNo + '"], ' +
+          'li[data-no="' + targetNo + '"], #comment_li_' + targetNo + ', #reply_li_' + targetNo
+        );
+      }
+      var li = find();
+      if (!li && !quick) {
+        for (var i = 0; i < 16 && !li; i++) {
+          await sleep(250);
+          li = find();
+        }
+      }
+      if (!li || !li.offsetHeight) return 'miss';
+      if (!document.getElementById('dcapp-alarm-cmt-css')) {
+        var css = document.createElement('style');
+        css.id = 'dcapp-alarm-cmt-css';
+        css.textContent = 'li.dcapp-alarm-cmt{transition:background-color .8s,box-shadow .8s}' +
+          'li.dcapp-alarm-cmt.dcapp-alarm-hl{background-color:rgba(var(--dcapp-alarm-rgb),.13)!important;box-shadow:inset 4px 0 0 rgb(var(--dcapp-alarm-rgb))!important}' +
+          'html.darkmode li.dcapp-alarm-cmt.dcapp-alarm-hl{background-color:rgba(var(--dcapp-alarm-rgb),.24)!important}';
+        document.head.appendChild(css);
+      }
+      li.style.setProperty('--dcapp-alarm-rgb', rgb || '59,72,144');
+      li.classList.add('dcapp-alarm-cmt', 'dcapp-alarm-hl');
+      li.scrollIntoView({ block: 'center' });
+      setTimeout(function () {
+        li.classList.remove('dcapp-alarm-hl');
+        setTimeout(function () { li.classList.remove('dcapp-alarm-cmt'); }, 900);
+      }, 1000);
+      return 'ok';
+    };
   }
 
   // ---------- 댓글 영역이 화면에 걸쳐 있는지 앱에 알림 (컨트롤바 '내리면 숨기기'에서 댓글을 볼 땐 다시 보이게) ----------
@@ -7547,7 +7654,12 @@ enum ContentScript {
     });
     $(document).on('ajaxComplete.dcapptr', function (e, xhr, opt) {
       var m = String((opt && opt.url) || '').match(/upimg_file|block\/block|article_submit|modify_submit|w_filter|write_new|mupload|ajax\/access/);
-      if (m) pcLog('응답 ' + m[0] + ' → ' + pcTraceReply({ what: m[0], xhr: xhr }));
+      if (m) {
+        pcLog('응답 ' + m[0] + ' → ' + pcTraceReply({ what: m[0], xhr: xhr }));
+        if (/article_submit|modify_submit|write_new/.test(m[0])) {
+          [60, 250, 600].forEach(function (ms) { setTimeout(function () { try { checkIpPopup(); } catch (x) {} }, ms); });
+        }
+      }
     });
     var alert0 = window.alert;
     window.alert = function (msg) {
@@ -7788,9 +7900,21 @@ enum ContentScript {
       return;
     }
     pcCardText('등록 중…');
-    // 넘어가지 않으면 디시가 띄운 안내가 감춰져 있을 수 있으니 화면을 다시 보임
+    // 넘어가지 않으면 디시가 띄운 IP 제한 팝업을 먼저 확인해 앱에서 처리하고, 팝업 없이 멈춘 경우에만 화면을 다시 보임
     clearTimeout(pcRevealTimer);
-    pcRevealTimer = setTimeout(function () { pcUnplaceSubmit(); pcManualCardOff(); post('pcmanual', { state: 'revealed' }); }, 8000);
+    (function watchSubmitPopup(left) {
+      pcRevealTimer = setTimeout(function () {
+        pcRevealTimer = 0;
+        if (checkIpPopup()) return;
+        var pop = submitPopupText();
+        if (pop && /\[통신사\s*IP\s*제한\]|통신사\s*(?:IP|아이피)|VPN\s*IP|IP\s*오류\s*신고|(?:\bIP\b|아이피)\s*(?:차단|제한|금지|불가)/i.test(pop)) {
+          post('banned', { msg: pop });
+          return;
+        }
+        if (left > 1) { watchSubmitPopup(left - 1); return; }
+        pcUnplaceSubmit(); pcManualCardOff(); post('pcmanual', { state: 'revealed' });
+      }, 250);
+    })(32);
     var s = document.getElementById('subject'), n = document.getElementById('name');
     post('pcmanual', { state: 'submit', title: s ? s.value : '', nick: n ? n.value : '' });
   }, true);
@@ -7890,28 +8014,63 @@ enum ContentScript {
     return 'submitted';      // 검증에 걸렸으면 디시 안내창을 앱이 띄움
   }
   // 고른 디시콘을 디시 방식 그대로(.img_dccon 누르기 → /dccon/insert_icon) 편집기에 넣어 칸(HTML)을 만들고 가져옴
-  async function pcDcconMake(pkg, detail) {
+  async function pcDcconMake(pkg, detail, opt) {
     if (!(await pcEditorReady(5000))) return { error: 'nofeature' };
     var $ = window.jQuery;
     var ev = $._data && $._data(document, 'events');
     if (!ev || !ev.click || !ev.click.some(function (h) { return h.selector === '.img_dccon'; })) return { error: 'nofeature' };
+    var big = !!(opt && opt.big);
+    var first = opt && opt.first && opt.first.pkg && opt.first.detail ? opt.first : null;
+    var items = first ? [first, { pkg: String(pkg), detail: String(detail) }] : [{ pkg: String(pkg), detail: String(detail) }];
     pcDropGuide();
     clearEditor();
-    var button = document.createElement('button');
-    button.type = 'button'; button.className = 'img_dccon';
-    button.setAttribute('package_idx', String(pkg)); button.setAttribute('detail_idx', String(detail));
-    button.style.display = 'none';
-    $('#div_con').data('processing', false);
-    document.body.appendChild(button);
-    button.click();
-    var ok = false;
-    for (var i = 0; i < 40 && !ok; i++) { await sleep(250); ok = !!pcEditable().querySelector('img.written_dccon, video.written_dccon'); }
-    button.remove();
-    if (!ok) return { error: 'denied' };
-    await sleep(200);
-    var got = collectWebInserts();
-    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-    return { blocks: got };
+    var made = [];
+    function setChk(id, on) {
+      var c = document.getElementById(id);
+      if (!c && on) {
+        c = document.createElement('input'); c.type = 'checkbox'; c.id = id; c.style.display = 'none';
+        document.body.appendChild(c); made.push(c);
+      }
+      if (c) c.checked = on;
+    }
+    var pageAlert = window.alert, alertMsg = '';
+    window.alert = function (m) { alertMsg = String(m || '').trim(); };
+    try {
+      for (var k = 0; k < items.length; k++) {
+        alertMsg = '';
+        if (window.arr_package_idx) window.arr_package_idx.length = 0;
+        if (window.arr_detail_idx) window.arr_detail_idx.length = 0;
+        setChk('double_dcon', false);
+        setChk('big_dcon', big);
+        var before = pcEditable().querySelectorAll('img.written_dccon, video.written_dccon').length;
+        var button = document.createElement('button');
+        button.type = 'button'; button.className = 'img_dccon';
+        button.setAttribute('package_idx', String(items[k].pkg)); button.setAttribute('detail_idx', String(items[k].detail));
+        button.style.display = 'none';
+        $('#div_con').data('processing', false);
+        document.body.appendChild(button);
+        made.push(button);
+        button.click();
+        var ok = false;
+        for (var i = 0; i < 40 && !ok && !alertMsg; i++) {
+          await sleep(250);
+          ok = pcEditable().querySelectorAll('img.written_dccon, video.written_dccon').length > before;
+        }
+        button.remove();
+        if (!ok) return { error: 'denied', msg: alertMsg || '' };
+      }
+      await sleep(200);
+      var got = collectWebInserts();
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      return { blocks: got };
+    } finally {
+      window.alert = pageAlert;
+      setChk('double_dcon', false);
+      setChk('big_dcon', false);
+      if (window.arr_package_idx) window.arr_package_idx.length = 0;
+      if (window.arr_detail_idx) window.arr_detail_idx.length = 0;
+      made.forEach(function (el) { if (el && el.parentNode) el.remove(); });
+    }
   }
 
   async function writeInfo() {
@@ -8405,12 +8564,30 @@ enum ContentScript {
     } catch (e) {}
   }
   var dcconMemCache = null;
+  var dcconAccountSig = '';
   var DCCON_CACHE_KEY = 'dcapp_pc_dccon_cache_v1';
   var DCCON_CACHE_TTL = 5 * 60 * 1000;
+  function clearDcconCache(clearRecent) {
+    dcconMemCache = null;
+    dcconBoxes = {};
+    try { sessionStorage.removeItem(DCCON_CACHE_KEY); } catch (e) {}
+    if (clearRecent) {
+      try { localStorage.removeItem(RECENT_DCCON_KEY); } catch (e) {}
+    }
+    try {
+      for (var i = localStorage.length - 1; i >= 0; i--) {
+        var k = localStorage.key(i);
+        if (k && /^show_dccon_layer/.test(k)) localStorage.removeItem(k);
+      }
+    } catch (e) {}
+    return true;
+  }
   function pcDcconCacheSig() {
     var st = loginState();
-    var m = document.cookie.match(/(?:^|;\s*)PHPSESSID=([^;]+)/);
-    return st + '|' + (m ? m[1].slice(0, 12) : '');
+    var uid = (document.getElementById('user_id') || {}).value || '';
+    var isLogin = (document.getElementById('is_login') || {}).value || '';
+    var ci = dcconCsrf().slice(0, 12);
+    return dcconAccountSig + '|' + st + '|' + uid + '|' + isLogin + '|' + ci;
   }
   // 디시콘 목록이 안 뜰 때 원인을 볼 수 있게 실패만 기록 (진단과 최근 요청 기록에 남음)
   var dcconErrors = [];
@@ -8528,6 +8705,28 @@ enum ContentScript {
     return (typeof window.get_cookie === 'function' ? window.get_cookie('ci_c') : '') || (m ? decodeURIComponent(m[1]) : '');
   }
   async function dcconBig() {
+    if (location.hostname === 'm.dcinside.com') {
+      var uid = (document.getElementById('user_id') || {}).value || '';
+      var loggedIn = !!uid || loginState() === 'in';
+      if (!loggedIn) return { has: false, login: false };
+      try {
+        var meta = document.querySelector('meta[name="csrf-token"]');
+        var headers = { 'X-Requested-With': 'XMLHttpRequest' };
+        if (meta && meta.content) headers['X-CSRF-TOKEN'] = meta.content;
+        var res = await fetch('/ajax/chk_bigdccon', { method: 'GET', credentials: 'same-origin', headers: headers });
+        if (!res.ok) return null;
+        var d = await res.json();
+        if (!d || !d.result) return { has: false, login: true };
+        var exp = Number(d.expire || 0);
+        return {
+          has: true, login: true,
+          status: exp > Date.now() / 1000 ? 'enabled' : '',
+          expire: exp,
+          article: Number(d.article_cnt || 0),
+          comment: Number(d.comment_cnt || 0)
+        };
+      } catch (e) { return null; }
+    }
     if (location.hostname !== 'gall.dcinside.com') return null;
     var txt = await pcDcconPost('ci_t=' + encodeURIComponent(dcconCsrf()) + '&target=icon&page=0', 6000);
     var j = null;
@@ -8539,6 +8738,16 @@ enum ContentScript {
   // 조건(글 2개·댓글 4개)을 채웠을 때 사용권 발급. 성공하면 만료 시각(초), 아니면 0
   async function dcconBigIssue() {
     try {
+      if (location.hostname === 'm.dcinside.com') {
+        var meta = document.querySelector('meta[name="csrf-token"]');
+        var headers = { 'X-Requested-With': 'XMLHttpRequest' };
+        if (meta && meta.content) headers['X-CSRF-TOKEN'] = meta.content;
+        var mres = await fetch('/ajax/chk_bigdccon', { method: 'GET', credentials: 'same-origin', headers: headers });
+        if (!mres.ok) return 0;
+        var md = await mres.json();
+        var exp = Number((md && md.expire) || 0);
+        return (md && md.result && exp > Date.now() / 1000) ? exp : 0;
+      }
       var res = await fetch('/dccon/set_bigcon', { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
         body: 'ci_t=' + encodeURIComponent(dcconCsrf()) });
@@ -8718,7 +8927,14 @@ enum ContentScript {
       if (wrote) window.dispatchEvent(new CustomEvent('dcapp-dccon-changed'));
     }
   }
-  async function dcconTabs() {
+  async function dcconTabs(acc) {
+    if (acc !== undefined) {
+      var nextAcc = String(acc || '');
+      if (nextAcc !== dcconAccountSig) {
+        clearDcconCache(true);
+        dcconAccountSig = nextAcc;
+      }
+    }
     // PC 웹(gall.dcinside.com): /dccon/lists 병렬 로딩 + 메모리/sessionStorage 5분 캐시 + 최근 사용 탭(idx: '0')
     if (location.hostname === 'gall.dcinside.com') {
       try {
@@ -8864,19 +9080,51 @@ enum ContentScript {
     var name = page.querySelector('.top-tit .name') || page.querySelector('.dccon-caption-box .name');
     return { pkg: pkg, name: name ? (name.textContent || '').trim() : '', keys: keys };
   }
-  // 고른 디시콘을 디시 방식 그대로 편집기에 넣어 칸(HTML)을 만들고 가져옴
-  function dcconMake(pkg, detail) {
-    if (isPCWrite()) return pcDcconMake(pkg, detail);
-    if (typeof window.chk_dccon_insert !== 'function') return { error: 'nofeature' };
-    var chk = window.chk_dccon_insert(pkg, detail);
-    if (!chk || chk.result !== 'ok') return { error: 'denied' };
+  // 고른 디시콘을 디시 방식 그대로 편집기에 넣어 칸(HTML)을 만들고 가져옴 (더블콘·대왕콘 지원)
+  async function mobileDcconCheck(pkg, detail) {
+    try {
+      if (typeof window.chk_dccon_insert === 'function') {
+        var c = window.chk_dccon_insert(String(pkg), String(detail));
+        if (c && c.result === 'ok') return c;
+      }
+    } catch (e) {}
+    // 동기 chk_dccon_insert가 #id 누락·AJAX 설정 타이밍 등으로 실패하면 CSRF 헤더와 URL 기반 gall_id로 직접 확인
+    try {
+      var wp = location.pathname.split('/');
+      var gid = ((document.getElementById('id') || {}).value || (document.getElementById('gall_id') || {}).value || currentGalleryId() || (wp[1] === 'write' ? (wp[2] || '') : '')).replace(/^(mi|pr)\$/, '');
+      var meta = document.querySelector('meta[name="csrf-token"]');
+      var headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' };
+      if (meta && meta.content) headers['X-CSRF-TOKEN'] = meta.content;
+      var body = 'detail_idx=' + encodeURIComponent(String(detail)) + '&package_idx=' + encodeURIComponent(String(pkg)) + '&gall_id=' + encodeURIComponent(gid) + '&mode=write';
+      var res = await fetch('/dccon/dccon_chk', { method: 'POST', credentials: 'same-origin', headers: headers, body: body });
+      if (!res.ok) return { result: false, cause: '' };
+      var j = await res.json();
+      if (j && j.result === 'ok') return { result: 'ok', img_src: j.img_src, alt: j.alt, img_tag: j.img_tag, detail_idx: String(detail) };
+      return { result: false, cause: (j && (j.cause || j.msg)) || '' };
+    } catch (e) { return { result: false, cause: '' }; }
+  }
+  async function dcconMake(pkg, detail, opt) {
+    if (isPCWrite()) return await pcDcconMake(pkg, detail, opt);
+    var $ = window.jQuery;
+    if (!$ || !$('#textbox').length || !$('#textbox').summernote) return { error: 'nofeature' };
+    var big = !!(opt && opt.big);
+    var first = opt && opt.first && opt.first.pkg && opt.first.detail ? opt.first : null;
+    var dcconArr = [];
+    if (first) {
+      var chk1 = await mobileDcconCheck(first.pkg, first.detail);
+      if (!chk1 || chk1.result !== 'ok') return { error: 'denied', msg: (chk1 && chk1.cause) || '' };
+      dcconArr.push(chk1);
+    }
+    var chk2 = await mobileDcconCheck(pkg, detail);
+    if (!chk2 || chk2.result !== 'ok') return { error: 'denied', msg: (chk2 && chk2.cause) || '' };
+    dcconArr.push(chk2);
     clearEditor();
     try {
       window.dcconMode = 'writeContent';
-      var $ = window.jQuery;
       $('#textbox').summernote('focus');
-      $('#textbox').summernote('insertDccon', [chk], 1, '');
+      $('#textbox').summernote('insertDccon', dcconArr, dcconArr.length, big ? 'bigdccon' : '');
       $('.written_dccon:not(.txtdccon)').addClass('dccon-img');
+      if (typeof window.setDoubleDccon === 'function') window.setDoubleDccon();
     } catch (e) { return { error: 'insert:' + e.message }; }
     var got = collectWebInserts();
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -9047,7 +9295,15 @@ enum ContentScript {
   }
 
   function submitPopupText() {
-    var sels = ['.layer-center-popup', '.pop-wrap', '#alert_pop', '.alert_box', '.block-pop', '#block_pop', '.pop_content.error_report .box.t .txtbox'];
+    // #ip_not_popup은 CSS로 display:none!important라 인라인 display로 먼저 확인
+    var ipPop = document.getElementById('ip_not_popup');
+    if (ipPop && ipPop.style.display && ipPop.style.display !== 'none') {
+      var ipt = Array.prototype.map.call(ipPop.querySelectorAll('.txt'), function (e) { return (e.innerText || e.textContent || '').trim(); })
+        .filter(Boolean).join(' ').replace(/IP 오류 신고/g, '').replace(/\s+/g, ' ').trim();
+      if (ipt) return ipt.slice(0, 240);
+    }
+    var pcm = document.documentElement.classList.contains('dcapp-pcm');
+    var sels = ['.pop_content.error_report .box.t .txtbox', '.pop_content.error_report', '.ip-report-layer', '.layer-center-popup', '.pop-wrap', '.pop_wrap', '#alert_pop', '.alert_box', '.block-pop', '#block_pop'];
     for (var i = 0; i < sels.length; i++) {
       var els = document.querySelectorAll(sels[i]);
       for (var j = 0; j < els.length; j++) {
@@ -9055,8 +9311,8 @@ enum ContentScript {
         if (!el || (el.closest && el.closest('#dcapp-style'))) continue;
         var cs = getComputedStyle(el);
         var r = el.getBoundingClientRect();
-        if (cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 40 && r.height > 20) {
-          var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (cs.display !== 'none' && (pcm || cs.visibility !== 'hidden') && r.width > 40 && r.height > 20) {
+          var t = (el.innerText || el.textContent || '').replace(/IP 오류 신고/g, '').replace(/\s+/g, ' ').trim();
           if (!t) continue;
           // 디시 자체 임시저장 이어쓰기 팝업은 차단 안내가 아니므로 제외
           if (t.indexOf('작성 중이던 글이 있습니다') >= 0 || t.indexOf('이어서 작성하시겠습니까') >= 0) continue;
@@ -9138,7 +9394,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v554-pc-captcha-refresh','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v558-pc-manage-report','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     if (dcconErrors.length) out.push('디시콘 목록 실패:\n  ' + dcconErrors.join('\n  '));
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');
@@ -9544,6 +9800,7 @@ enum ContentScript {
     submitSeries: submitSeries,
     collectWebInserts: collectWebInserts,
     dcconTabs: dcconTabs,
+    clearDcconCache: clearDcconCache,
     dcconOwned: dcconOwned,
     dcconSetting: dcconBeginEdit,
     dcconSaveSetting: dcconSaveSetting,
