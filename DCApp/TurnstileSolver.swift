@@ -478,7 +478,7 @@ struct machuplugin001SettingsSection: View {
     @AppStorage("machuplugin001OCR", store: Profile.defaults) private var ocrOn = true
     @AppStorage("machuplugin001OCRModel", store: Profile.defaults) private var ocrModel = "auto"
     @AppStorage("machuplugin001OCRMinLen", store: Profile.defaults) private var minLen = 1
-    @AppStorage("machuplugin001OCRMaxLen", store: Profile.defaults) private var maxLen = 4
+    @AppStorage("machuplugin001OCRMaxLen", store: Profile.defaults) private var maxLen = 8
     @State private var tsLabel = "키 없음"
 
     var body: some View {
@@ -490,9 +490,9 @@ struct machuplugin001SettingsSection: View {
                     Text("Apple Vision").tag("vision")
                     Text("PaddleOCR 한국어").tag("paddle")
                 }
-                Stepper("자동 입력 최소 \(minLen)자", value: $minLen, in: 1...12)
+                Stepper("자동 입력 최소 \(minLen)자", value: $minLen, in: 1...8)
                     .onChangeCompat(of: minLen) { _, v in if maxLen < v { maxLen = v } }
-                Stepper("자동 입력 최대 \(maxLen)자", value: $maxLen, in: 1...12)
+                Stepper("자동 입력 최대 \(maxLen)자", value: $maxLen, in: 1...8)
                     .onChangeCompat(of: maxLen) { _, v in if minLen > v { minLen = v } }
             }
         } header: {

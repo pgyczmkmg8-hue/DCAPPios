@@ -163,8 +163,8 @@ nonisolated enum CaptchaOCR {
     static let maxLenKey = "machuplugin001OCRMaxLen"
     static var selectedModel: String { Profile.defaults.string(forKey: modelKey) ?? "auto" }
     static var autoLengthRange: ClosedRange<Int> {
-        let lo = max(1, min(12, Profile.defaults.object(forKey: minLenKey) as? Int ?? 1))
-        let hi = max(lo, min(12, Profile.defaults.object(forKey: maxLenKey) as? Int ?? 4))
+        let lo = max(1, min(8, Profile.defaults.object(forKey: minLenKey) as? Int ?? 1))
+        let hi = max(lo, min(8, Profile.defaults.object(forKey: maxLenKey) as? Int ?? 8))
         return lo...hi
     }
     static func autoLengthCheck(_ image: UIImage) -> (ok: Bool, count: Int) {
@@ -175,21 +175,29 @@ nonisolated enum CaptchaOCR {
     }
 
     static func recognize(_ image: UIImage) -> String? {
-        let result: String?
+        guard let cg = image.cgImage else { return nil }
+        let rawExpected = expectedGlyphCount(cg)
+        let expected = rawExpected > 0 ? min(rawExpected, 8) : 0
+        func valid(_ s: String?) -> String? {
+            guard let s else { return nil }
+            let cleaned = sanitize(s)
+            guard !cleaned.isEmpty, cleaned.count <= 8 else { return nil }
+            if expected > 0 && cleaned.count != expected { return nil }
+            return refineLatinOrientations(cleaned, cg: cg)
+        }
         switch selectedModel {
         case "paddle":
-            result = PaddleOCR.recognize(image)
-        case "auto":
-            let v = recognizeVision(image)
-            result = PaddleOCR.recognize(image, vision: v) ?? v
+            if let r = valid(PaddleOCR.recognize(image)) { return r }
+            return valid(recognizeVision(image))
+        case "vision":
+            if let r = valid(recognizeVision(image)) { return r }
+            return valid(PaddleOCR.recognize(image))
         default:
-            result = recognizeVision(image)
+            let v = recognizeVision(image)
+            if let r = valid(PaddleOCR.recognize(image, vision: v) ?? v) { return r }
+            if let r = valid(v) { return r }
+            return valid(PaddleOCR.recognize(image))
         }
-        guard let result else { return nil }
-        let cleaned = sanitize(result)
-        guard !cleaned.isEmpty else { return nil }
-        if let cg = image.cgImage { return refineLatinOrientations(cleaned, cg: cg) }
-        return cleaned
     }
 
     /// p/d/b/q는 속 빈 부분과 기둥 위치로 구분 (p=아래 왼쪽 기둥, q=아래 오른쪽, b=위 왼쪽, d=위 오른쪽)

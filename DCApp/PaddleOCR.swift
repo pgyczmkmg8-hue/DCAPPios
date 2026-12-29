@@ -117,7 +117,8 @@ nonisolated enum PaddleOCR {
     /// vision을 넘기면 Vision 결과도 함께 문자별 투표에 넣음 (자동 모드)
     static func recognize(_ image: UIImage, vision: String? = nil) -> String? {
         guard let cg = image.cgImage, let (model, chars) = load() else { return vision }
-        let expected = CaptchaOCR.expectedGlyphCount(cg)
+        let rawExpected = CaptchaOCR.expectedGlyphCount(cg)
+        let expected = rawExpected > 0 ? min(rawExpected, 8) : 0
         var cands: [(text: String, weight: Double, conf: Double)] = []
         if let vision {
             let v = normalize(vision)
@@ -126,22 +127,17 @@ nonisolated enum PaddleOCR {
         for (idx, variant) in CaptchaOCR.paddleVariants(cg).enumerated() {
             guard let input = makeInput(variant), let r = predict(input, model: model, chars: chars) else { continue }
             let t = normalize(r.0)
-            guard !t.isEmpty else { continue }
+            guard !t.isEmpty, t.count <= 8 else { continue }
             let weight = Double(max(1, 9 - idx))
             cands.append((t, weight, r.1))
         }
         guard !cands.isEmpty else { return nil }
         if expected > 0 {
             let exact = cands.filter { $0.text.count == expected }
-            if !exact.isEmpty {
-                return vote(exact)
-            }
-            let minDist = cands.map { abs($0.text.count - expected) }.min() ?? 0
-            let near = cands.filter { abs($0.text.count - expected) == minDist }
-            if near.count == 1 { return near[0].text }
-            if Set(near.map { $0.text.count }).count == 1 { return vote(near) }
+            guard !exact.isEmpty else { return nil }
+            return vote(exact)
         }
-        return cands.max { ($0.weight * 10 + $0.conf) < ($1.weight * 10 + $1.conf) }?.text
+        return vote(cands)
     }
 
     private static func vote(_ list: [(text: String, weight: Double, conf: Double)]) -> String? {
