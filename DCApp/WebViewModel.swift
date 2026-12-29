@@ -346,6 +346,7 @@ final class WebViewModel: NSObject, ObservableObject {
         }
         startAlarmPolling()
         observePosted()
+        observeAlarms()
         webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(listPanChanged(_:)))
 
         webView.navigationDelegate = self
@@ -667,7 +668,9 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 개념글 목록 주소인지 (모바일 recommend=1 / PC exception_mode=recommend)
     static func isRecommendQuery(_ q: String?) -> Bool {
         guard let q else { return false }
-        return q.contains("recommend=1") || q.contains("exception_mode=recommend")
+        return URLComponents(string: "?" + q)?.queryItems?.contains {
+            ($0.name == "recommend" && $0.value == "1") || ($0.name == "exception_mode" && $0.value == "recommend")
+        } == true
     }
 
     /// 모바일 디시 주소(m.dcinside.com)를 PC 디시 주소(gall.dcinside.com / www.dcinside.com)로 변환
@@ -687,7 +690,17 @@ final class WebViewModel: NSObject, ObservableObject {
         if parts[0] == "gallog", parts.count >= 2 {
             return URL(string: "https://gallog.dcinside.com/\(parts[1])") ?? url
         }
-        let q = url.query.map { "&" + $0 } ?? ""
+        var q = url.query.map { "&" + $0 } ?? ""
+        if parts.count == 2, ["board", "mini", "person"].contains(parts[0]),
+           let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems {
+            if isRecommendQuery(url.query), !items.contains(where: { $0.name == "exception_mode" }) {
+                q += "&exception_mode=recommend"
+            }
+            if !items.contains(where: { $0.name == "search_head" }),
+               let head = items.first(where: { $0.name == "headid" })?.value, let number = Int(head), number > 0 {
+                q += "&search_head=\(number)"
+            }
+        }
         if parts[0] == "board", parts.count >= 2 {
             let gid = parts[1]
             if parts.count >= 3, parts[2].allSatisfy(\.isNumber) {
@@ -832,14 +845,16 @@ final class WebViewModel: NSObject, ObservableObject {
         watchPCComment()
     }
 
-    private func watchPCComment() {
+    private func watchPCComment(seconds: Double = 20) {
         let job = PCComment(pageKey: CommentDraftStore.pageKey(webView.url))
         pcComment = job
         Task {
-            try? await Task.sleep(for: .seconds(20))
+            try? await Task.sleep(for: .seconds(seconds))
             if pcComment?.id == job.id { endPCComment(failed: "댓글 등록 응답이 없어요\n올라갔는지 확인해 주세요. 쓰던 내용은 남아 있어요") }
         }
     }
+
+    func machuplugin001ExtendWait() { if pcComment != nil { watchPCComment(seconds: 180) } }
 
     /// failed: 실패했을 때 알릴 말 (디시가 안내창을 띄우는 경우 등은 nil)
     private func endPCComment(failed: String? = nil) {
@@ -1827,6 +1842,8 @@ final class WebViewModel: NSObject, ObservableObject {
         // 본문이 앱 스타일 없이 잠깐 보이는 것 막기 (문서 맨 처음에 본문을 가려 두고, 스타일이 붙으면 풂)
         controller.addUserScript(WKUserScript(source: ContentScript.preload, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: PCMirror.preload, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: "window.__DCAPP_EARLY__ = \(machuplugin001.turnstileEarlyConfigJSON);\n" + machuplugin001.turnstileScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: machuplugin001.turnstileFrameScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         controller.addUserScript(WKUserScript(source: DcconShop.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // 알림 주소 찾기용 네트워크 기록 (페이지 맨 처음에 넣어야 처음부터 기록됨)
         controller.addUserScript(WKUserScript(source: "window.__dcappSplitDetail = \(isDetailPane);\n" + ContentScript.netLog, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -2201,6 +2218,30 @@ final class WebViewModel: NSObject, ObservableObject {
             guard let self, let id = note.userInfo?["id"] as? String, let section = note.userInfo?["section"] as? String else { return }
             Task { @MainActor in await self.insertPosted(id: id, section: section) }
         }
+    }
+
+    private var alarmObserver: AnyCancellable?
+
+    private func observeAlarms() {
+        alarmObserver = AlarmStore.shared.arrived.sink { [weak self] new in
+            Task { @MainActor in await self?.highlightAlarmRows(new) }
+        }
+    }
+
+    /// 새 알림이 온 글이 지금 보이는 목록에 있으면 화면을 다시 불러오지 않고 그 자리에서 값만 새로 받고 강조
+    /// (보던 위치·검색·말머리·이어 붙인 페이지가 그대로 남음)
+    private func highlightAlarmRows(_ new: [AlarmItem]) async {
+        guard AlarmStore.listRefreshEnabled, webView.window != nil, isGalleryListPage, !webView.isLoading,
+              UIApplication.shared.applicationState == .active,
+              !Self.live.allObjects.contains(where: { $0.nativeWrite != nil || $0.isSendingAnything }),
+              let key = Self.headGalleryKey(webView.url) else { return }
+        let numbers = Set(new.filter { $0.type != "G" && $0.galleryID == key }.map(\.postNo))
+        guard !numbers.isEmpty else { return }
+        var rgb: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) = (0, 0, 0, 0)
+        UIColor(DCTheme.accent).resolvedColor(with: webView.traitCollection).getRed(&rgb.r, green: &rgb.g, blue: &rgb.b, alpha: &rgb.a)
+        let color = [rgb.r, rgb.g, rgb.b].map { String(Int(($0 * 255).rounded())) }.joined(separator: ",")
+        _ = await call("return window.__dcappAlarmRows ? await window.__dcappAlarmRows(nos, rgb) : 0;",
+                       ["nos": numbers.map(String.init), "rgb": color])
     }
 
     private func insertPosted(id: String, section: String) async {
@@ -2805,6 +2846,7 @@ final class WebViewModel: NSObject, ObservableObject {
         s.hasCaptcha = info["captcha"] as? Bool ?? false
         s.captchaImage = Self.imageFromDataURL(info["captchaImg"] as? String)
         s.captcha = ""
+        machuplugin001.autoSolveWriteCaptcha(on: self)
         return info
     }
 
@@ -2890,6 +2932,7 @@ final class WebViewModel: NSObject, ObservableObject {
             if commentCompose === s {
                 if let i = CommentComposeSession.codeImage(from: img) { s.codeImage = i } else { showToast("코드를 새로 받지 못했어요") }
                 s.code = ""
+                machuplugin001.autoSolveCode(on: self)
             }
         }
     }
@@ -2900,6 +2943,7 @@ final class WebViewModel: NSObject, ObservableObject {
             let img = await call("return window.__dcapp ? await window.__dcapp.refreshCaptcha() : null;") as? String
             s.captchaImage = Self.imageFromDataURL(img)
             s.captcha = ""
+            machuplugin001.autoSolveWriteCaptcha(on: self)
         }
     }
 
@@ -5443,6 +5487,7 @@ extension WebViewModel: WKScriptMessageHandler {
             }
             commentCarry = nil
             withAnimation(.easeOut(duration: 0.2)) { commentCompose = ns }
+            machuplugin001.autoSolveCode(on: self)
         case "banword":   // 글 등록이 디시 금지어로 막힘 (안내창을 닫은 뒤) → 앱 글쓰기에서 금지어 자리를 선택해 둠
             // 디시 웹 글쓰기 화면이면 디시 스크립트가 그 자리를 직접 잡으므로 여기서는 하지 않음
             if let s = nativeWrite, !s.showingWeb {
@@ -5474,7 +5519,10 @@ extension WebViewModel: WKScriptMessageHandler {
                 s.code = ""
                 s.sending = false
                 showToast((body["wrong"] as? Bool ?? false) ? "코드가 달라요. 다시 입력해 주세요" : "코드를 입력한 뒤 다시 등록해 주세요")
+                machuplugin001.autoSolveCode(on: self)
             }
+        case "machuplugin001TS":
+            machuplugin001.handleTurnstileMessage(type: type, body: body, message: message, model: self)
         case "cmtsending":   // PC 화면이 등록 버튼을 누름 → 입력창은 닫고 아래 입력 칸에 '등록 중'
             if pcComment == nil { watchPCComment() }
             if commentCompose?.sending == true { closeComposerForCheck(clearDraft: false) }

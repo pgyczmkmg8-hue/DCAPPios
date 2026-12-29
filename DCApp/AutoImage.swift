@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import PhotosUI
+import Photos
 
 // MARK: - 모델
 
@@ -262,6 +263,7 @@ struct AutoImageSettingsView: View {
     @EnvironmentObject private var favorites: FavoritesStore
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var isImporting = false
+    @State private var showPhotos = false
     @State private var showGalleryPicker = false
 
     /// key: 갤러리 ID 또는 범위 키(계정+갤러리) → '계정 · 갤러리 이름'
@@ -293,7 +295,9 @@ struct AutoImageSettingsView: View {
             }
 
             Section {
-                PhotosPicker(selection: $pickerItems, maxSelectionCount: 20, matching: .images) {
+                Button {
+                    showPhotos = true
+                } label: {
                     Label(isImporting ? "가져오는 중…" : "앨범에서 사진 추가", systemImage: "photo.badge.plus")
                 }
                 .disabled(isImporting)
@@ -345,6 +349,15 @@ struct AutoImageSettingsView: View {
             }
         }
         .navigationTitle("자짤")
+        .appPhotoPicker(isPresented: $showPhotos, fallback: $pickerItems, maxCount: 20) { assets in
+            isImporting = true
+            Task {
+                for asset in assets {
+                    if let data = await PhotoGridPicker.loadData(asset) { store.add(data: data) }
+                }
+                isImporting = false
+            }
+        }
         .sheet(isPresented: $showGalleryPicker) {
             GalleryIDPicker { gid in
                 if store.settings.rules?[gid] == nil { store.setRule(GalleryAutoRule(), for: gid) }

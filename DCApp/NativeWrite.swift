@@ -641,6 +641,9 @@ struct NativeWriteView: View {
     @State private var showPhotoPicker = false
     /// 앱 전용 사진 고르기 (한 장씩 눌러서만 선택)
     @State private var showGridPicker = false
+    @State private var showVideoGrid = false
+    /// 고른 사진·영상을 가져오는 중 (iCloud 원본은 받는 데 시간이 걸림)
+    @State private var loadingMedia: String?
     @State private var showDraftPicker = false
     /// 사진 크기 고르기 팝오버가 떠 있는 사진 칸 (한 번에 하나)
     @State private var sizePickBlockID: UUID?
@@ -897,6 +900,25 @@ struct NativeWriteView: View {
                     try? await Task.sleep(for: .milliseconds(500))
                     showPhotoPicker = true
                 }
+            }
+        }
+        .sheet(isPresented: $showVideoGrid) {
+            PhotoGridPicker(maxCount: 1, videos: true, onPick: loadVideo) {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    showMoviePicker = true
+                }
+            }
+        }
+        .overlay {
+            if let loadingMedia {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(loadingMedia).font(fonts.styleFont(.subheadline))
+                }
+                .padding(16)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .allowsHitTesting(false)
             }
         }
         .sheet(isPresented: $showDcconPicker) {
@@ -1593,7 +1615,7 @@ struct NativeWriteView: View {
                     }
                     .accessibilityLabel("사진 크기")
                     tool("face.smiling", "디시콘") { dismissKeyboard(); showDcconPicker = true }
-                    tool("video", "동영상") { dismissKeyboard(); showMoviePicker = true }
+                    tool("video", "동영상") { dismissKeyboard(); showVideoGrid = true }
                     tool("chart.bar", "투표") { dismissKeyboard(); showVoteCompose = true }   // 앱 투표 화면 (디시 투표 창 대신)
                     tool("rectangle.stack", "시리즈") { dismissKeyboard(); showSeriesCompose = true }   // 앱 시리즈 화면
 
@@ -1825,7 +1847,9 @@ struct NativeWriteView: View {
         let maxWidth = size.maxWidth
         Task {
             var added: [WriteImage] = []
-            for asset in assets {
+            defer { loadingMedia = nil }
+            for (i, asset) in assets.enumerated() {
+                loadingMedia = "사진 불러오는 중 \(i + 1)/\(assets.count)"
                 guard let raw = await PhotoGridPicker.loadData(asset) else { continue }
                 let result: (p: (data: Data, mime: String, ext: String), preview: UIImage)? = await Task.detached {
                     guard let p = AutoImageStore.prepareForUpload(raw, maxWidth: maxWidth) else { return nil }
@@ -1837,6 +1861,20 @@ struct NativeWriteView: View {
             }
             if added.count < assets.count { model.showToast("사진 \(assets.count - added.count)장을 불러오지 못했어요") }
             withAnimation { session.addImages(added) }
+        }
+    }
+
+    /// 앱 전용 고르기에서 고른 동영상
+    private func loadVideo(_ assets: [PHAsset]) {
+        guard let asset = assets.first else { return }
+        guard session.movieCount < 3 else { model.showToast("동영상은 최대 3개까지 넣을 수 있어요"); return }
+        loadingMedia = "동영상 준비 중…"
+        Task {
+            let file = await PhotoGridPicker.loadMovie(asset)
+            loadingMedia = nil
+            guard let file else { model.showToast("영상을 가져오지 못했어요"); return }
+            guard model.nativeWrite === session, session.movieCount < 3 else { try? FileManager.default.removeItem(at: file); return }
+            model.startMovie(file, in: session)
         }
     }
 

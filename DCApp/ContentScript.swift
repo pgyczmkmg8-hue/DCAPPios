@@ -1578,7 +1578,7 @@ enum ContentScript {
   function huntURL(href) {
     var u = new URL(href, location.href), here = new URL(location.href);
     ['id', 's_type', 's_keyword', 'exception_mode', 'search_head', 'headid'].forEach(function (k) {
-      if (!u.searchParams.has(k) && here.searchParams.has(k)) u.searchParams.set(k, here.searchParams.get(k));
+      if (here.searchParams.has(k)) u.searchParams.set(k, here.searchParams.get(k));
     });
     return u.toString();
   }
@@ -1588,6 +1588,8 @@ enum ContentScript {
     if (!doc.querySelector('table.gall_list') || !boxes.length) return null;
     var rows = Array.prototype.filter.call(doc.querySelectorAll('table.gall_list tbody tr.ub-content'), function (tr) {
       var n = tr.querySelector('td.gall_num');
+      if (new URLSearchParams(location.search).get('exception_mode') === 'recommend' &&
+          /^(icon_txt|icon_pic|icon_movie)$/.test(tr.getAttribute('data-type'))) return false;
       return !!n && /^\d+$/.test((n.textContent || '').trim()) && !(tr.closest && tr.closest('#kakao_search'));
     });
     var next = null;
@@ -1676,7 +1678,7 @@ enum ContentScript {
     var prev = pg.querySelector('a.prev'), next = pg.querySelector('a.next');
     // 검색 구간(s_pos): 디시는 검색 결과를 1만 개 단위 구간으로 나누고 주소에 s_pos를 붙여 다님. 구간을 옮기는 링크(다음/이전 검색)는
     // s_pos 값이 지금 주소의 값과 다름. 주소에 s_pos가 이미 있는 구간 페이지에서도 이 기준으로 봐야 함
-    var inSearch = /[?&](serval|s_pos)=/.test(location.search);
+    var inSearch = /[?&](serval|s_keyword|s_pos)=/.test(location.search);
     function sPosOf(href) {
       try { var sp = new URL(href, location.href).searchParams; return sp.has('s_pos') ? sp.get('s_pos') : null; } catch (e) { return null; }
     }
@@ -6499,17 +6501,49 @@ enum ContentScript {
     } catch (e) { return 'cfhost: 진단 실패 ' + e.message; }
   }
   // 코드 새로고침: 디시 댓글 양식의 새로고침 버튼을 눌러 새 그림을 받아 돌려줌
+  // 같은 보안코드 URL을 다시 fetch하면 서버 코드까지 바뀔 수 있어 로드된 그림만 읽는다.
+  var codeRefreshes = new WeakMap();
+  function refreshCodeImage(scope, image, control) {
+    if (codeRefreshes.has(scope)) return codeRefreshes.get(scope);
+    var first = image();
+    if (!first || !control || control.disabled || control.type === 'reset') return null;
+    var before = first.getAttribute('src') || '';
+    var task = (async function () {
+      try {
+        if (control.type === 'submit' || control.type === 'image') {
+          control.addEventListener('click', function (event) { event.preventDefault(); }, { once: true });
+        }
+        control.click();
+        // 디시가 img 자체를 교체하는 경우도 있어 매번 현재 양식에서 찾는다.
+        var deadline = Date.now() + 8000;
+        while (Date.now() < deadline) {
+          await sleep(80);
+          if (!scope.isConnected) return null;
+          var img = image(), src = img && img.getAttribute('src');
+          if (!src || src === before || /kcap_none/.test(src) ||
+              !img.complete || !img.naturalWidth || !img.naturalHeight) continue;
+          if (img.currentSrc && img.currentSrc !== img.src) continue;
+          if (/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src)) return src;
+          var canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+          canvas.getContext('2d').drawImage(img, 0, 0);
+          var data = canvas.toDataURL('image/png');
+          return data.indexOf('data:image/png;base64,') === 0 ? data : null;
+        }
+      } catch (e) {}
+      return null;
+    })();
+    codeRefreshes.set(scope, task);
+    return task.finally(function () { codeRefreshes.delete(scope); });
+  }
   async function cmtRefreshCode(p) {
     var ta = ensureTarget(p);
     if (!ta) return null;
     var form = ta.closest('form');
     if (!form) return null;
-    var btn = form.querySelector('[id*="captcha_reload"], .code [class*="reload"], .code button, .code a, [class*="reload"]');
-    if (!btn) return null;
-    try { btn.click(); } catch (e) { return null; }
-    await sleep(800);
-    var info = await composeInfo(ta);
-    return info.codeImg || null;
+    function image() { return form.querySelector('.code img'); }
+    var btn = form.querySelector('.dcm-code-reload, [id*="captcha_reload"], .code [class*="reload"], .code button[type="button"], .code a');
+    return refreshCodeImage(form, image, btn || image());
   }
   // ---------- 보안 확인(Turnstile)이 끝난 뒤에만 등록 ----------
   // 디시는 20초가 지나도 토큰이 없으면 빈 토큰으로 보내고, 서버는 '보안 확인 진행 중'으로 거절하며, 요청이 끝나면 위젯을 0%로 초기화함(dcTsReset)
@@ -7117,7 +7151,7 @@ enum ContentScript {
   }
   function headIdOf(url) {
     // 모바일 headid, PC search_head 둘 다 (PC 말머리 탭은 search_head로 주소를 만듦)
-    try { var sp = new URL(url, location.href).searchParams; return sp.get('headid') || sp.get('search_head') || ''; } catch (e) { return ''; }
+    try { var sp = new URL(url, location.href).searchParams; return sp.get('search_head') || sp.get('headid') || ''; } catch (e) { return ''; }
   }
   /// 게시물 필터 깔때기 아이콘 (말머리 줄 맨 왼쪽)
   var FILTER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7.5 9.5h9M9.5 12.8h5M11.2 16h1.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
@@ -7148,7 +7182,7 @@ enum ContentScript {
     });
     if (tabs.length < 2) { removeHeadBar(); reportHeadNames([]); return; }
     row.box.classList.add('dcapp-hide');
-    var cur = new URLSearchParams(location.search).get('headid') || new URLSearchParams(location.search).get('search_head') || '';
+    var cur = headIdOf(location.href) || '';
     var sig = tabs.map(function (t) { return t.name; }).join('|') + '#' + cur;
     var names = tabs.map(function (t) { return t.name; }).filter(function (n) { return n !== '전체'; });
     var bar = document.getElementById('dcapp-headbar');
@@ -7178,7 +7212,7 @@ enum ContentScript {
           var h = t.el.getAttribute && (t.el.getAttribute('href') || '');
           if (t.el.getAttribute && (t.el.getAttribute('onclick') || /^\s*javascript:/i.test(h))) { t.el.click(); return; }
           var u = new URL(location.href);
-          u.searchParams.delete('headid'); u.searchParams.delete('search_head'); u.searchParams.delete('page');
+          u.searchParams.delete('headid'); u.searchParams.delete('search_head'); u.searchParams.delete('page'); u.searchParams.delete('s_pos');
           location.href = u.href;
           return;
         }
@@ -7275,6 +7309,8 @@ enum ContentScript {
       if (!m || !name || seen[name]) return;
       var u = new URL(location.href);
       u.searchParams.delete('page');
+      u.searchParams.delete('s_pos');
+      u.searchParams.set('headid', m[1]);
       u.searchParams.set('search_head', m[1]);
       seen[name] = 1;
       out.push({ name: name, url: u.href });
@@ -7408,13 +7444,9 @@ enum ContentScript {
     };
   }
   async function pcRefreshCaptcha() {
-    var img = document.getElementById('kcaptcha');
-    if (!img || !pcCaptchaNeeded()) return null;
-    var before = img.getAttribute('src');
-    img.click();
-    for (var i = 0; i < 20 && img.getAttribute('src') === before; i++) await sleep(200);
-    await sleep(300);
-    return await pcCaptchaData();
+    if (!pcCaptchaNeeded()) return null;
+    function image() { return document.getElementById('kcaptcha'); }
+    return refreshCodeImage(document, image, document.getElementById('captcha_reload') || image());
   }
   function pcImageFile(im) {
     var bin = atob(im.b64), bytes = new Uint8Array(bin.length);
@@ -7941,11 +7973,8 @@ enum ContentScript {
   }
   async function refreshCaptcha() {
     if (isPCWrite()) return pcRefreshCaptcha();
-    var r = document.getElementById('captcha_reload');
-    if (r) r.click();
-    await sleep(700);
-    var info = await writeInfo();
-    return info ? info.captchaImg : null;
+    function image() { return document.querySelector('.code-img img'); }
+    return refreshCodeImage(document, image, document.getElementById('captcha_reload') || image());
   }
   // 디시 편집기 내용 → 글자 칸 / 그대로 둘 칸(사진·디시콘·동영상·유튜브·투표 등)
   function mediaLabel(n) {
@@ -9109,7 +9138,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v553-pc-ipblock-ux','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v554-pc-captcha-refresh','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     if (dcconErrors.length) out.push('디시콘 목록 실패:\n  ' + dcconErrors.join('\n  '));
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');

@@ -28,7 +28,7 @@ struct BackupFile: Codable {
 @MainActor
 enum BackupManager {
     /// 앱 설정 스위치들 (UserDefaults)
-    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "splitViewPortrait", "compactTopBar", "showIdCode", "controlBarVerticalLandscape", "controlBarVerticalPortrait", "controlBarAutoHide", "controlBarCollapsed", "controlBarMirrored", "duoStatusBarHorizontal", "duoStatusBarVertical", "pcWriteExperiment", "appTunnelBarButton", "controlBarFan", "controlBarSwipe", "swipeBarVertical", "controlBarButtonMove"]
+    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "alarmListRefresh", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "splitViewPortrait", "compactTopBar", "showIdCode", "controlBarVerticalLandscape", "controlBarVerticalPortrait", "controlBarAutoHide", "controlBarCollapsed", "controlBarMirrored", "duoStatusBarHorizontal", "duoStatusBarVertical", "pcWriteExperiment", "appTunnelBarButton", "controlBarFan", "controlBarSwipe", "swipeBarVertical", "controlBarButtonMove"]
     /// 문자열 설정들 (UserDefaults)
     static let stringPrefKeys = ["appTheme", "controlBarOrder", "controlBarAutoHideStyle", "controlBarFanOrder"]
 

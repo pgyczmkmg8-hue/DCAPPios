@@ -4,7 +4,7 @@ import Combine
 
 /// 앱 테마 (설정 → 앱 → 테마). 상단바 색, 강조색(하단 바 선택 등), 웹페이지 속 디시 파란색 계열을 바꿀 색
 enum AppTheme: String, CaseIterable, Identifiable {
-    case dc, navy, green, gray, custom
+    case dc, navy, green, forest, red, gray, custom
     var id: String { rawValue }
 
     var name: String {
@@ -12,6 +12,8 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .dc: "디시 (기본)"
         case .navy: "남색"
         case .green: "연두"
+        case .forest: "초록"
+        case .red: "빨강"
         case .gray: "무채색"
         case .custom: "직접 지정"
         }
@@ -23,6 +25,8 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .dc: UIColor(red: 0.231, green: 0.282, blue: 0.565, alpha: 1)    // 디시 고유 색 (#3B4890)
         case .navy: UIColor(red: 0.29, green: 0.33, blue: 0.64, alpha: 1)     // 예전 기본색
         case .green: UIColor(red: 0.01, green: 0.78, blue: 0.35, alpha: 1)    // 네이버 초록 (#03C75A)
+        case .forest: UIColor(red: 0.11, green: 0.50, blue: 0.23, alpha: 1)   // 초록 (#1B7F3B)
+        case .red: UIColor(red: 0.85, green: 0.19, blue: 0.15, alpha: 1)      // 빨강 (#D93025)
         case .gray: UIColor(red: 0.33, green: 0.33, blue: 0.35, alpha: 1)
         case .custom: DCTheme.customColor
         }
@@ -33,6 +37,8 @@ enum AppTheme: String, CaseIterable, Identifiable {
         switch self {
         case .dc, .navy, .custom: bar
         case .green: UIColor(red: 0.0, green: 0.62, blue: 0.29, alpha: 1)      // 흰 바탕 글자용으로 조금 진하게
+        case .forest: UIColor(red: 0.09, green: 0.43, blue: 0.20, alpha: 1)    // 흰 바탕 글자용으로 조금 진하게
+        case .red: UIColor(red: 0.72, green: 0.15, blue: 0.11, alpha: 1)       // 흰 바탕 글자용으로 조금 진하게
         case .gray: UIColor(red: 0.28, green: 0.28, blue: 0.30, alpha: 1)
         }
     }
@@ -40,6 +46,8 @@ enum AppTheme: String, CaseIterable, Identifiable {
         switch self {
         case .dc, .navy: return UIColor(red: 0.55, green: 0.62, blue: 1.0, alpha: 1)
         case .green: return UIColor(red: 0.18, green: 0.88, blue: 0.48, alpha: 1)
+        case .forest: return UIColor(red: 0.32, green: 0.80, blue: 0.46, alpha: 1)
+        case .red: return UIColor(red: 1.0, green: 0.42, blue: 0.39, alpha: 1)
         case .gray: return UIColor(red: 0.78, green: 0.78, blue: 0.80, alpha: 1)
         case .custom:
             var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -53,6 +61,8 @@ enum AppTheme: String, CaseIterable, Identifiable {
         switch self {
         case .dc, .navy: return nil
         case .green: return ["h": 147, "s": 1.6]
+        case .forest: return ["h": 139, "s": 1.25]
+        case .red: return ["h": 4, "s": 1.35]
         case .gray: return ["h": 230, "s": 0]
         case .custom:
             var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -131,14 +141,19 @@ extension Gallery {
     }
     /// 개념글 목록 (PC웹: exception_mode=recommend)
     var recommendURL: URL { recommendURL(currentURL: nil) }
-    func recommendURL(currentURL: URL?) -> URL {
+    func recommendURL(currentURL: URL?, enabled: Bool = true) -> URL {
         let base = listURL(currentURL: currentURL)
-        var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
-        var items = comps?.queryItems ?? []
-        items.removeAll { $0.name == "exception_mode" || $0.name == "recommend" }
-        items.append(URLQueryItem(name: "exception_mode", value: "recommend"))
-        comps?.queryItems = items
-        return comps?.url ?? base
+        guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
+        var items = comps.queryItems ?? []
+        // 같은 갤러리 목록에서 전체글 ↔ 개념글을 바꾸면 말머리와 검색어는 유지하고 첫 구간부터 조회.
+        if let currentURL, currentURL.lastPathComponent == "lists",
+           let current = Gallery.parse(currentURL), DCGalleryID.bare(current.id) == DCGalleryID.bare(galleryID),
+           let query = URLComponents(url: currentURL, resolvingAgainstBaseURL: false)?.queryItems {
+            items += query.filter { ["search_head", "headid", "s_type", "s_keyword"].contains($0.name) }
+        }
+        if enabled { items.append(URLQueryItem(name: "exception_mode", value: "recommend")) }
+        comps.queryItems = items
+        return comps.url ?? base
     }
     /// 공지 목록 (주소 형식이 다르면 여기만 고치면 됨)
     var noticeURL: URL { URL(string: url.absoluteString + "?notice=1")! }
@@ -159,7 +174,7 @@ extension Gallery {
         }()
         if recommendOnly { items.append(URLQueryItem(name: "exception_mode", value: "recommend")) }
         if let head, let headItems = URLComponents(url: head.url, resolvingAgainstBaseURL: false)?.queryItems {
-            items.append(contentsOf: headItems.filter { !["id", "page", "s_type", "s_keyword", "serval", "recommend", "exception_mode"].contains($0.name) })
+            items.append(contentsOf: headItems.filter { ["search_head", "headid"].contains($0.name) })
         }
         items.append(URLQueryItem(name: "s_type", value: pcType))
         items.append(URLQueryItem(name: "s_keyword", value: keyword))
@@ -205,6 +220,7 @@ struct HeadTab: Hashable, Identifiable {
 struct GallerySearchSheet: View {
     @ObservedObject var fonts = FontStore.shared
     let gallery: Gallery
+    let currentURL: URL?
     var heads: [HeadTab] = []
     let onSearch: (URL) -> Void
     var onFindInPage: ((String) -> Void)? = nil
@@ -297,6 +313,24 @@ struct GallerySearchSheet: View {
         }
         .presentationBackgroundCompat(Color(uiColor: .systemGroupedBackground))
         .sheetUnderBlueBar()
+    }
+
+    init(gallery: Gallery, currentURL: URL?, heads: [HeadTab], onSearch: @escaping (URL) -> Void,
+         onFindInPage: ((String) -> Void)? = nil) {
+        self.gallery = gallery
+        self.currentURL = currentURL
+        self.heads = heads
+        self.onSearch = onSearch
+        self.onFindInPage = onFindInPage
+        guard let currentURL, currentURL.lastPathComponent == "lists" else { return }
+        _recommendOnly = State(initialValue: WebViewModel.isRecommendQuery(currentURL.query))
+        func headID(_ url: URL) -> String? {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            return items?.first { $0.name == "search_head" }?.value ?? items?.first { $0.name == "headid" }?.value
+        }
+        if let id = headID(currentURL), !id.isEmpty {
+            _head = State(initialValue: heads.first { headID($0.url) == id })
+        }
     }
 
     /// '갤러리 내 글 검색' 탭 내용 (말머리 · 검색 범위 · 개념글 · 최근 검색어)
@@ -461,7 +495,7 @@ struct GallerySearchSheet: View {
         recent.insert(q, at: 0)
         if recent.count > 20 { recent.removeLast(recent.count - 20) }
         saveRecent()
-        onSearch(gallery.searchURL(q, type: type, recommendOnly: recommendOnly, head: head))
+        onSearch(gallery.searchURL(q, type: type, recommendOnly: recommendOnly, head: head, currentURL: currentURL))
         dismiss()
     }
 
@@ -1201,7 +1235,7 @@ struct BrowserView: View {
         guard let url = model.url else { return .home }
         if AutoImageStore.writeGalleryID(from: url) != nil { return .write }
         let q = url.query ?? ""
-        if q.contains("recommend=1") || q.contains("exception_mode=recommend") { return .recommend }
+        if WebViewModel.isRecommendQuery(q) { return .recommend }
         if q.contains("notice=") { return .notice }
         if q.contains("serval=") || q.contains("s_keyword=") { return .search }
         return .home
@@ -1735,7 +1769,7 @@ struct BrowserView: View {
         AnyView(layer5)
             .sheet(isPresented: $showGallerySearch) {
                 if let g = gallery {
-                    GallerySearchSheet(gallery: g, heads: galleryHeads, onSearch: { url in model.open(listOrPost: url) }, onFindInPage: { query in
+                    GallerySearchSheet(gallery: g, currentURL: model.url, heads: galleryHeads, onSearch: { url in model.open(listOrPost: url) }, onFindInPage: { query in
                         let target = (router.splitActive && router.detailBrowser.url.flatMap(SavedPostStore.postInfo) != nil) ? router.detailBrowser : model
                         target.findCount = 0
                         target.findIndex = 0
@@ -2520,7 +2554,7 @@ struct BrowserView: View {
                     list.append(FanItem(id: "comment", title: "댓글작성", icon: "text.bubble") { model.openCommentComposer() })
                 } else if section == .recommend {
                     list.append(FanItem(id: "all", title: "전체글", icon: "line.3.horizontal", selected: true, enabled: g != nil) {
-                        if let g { model.open(listOrPost: g.listURL(currentURL: model.url)) }
+                        if let g { model.open(listOrPost: g.recommendURL(currentURL: model.url, enabled: false)) }
                     })
                 } else {
                     list.append(FanItem(id: "best", title: "개념글", icon: "star", enabled: g != nil) {
@@ -3040,7 +3074,7 @@ struct BrowserView: View {
             // 전체글 보는 중 → "개념글" / 개념글 보는 중 → "전체글"(≡)로 바뀜
             } else if section == .recommend {
                 barItem("line.3.horizontal", "line.3.horizontal", "전체글", selected: true, enabled: g != nil) {
-                    if let g { model.open(listOrPost: g.listURL(currentURL: model.url)) }
+                    if let g { model.open(listOrPost: g.recommendURL(currentURL: model.url, enabled: false)) }
                 }
             } else {
                 barItem("star", "star.fill", "개념글", selected: false, enabled: g != nil) {

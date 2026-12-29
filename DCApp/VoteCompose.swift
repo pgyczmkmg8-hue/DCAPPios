@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import Photos
 import UIKit
 
 // MARK: - 투표 만들기 (앱 화면)
@@ -37,6 +38,9 @@ struct VoteComposeSheet: View {
     @State private var multiCount = 2
     @State private var endEnabled = true
     @State private var endDate = VoteComposeSheet.defaultEnd()
+    @State private var showPhotos = false
+    @State private var pickingOption: UUID?
+    @State private var fallbackItems: [PhotosPickerItem] = []
     @State private var showResultBeforeEnd = true
     @State private var permission = "A"            // A: 모두(유동 포함) · M: 고정닉만
     @State private var submitting = false
@@ -146,6 +150,15 @@ struct VoteComposeSheet: View {
             .tint(DCTheme.accent)
         }
         .sheetUnderBlueBar(medium: false)
+        .appPhotoPicker(isPresented: $showPhotos, fallback: $fallbackItems, maxCount: 1) { assets in
+            guard let asset = assets.first else { return }
+            Task { setImage(await PhotoGridPicker.loadData(asset)) }
+        }
+        .onChangeCompat(of: fallbackItems) { _, items in
+            guard let item = items.first else { return }
+            fallbackItems = []
+            Task { setImage(try? await item.loadTransferable(type: Data.self)) }
+        }
     }
 
     /// 보기 한 줄: 글자 칸 + 사진 고르기 (+ 고른 사진 미리보기와 지우기)
@@ -168,7 +181,10 @@ struct VoteComposeSheet: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("보기 사진 지우기")
             }
-            PhotosPicker(selection: pickerBinding(for: option.wrappedValue.id), matching: .images) {
+            Button {
+                pickingOption = option.wrappedValue.id
+                showPhotos = true
+            } label: {
                 Image(systemName: option.wrappedValue.image == nil ? "photo" : "photo.fill")
                     .foregroundStyle(DCTheme.accent)
             }
@@ -177,19 +193,11 @@ struct VoteComposeSheet: View {
         }
     }
 
-    /// 사진을 고르면 그 보기 칸에 넣음 (고른 항목은 바로 비워서 같은 사진을 다시 고를 수 있게)
-    private func pickerBinding(for id: UUID) -> Binding<PhotosPickerItem?> {
-        Binding(
-            get: { nil },
-            set: { item in
-                guard let item else { return }
-                Task {
-                    guard let raw = try? await item.loadTransferable(type: Data.self),
-                          let prepared = Self.prepareImage(raw),
-                          let index = options.firstIndex(where: { $0.id == id }) else { return }
-                    options[index].image = prepared
-                }
-            })
+    /// 고른 사진을 그 보기 칸에 넣음
+    private func setImage(_ raw: Data?) {
+        guard let raw, let prepared = Self.prepareImage(raw),
+              let index = options.firstIndex(where: { $0.id == pickingOption }) else { return }
+        options[index].image = prepared
     }
 
     /// 사진 준비: GIF는 그대로, 나머지는 긴 쪽 1600px 이하 JPEG로

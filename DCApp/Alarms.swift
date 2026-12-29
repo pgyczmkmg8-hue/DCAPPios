@@ -70,6 +70,11 @@ final class AlarmStore: ObservableObject {
     @Published var incoming: (item: AlarmItem, more: Int)?
     static let bannerKey = "alarmBanner"
     static var bannerEnabled: Bool { Profile.defaults.object(forKey: bannerKey) as? Bool ?? true }
+    /// 새 알림이 온 글이 보고 있는 목록에 있으면 갱신·강조 (WebViewModel이 받음)
+    static let listRefreshKey = "alarmListRefresh"
+    static var listRefreshEnabled: Bool { Profile.defaults.object(forKey: listRefreshKey) as? Bool ?? true }
+    /// 처음 들어온 알림만 보냄 (이미 있는 알림은 다시 보내지 않음)
+    let arrived = PassthroughSubject<[AlarmItem], Never>()
 
     private init() {
         if let data = Profile.defaults.data(forKey: key),
@@ -158,6 +163,7 @@ final class AlarmStore: ObservableObject {
         var list = new + items
         if list.count > 300 { list.removeLast(list.count - 300) }
         items = list
+        arrived.send(new)
         if Self.bannerEnabled, let first = new.first { incoming = (first, new.count - 1) }
     }
 

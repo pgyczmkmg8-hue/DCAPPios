@@ -337,7 +337,33 @@ enum PCMirror {
     rows.filter(inMainList).forEach(function (tr) { var li = rowLi(tr); if (li) ul.appendChild(li); });
     return ul;
   }
-  function pcRows(doc) { return Array.prototype.slice.call(doc.querySelectorAll('table.gall_list tbody tr.ub-content')); }
+  function pcRows(doc) {
+    return Array.prototype.filter.call(doc.querySelectorAll('table.gall_list tbody tr.ub-content'), function (tr) {
+      if (tr.closest('#kakao_search')) return false;
+      // 추천 수가 아닌 PC의 일반 글 아이콘만 제외. 새 유형이나 특수 아이콘은 그대로 둔다.
+      return params.get('exception_mode') !== 'recommend' ||
+        !/^(icon_txt|icon_pic|icon_movie)$/.test(tr.getAttribute('data-type'));
+    });
+  }
+  function filteredListURL(head, recommend) {
+    var u = new URL(listURL);
+    if (recommend) u.searchParams.set('exception_mode', 'recommend');
+    if (head) {
+      u.searchParams.set('search_head', head);
+      u.searchParams.set('headid', head);
+    }
+    ['s_type', 's_keyword'].forEach(function (k) {
+      if (params.has(k)) u.searchParams.set(k, params.get(k));
+    });
+    return esc(u.href);
+  }
+  function searchPageURL(href) {
+    var u = new URL(href, location.href);
+    ['id', 's_type', 's_keyword', 'exception_mode', 'search_head', 'headid'].forEach(function (k) {
+      if (params.has(k)) u.searchParams.set(k, params.get(k));
+    });
+    return u.href;
+  }
 
   // ---------- 골격 ----------
   var cont = el('div', 'container'), wrap = el('div', 'sec-wrap-sub'), wid = el('div', 'brick-wid');
@@ -396,7 +422,8 @@ enum PCMirror {
     }
     var tabs = section('gall-lst-group grid');
     var rec = params.get('exception_mode') === 'recommend', ntc = params.get('exception_mode') === 'notice';
-    tabs.innerHTML = '<div class="tab-basic"><ul class="tab-lst"><li class="' + (!rec && !ntc ? 'on' : '') + '"><a href="' + listURL + '">전체</a></li><li class="' + (rec ? 'on' : '') + '"><a href="' + listURL + '&exception_mode=recommend">개념글</a></li><li class="' + (ntc ? 'on' : '') + '"><a href="' + listURL + '&exception_mode=notice">공지</a></li></ul></div>';
+    var activeHead = params.get('search_head') || params.get('headid');
+    tabs.innerHTML = '<div class="tab-basic"><ul class="tab-lst"><li class="' + (!rec && !ntc ? 'on' : '') + '"><a href="' + filteredListURL(activeHead, false) + '">전체</a></li><li class="' + (rec ? 'on' : '') + '"><a href="' + filteredListURL(activeHead, true) + '">개념글</a></li><li class="' + (ntc ? 'on' : '') + '"><a href="' + listURL + '&exception_mode=notice">공지</a></li></ul></div>';
     // 말머리: 앱의 말머리 알약 줄(buildHeadBar)이 읽는 모양으로 (주소의 headid를 디시 PC의 search_head로 함께 넣음)
     var heads = document.querySelectorAll('.center_box [onclick*="listSearchHead"], .subject_morelist [onclick*="listSearchHead"]');
     if (heads.length) {
@@ -404,7 +431,7 @@ enum PCMirror {
       Array.prototype.forEach.call(heads, function (a) {
         var m = (a.getAttribute('onclick') || '').match(/listSearchHead\((\d+)\)/), name = t(a);
         if (!m || seen[name]) return; seen[name] = 1;
-        html += '<li><a href="' + listURL + '&search_head=' + m[1] + '&headid=' + m[1] + '">' + esc(name) + '</a></li>';
+        html += '<li><a href="' + filteredListURL(m[1], rec) + '">' + esc(name) + '</a></li>';
       });
       tabs.appendChild(el('ul', 'dcapp-src-heads', html));
     }
@@ -431,7 +458,7 @@ enum PCMirror {
       var em = real && real.querySelector('em');
       var cur = em ? parseInt(t(em), 10) || page : page, inner = '', extra = '', max = cur;
       if (!em) inner = '<a href="' + pu(cur) + '"><strong>' + cur + '</strong></a> ';
-      var abs = function (a) { return esc(new URL(a.getAttribute('href'), location.href).toString()); };
+      var abs = function (a) { return esc(searchPageURL(a.getAttribute('href'))); };
       Array.prototype.forEach.call(real ? real.children : [], function (c) {
         var n = /^\d+$/.test(t(c)) ? parseInt(t(c), 10) : 0;
         if (c.tagName === 'EM') inner += '<a href="' + pu(cur) + '"><strong>' + cur + '</strong></a> ';
@@ -451,7 +478,14 @@ enum PCMirror {
       if (busy || ended || next >= searchLast) return;
       busy = true;
       var v = new URL(location.href); v.searchParams.set('page', String(next + 1)); v.hash = '';
-      fetch(v.toString(), { credentials: 'include' }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); }).then(function (html) {
+      fetch(v.toString(), { credentials: 'include' }).then(function (r) {
+        if (!r.ok) throw new Error(r.status);
+        var actual = new URL(r.url);
+        if (actual.origin !== v.origin || ['id', 'page', 'exception_mode', 'search_head', 's_keyword', 's_type', 's_pos'].some(function (k) {
+          return (actual.searchParams.get(k) || '') !== (v.searchParams.get(k) || '');
+        })) throw new Error('목록 조건 변경');
+        return r.text();
+      }).then(function (html) {
         var doc = new DOMParser().parseFromString(html, 'text/html');
         var have = {}; root.querySelectorAll('li[data-no]').forEach(function (li) { have[li.getAttribute('data-no')] = 1; });
         var rows = pcRows(doc).filter(function (tr) { return !have[tr.getAttribute('data-no')] && /^\d+$/.test(t(tr.querySelector('td.gall_num'))); });
@@ -482,6 +516,66 @@ enum PCMirror {
         if (anchor && !atTop) window.scrollBy(0, anchor.getBoundingClientRect().top - before);
         return lis.length;
       }).catch(function () { return 0; });
+    };
+    // 새 알림이 온 글: 화면은 그대로 두고 그 줄의 댓글 수·조회·추천만 새로 받고 잠깐 강조
+    function markAlarmRow(li, rgb) {
+      if (!document.getElementById('dcapp-alarm-css')) {
+        var css = el('style');
+        css.id = 'dcapp-alarm-css';
+        css.textContent = 'ul.gall-detail-lst > li.dcapp-alarm-fade{transition:background-color .8s,box-shadow .8s}' +
+          'html ul.gall-detail-lst > li.dcapp-alarm-hl{background-color:rgba(var(--dcapp-alarm-rgb),.13)!important;box-shadow:inset 4px 0 0 rgb(var(--dcapp-alarm-rgb))!important}' +
+          'html.darkmode ul.gall-detail-lst > li.dcapp-alarm-hl{background-color:rgba(var(--dcapp-alarm-rgb),.24)!important}' +
+          'html ul.gall-detail-lst > li.dcapp-alarm-hl .rt{background-color:transparent!important}';
+        document.head.appendChild(css);
+      }
+      clearTimeout(li.dcappAlarmTimer);
+      li.style.setProperty('--dcapp-alarm-rgb', rgb);
+      li.classList.add('dcapp-alarm-fade', 'dcapp-alarm-hl');
+      function clear() {
+        clearTimeout(li.dcappAlarmTimer);
+        li.classList.remove('dcapp-alarm-hl');
+        li.dcappAlarmTimer = setTimeout(function () { li.classList.remove('dcapp-alarm-fade'); }, 900);
+      }
+      li.addEventListener('click', clear, { once: true, capture: true });
+      li.dcappAlarmTimer = setTimeout(clear, 8000);
+    }
+    function copyCounts(from, to) {
+      var a = from.querySelector('.ct'), b = to.querySelector('.ct');
+      if (a && b) b.textContent = a.textContent;
+      ['조회 ', '추천 '].forEach(function (label) {
+        function find(li) { return Array.prototype.filter.call(li.querySelectorAll('ul.ginfo > li'), function (x) { return x.textContent.indexOf(label) === 0; })[0]; }
+        var x = find(from), y = find(to);
+        if (x && y) y.innerHTML = x.innerHTML;
+      });
+    }
+    window.__dcappAlarmRows = function (nos, rgb) {
+      var pages = {};
+      nos.forEach(function (no) {
+        var li = body.querySelector('ul.gall-detail-lst > li[data-no="' + no + '"]');
+        if (!li) return;
+        var m = /^listthum(\d+)$/.exec(li.parentNode.id);
+        var u = new URL(location.href);
+        if (m && Number(m[1]) !== page) u.searchParams.set('page', m[1]);
+        u.hash = '';
+        (pages[u.href] = pages[u.href] || []).push(li);
+      });
+      var urls = Object.keys(pages);
+      if (!urls.length) return Promise.resolve(0);
+      // 새 글이 있으면 먼저 끼워 넣음 (검색·개념글 목록은 __dcappRefreshList가 건너뜀)
+      return window.__dcappRefreshList().then(function () {
+        return Promise.all(urls.map(function (url) {
+          function mark() { pages[url].forEach(function (li) { markAlarmRow(li, rgb); }); return pages[url].length; }
+          return fetch(url, { credentials: 'include', cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); }).then(function (html) {
+            var fresh = {};
+            pcRows(new DOMParser().parseFromString(html, 'text/html')).forEach(function (tr) {
+              var row = rowLi(tr);
+              if (row) fresh[row.getAttribute('data-no')] = row;
+            });
+            pages[url].forEach(function (li) { var row = fresh[li.getAttribute('data-no')]; if (row) copyCounts(row, li); });
+            return mark();
+          }).catch(mark);      // 새로 받지 못해도 어느 글인지는 표시
+        }));
+      });
     };
     document.body.appendChild(root);
 
@@ -1219,13 +1313,16 @@ enum PCMirror {
       var input = document.getElementById('code_' + suffix);
       if (!input || input.closest('[data-kcap-hide]')) return null;
       var scope = input.closest('.cmt_write_box') || input.parentNode.parentNode;
-      return { input: input, img: document.getElementById('kcaptcha_' + suffix) || scope.querySelector('img.kcaptcha, img[src*="kcaptcha"]') };
+      var img = document.getElementById('kcaptcha_' + suffix) || document.getElementById('code_img_' + suffix);
+      if (img && img.tagName !== 'IMG') img = img.querySelector('img');
+      if (!img) img = scope.querySelector('img.kcaptcha, img.code_img, .code_img img, img[src*="kcaptcha"]');
+      return { input: input, img: img };
     }
     // 그림을 다시 받으면 코드가 바뀌므로, PC가 이미 받은 그림을 그대로 옮겨 그림
     function copyImage(from, to) {
       if (!from) return;
       function draw() {
-        if (!from.naturalWidth) return;
+        if (!from.complete || !from.naturalWidth || !from.naturalHeight || /kcap_none/.test(from.src)) return;
         try {
           var c = document.createElement('canvas'); c.width = from.naturalWidth; c.height = from.naturalHeight;
           c.getContext('2d').drawImage(from, 0, 0);
@@ -1241,11 +1338,29 @@ enum PCMirror {
       var found = pcCaptcha(pcSuffix), row = form.querySelector('.code');
       if (!found) { if (row) row.remove(); return; }
       if (!row) {
-        row = el('div', 'code', '<img alt="자동입력 방지코드"><input type="text" name="captcha_codeC' + formSuffix + '" placeholder="코드 입력" autocomplete="off">');
+        row = el('div', 'code', '<img alt="자동입력 방지코드"><button type="button" class="dcm-code-reload" aria-label="보안코드 새로고침">↻</button><input type="text" name="captcha_codeC' + formSuffix + '" placeholder="코드 입력" autocomplete="off">');
         var memo = form.querySelector('textarea');
         memo.parentNode.insertBefore(row, memo);
-        row.querySelector('img').addEventListener('click', function () { var f = pcCaptcha(pcSuffix); if (f && f.img) f.img.click(); });
+        // 대댓글 대상이 바뀌거나 PC 양식이 교체되면 현재 원본을 다시 찾는다.
+        function reloadCode(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          var f = pcCaptcha(row.dataset.pcSuffix);
+          if (!f || !f.img) return;
+          var box = f.img.parentElement.closest('.code_img, .cmt_write_box') || f.img.parentElement;
+          var reload = document.getElementById('captcha_reload_' + row.dataset.pcSuffix) ||
+            box.querySelector('.captcha_reload, [class*="kcaptcha_reload"], .code_img [class*="reload"]');
+          var control = reload || f.img;
+          // type을 생략한 새로고침 버튼도 댓글 양식을 제출하지 않도록 한다.
+          if (control.type === 'submit' || control.type === 'image') {
+            control.addEventListener('click', function (event) { event.preventDefault(); }, { once: true });
+          }
+          control.click();
+        }
+        row.querySelector('img').addEventListener('click', reloadCode);
+        row.querySelector('.dcm-code-reload').addEventListener('click', reloadCode);
       }
+      if (row.dataset.pcSuffix !== String(pcSuffix)) row.dataset.pcSuffix = pcSuffix;
       copyImage(found.img, row.querySelector('img'));
     }
     function syncCaptcha() {

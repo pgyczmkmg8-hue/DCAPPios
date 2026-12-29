@@ -1,0 +1,239 @@
+import Foundation
+import UIKit
+import Vision
+import CoreGraphics
+
+/// 기기 안에서 캡차 그림 글자를 읽음 (OCR)
+/// 디시 코드 그림은 진한 글자 + 연한 물결 잡음선이라 임계값으로 글자만 뽑고,
+/// 글자 사이 빈 칸을 좁히거나 글자를 다시 이어 붙여 Vision이 한 줄로 읽게 함.
+/// 여러 전처리 결과 중 글자 수가 맞는 것을 우선 고름.
+nonisolated enum CaptchaOCR {
+    private static func maskPixels(_ cg: CGImage, lumTh: Double) -> ([Bool], Int, Int)? {
+        let w = cg.width, h = cg.height
+        var buf = [UInt8](repeating: 255, count: w * h * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var ink = [Bool](repeating: false, count: w * h)
+        for i in 0..<(w * h) {
+            let r = Double(buf[i * 4]), g = Double(buf[i * 4 + 1]), b = Double(buf[i * 4 + 2])
+            let lum = 0.299 * r + 0.587 * g + 0.114 * b
+            if lum < lumTh { ink[i] = true }
+        }
+        return (ink, w, h)
+    }
+
+    private static func makeCG(_ px: [UInt8], _ w: Int, _ h: Int) -> CGImage? {
+        guard let prov = CGDataProvider(data: Data(px) as CFData),
+              let cs = CGColorSpace(name: CGColorSpace.linearGray) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w, space: cs,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: prov,
+                       decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    private static func upscale(_ small: CGImage, _ scale: Int) -> CGImage? {
+        let sw = small.width * scale, sh = small.height * scale
+        guard sw > 0, sh > 0 else { return nil }
+        var up = [UInt8](repeating: 255, count: sw * sh)
+        let cs = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(data: &up, width: sw, height: sh, bitsPerComponent: 8, bytesPerRow: sw, space: cs,
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(small, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+        return makeCG(up, sw, sh)
+    }
+
+    /// 글자 덩어리 위치와 개수 (가로 빈 칸이 5px 이하인 조각은 같은 글자로 합침)
+    private static func groups(_ ink: [Bool], _ w: Int, _ h: Int) -> ([(Int, Int, Int, Int)], Int) {
+        var cols = [Bool](repeating: false, count: w)
+        for x in 0..<w { for y in 0..<h where ink[y * w + x] { cols[x] = true; break } }
+        var runs: [(Int, Int)] = []
+        var x = 0
+        while x < w {
+            if cols[x] {
+                var j = x
+                while j < w && cols[j] { j += 1 }
+                runs.append((x, j)); x = j
+            } else { x += 1 }
+        }
+        var merged: [(Int, Int)] = []
+        for r in runs {
+            if let last = merged.last, r.0 - last.1 <= 5 { merged[merged.count - 1] = (last.0, r.1) }
+            else { merged.append(r) }
+        }
+        var boxes: [(Int, Int, Int, Int)] = []
+        for (x0, x1) in merged {
+            var y0 = h, y1 = 0
+            for y in 0..<h { for xx in x0..<x1 where ink[y * w + xx] { y0 = min(y0, y); y1 = max(y1, y) } }
+            boxes.append((x0, y0, x1, y1 + 1))
+        }
+        return (boxes, merged.count)
+    }
+
+    private static func buildCompressed(_ cg: CGImage, th: Double, maxGap: Int, keepGap: Int, scale: Int) -> CGImage? {
+        guard let (ink, w, h) = maskPixels(cg, lumTh: th) else { return nil }
+        var rowInk = [Bool](repeating: false, count: h)
+        var cols = [Bool](repeating: false, count: w)
+        for y in 0..<h { for x in 0..<w where ink[y * w + x] { rowInk[y] = true; cols[x] = true } }
+        guard let y0 = rowInk.firstIndex(of: true), let yLast = rowInk.lastIndex(of: true) else { return nil }
+        let top = max(0, y0 - 2), bot = min(h - 1, yLast + 2), hh = bot - top + 1
+        var map: [Int?] = []
+        var x = 0
+        while x < w {
+            if cols[x] { map.append(x); x += 1 }
+            else {
+                var j = x
+                while j < w && !cols[j] { j += 1 }
+                if j - x > maxGap { map.append(contentsOf: [Int?](repeating: nil, count: keepGap)) }
+                else { for k in x..<j { map.append(k) } }
+                x = j
+            }
+        }
+        let ow0 = map.count
+        guard ow0 > 0 else { return nil }
+        let pad = max(4, hh / 3), ow = ow0 + pad * 2, oh = hh + pad * 2
+        var out = [UInt8](repeating: 255, count: ow * oh)
+        for (nx, ox) in map.enumerated() {
+            guard let ox else { continue }
+            for y in 0..<hh where ink[(top + y) * w + ox] { out[(pad + y) * ow + pad + nx] = 0 }
+        }
+        guard let small = makeCG(out, ow, oh) else { return nil }
+        return upscale(small, scale)
+    }
+
+    private static func buildRuns(_ cg: CGImage, th: Double, gap: Int, scale: Int) -> CGImage? {
+        guard let (ink, w, h) = maskPixels(cg, lumTh: th) else { return nil }
+        let (boxes, _) = groups(ink, w, h)
+        guard !boxes.isEmpty else { return nil }
+        let totalW = boxes.reduce(gap) { $0 + ($1.2 - $1.0) + gap }
+        let totalH = h + 20
+        guard totalW > 0, totalH > 0 else { return nil }
+        var out = [UInt8](repeating: 255, count: totalW * totalH)
+        var ox = gap
+        for (x0, y0, x1, y1) in boxes {
+            for y in y0..<y1 {
+                for x in x0..<x1 where ink[y * w + x] { out[(y + 10) * totalW + ox + (x - x0)] = 0 }
+            }
+            ox += (x1 - x0) + gap
+        }
+        guard let small = makeCG(out, totalW, totalH) else { return nil }
+        return upscale(small, scale)
+    }
+
+    private static func ocr(_ cg: CGImage) -> (text: String, confidence: Double)? {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        req.recognitionLanguages = ["ko-KR", "en-US"]
+        if #available(iOS 16.0, *) { req.automaticallyDetectsLanguage = true }
+        req.minimumTextHeight = 0
+        guard (try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])) != nil else { return nil }
+        let obs = (req.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+        let raw = obs.compactMap { $0.topCandidates(1).first?.string }.joined()
+        let clean = String(raw.filter { $0.isLetter || $0.isNumber })
+        guard !clean.isEmpty else { return nil }
+        let confs = obs.compactMap { o -> Double? in o.topCandidates(1).first.map { Double($0.confidence) } }
+        return (clean, confs.reduce(0, +) / Double(max(1, confs.count)))
+    }
+
+    static func recognize(_ image: UIImage) -> String? {
+        guard let cg = image.cgImage else { return nil }
+        let expected: Int = {
+            guard let (ink, w, h) = maskPixels(cg, lumTh: 130) else { return 0 }
+            return groups(ink, w, h).1
+        }()
+        // 우선순위 순 (앞쪽 결과가 글자 수와 맞으면 그것을 씀)
+        let variants: [() -> CGImage?] = [
+            { buildCompressed(cg, th: 130, maxGap: 8, keepGap: 3, scale: 4) },
+            { buildCompressed(cg, th: 150, maxGap: 8, keepGap: 3, scale: 4) },
+            { buildRuns(cg, th: 130, gap: 8, scale: 4) },
+            { buildRuns(cg, th: 130, gap: 12, scale: 4) },
+            { buildRuns(cg, th: 150, gap: 20, scale: 4) },
+            { buildRuns(cg, th: 110, gap: 8, scale: 4) },
+            { buildRuns(cg, th: 150, gap: 8, scale: 4) },
+            { buildCompressed(cg, th: 110, maxGap: 8, keepGap: 3, scale: 4) },
+            { buildCompressed(cg, th: 130, maxGap: 12, keepGap: 4, scale: 4) },
+        ]
+        var best: (text: String, score: Double)?
+        for (idx, build) in variants.enumerated() {
+            guard let img = build(), let r = ocr(img) else { continue }
+            let same = expected > 0 && r.text.count == expected
+            let dist = expected > 0 ? abs(r.text.count - expected) : 0
+            let score = (same ? 1000 : 0) - Double(dist) * 20 - Double(idx) * 0.1 + r.confidence * 0.01
+            if best == nil || score > best!.score { best = (r.text, score) }
+        }
+        return best?.text
+    }
+}
+
+private struct OCRImageBox: @unchecked Sendable { let image: UIImage }
+
+/// 기존 파일과 연결되는 이름
+@MainActor
+enum machuplugin001 {
+    static let enabledKey = "machuplugin001OCR"
+    static var isEnabled: Bool { Profile.defaults.object(forKey: enabledKey) as? Bool ?? true }
+
+    private static var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private static var solvedImages: [ObjectIdentifier: UIImage] = [:]
+    private static var solvingImages: [ObjectIdentifier: UIImage] = [:]
+
+    private static func solve(image: UIImage, owner: AnyObject, apply: @escaping (String) -> Void, fail: @escaping () -> Void) {
+        guard isEnabled else { return }
+        let sid = ObjectIdentifier(owner)
+        if solvedImages[sid] === image || solvingImages[sid] === image { return }
+        solvingImages[sid] = image
+        tasks[sid]?.cancel()
+        tasks[sid] = Task {
+            let box = OCRImageBox(image: image)
+            let code = await Task.detached(priority: .userInitiated) { CaptchaOCR.recognize(box.image) }.value
+            if solvingImages[sid] === image { solvingImages[sid] = nil }
+            tasks[sid] = nil
+            guard !Task.isCancelled, isEnabled else { return }
+            guard let code, !code.isEmpty else { fail(); return }
+            solvedImages[sid] = image
+            apply(code)
+        }
+    }
+
+    /// 댓글 입력창의 코드 그림
+    static func autoSolveCode(on model: WebViewModel) {
+        guard isEnabled, let s = model.commentCompose, s.hasCode, s.code.trimmingCharacters(in: .whitespaces).isEmpty,
+              let img = s.codeImage else { return }
+        let sid = ObjectIdentifier(s)
+        if solvedImages[sid] === img || solvingImages[sid] === img { return }
+        model.showToast("보안 코드를 OCR로 읽는 중이에요…", seconds: 2)
+        solve(image: img, owner: s, apply: { code in
+            guard model.commentCompose === s, s.codeImage === img else { return }
+            if s.code.trimmingCharacters(in: .whitespaces).isEmpty {
+                s.code = code
+                model.showToast("보안 코드를 자동으로 입력했어요")
+            }
+        }, fail: {
+            guard model.commentCompose === s, s.codeImage === img else { return }
+            model.showToast("보안 코드를 자동으로 읽지 못했어요. 직접 입력해 주세요", seconds: 3)
+        })
+    }
+
+    /// 글쓰기 화면의 코드 그림
+    static func autoSolveWriteCaptcha(on model: WebViewModel) {
+        guard isEnabled, let s = model.nativeWrite, s.hasCaptcha, s.captcha.trimmingCharacters(in: .whitespaces).isEmpty,
+              let img = s.captchaImage else { return }
+        let sid = ObjectIdentifier(s)
+        if solvedImages[sid] === img || solvingImages[sid] === img { return }
+        model.showToast("보안 코드를 OCR로 읽는 중이에요…", seconds: 2)
+        solve(image: img, owner: s, apply: { code in
+            guard model.nativeWrite === s, s.captchaImage === img else { return }
+            if s.captcha.trimmingCharacters(in: .whitespaces).isEmpty {
+                s.captcha = code
+                model.showToast("보안 코드를 자동으로 입력했어요")
+            }
+        }, fail: {
+            guard model.nativeWrite === s, s.captchaImage === img else { return }
+            model.showToast("보안 코드를 자동으로 읽지 못했어요. 직접 입력해 주세요", seconds: 3)
+        })
+    }
+}

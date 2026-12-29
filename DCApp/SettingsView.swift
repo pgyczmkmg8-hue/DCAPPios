@@ -9,15 +9,10 @@ struct SettingsView: View {
     @AppStorage(DCTheme.storageKey, store: Profile.defaults) private var themeRaw = AppTheme.dc.rawValue
     @AppStorage(DCTheme.customHexKey, store: Profile.defaults) private var customHex = DCTheme.defaultCustomHex
     @AppStorage(DarkMode.followKey, store: Profile.defaults) private var darkFollowSystem = false
-    @AppStorage(AlarmStore.bannerKey, store: Profile.defaults) private var alarmBanner = true
     @AppStorage(AppLock.lockKey, store: Profile.defaults) private var appLock = false
     @AppStorage(AppLock.blurKey, store: Profile.defaults) private var privacyBlur = false
     @AppStorage(AppLock.graceKey, store: Profile.defaults) private var lockGrace = 0
     @State private var lockMessage: String?
-    @AppStorage(DCNotify.enabledKey, store: Profile.defaults) private var notifyEnabled = false
-    @AppStorage(DCNotify.intervalKey, store: Profile.defaults) private var notifyInterval = 15
-    @State private var notifyResult: String?
-    @State private var notifyChecking = false
     @EnvironmentObject private var router: AppRouter
     @State private var path: [SettingsPage] = []
     @State private var showTutorial = false
@@ -26,12 +21,6 @@ struct SettingsView: View {
     @State private var aboutAfterTutorial = false
     @State private var showAboutAfterTutorial = false
     @State private var currentID: String? = CredentialStore.currentAccountID
-
-    private func runNotifyCheck() async {
-        notifyChecking = true
-        notifyResult = await DCNotify.check()
-        notifyChecking = false
-    }
 
     @AppStorage(PCWrite.key, store: Profile.defaults) private var pcWrite = false
     @AppStorage(DuoStatusBar.verticalKey, store: Profile.defaults) private var duoVerticalStatus = false
@@ -106,51 +95,11 @@ struct SettingsView: View {
                     NavigationLink { DetailSettingsView() } label: {
                         Label("세부 설정", systemImage: "slider.horizontal.3")
                     }
+                    NavigationLink { NotificationSettingsView() } label: {
+                        Label("알림", systemImage: "bell")
+                    }
                 } footer: {
                     Text("도구: 글쓰기 화면·댓글창·자짤 / 세부 설정: 화면 쓸기·사이트 메뉴·화면 정리")
-                }
-
-                // 알림 (백그라운드에서 디시 알림 확인 → iOS 알림) — DCNotify.featureAvailable이 false면 숨김
-                if DCNotify.featureAvailable {
-                Section {
-                    Toggle("디시 알림 받기", isOn: $notifyEnabled)
-                        .onChangeCompat(of: notifyEnabled) { _, on in
-                            guard on else { DCNotify.settingsChanged(); notifyResult = nil; return }
-                            Task {
-                                if await DCNotify.requestPermission() {
-                                    DCNotify.settingsChanged()
-                                    await runNotifyCheck()
-                                } else {
-                                    notifyEnabled = false
-                                    notifyResult = "설정 앱 → DCAPP → 알림에서 허용해주세요"
-                                }
-                            }
-                        }
-                    Picker("알림 확인 간격", selection: $notifyInterval) {
-                        ForEach(DCNotify.intervals, id: \.self) { Text("\($0)분").tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(!notifyEnabled)
-                    .onChangeCompat(of: notifyInterval) { _, _ in DCNotify.settingsChanged() }
-                    if notifyEnabled {
-                        Button {
-                            Task { await runNotifyCheck() }
-                        } label: {
-                            HStack {
-                                Text("지금 확인해보기")
-                                if notifyChecking { Spacer(); ProgressView() }
-                            }
-                        }
-                        .disabled(notifyChecking)
-                    }
-                    if let notifyResult {
-                        Text(notifyResult).font(fonts.styleFont(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                } header: {
-                    Text("알림 확인 간격")
-                } footer: {
-                    Text("앱을 보는 동안에는 50초마다 PC 화면에서 확인하고, 알림을 켜면 고른 간격마다 모바일 웹에서도 확인해요.\n\n앱을 껐을 때 알림이 안 오는 이유: 카톡처럼 바로 알려주는 알림(푸시)은 Apple의 알림 서버(APNs)를 거쳐야 하는데, 이 서버는 유료 Apple 개발자 계정이 있어야 쓸 수 있어요. 이 앱은 그 계정이 없어서, 새 알림이 왔는지 앱이 직접 확인하러 가는 방식이에요.\n\n그래서 앱을 위로 쓸어 완전히 끄면 알림을 받을 수 없어요. 홈 화면으로만 나간 상태에서도 언제 확인할지는 iOS가 정해서, 고른 간격보다 수십 분~몇 시간 늦거나 아예 건너뛸 수 있어요. 로그인한 상태에서만 동작해요.")
-                }
                 }
 
                 // 보안: 앱 잠금 / 전환 화면 가리기
@@ -189,15 +138,6 @@ struct SettingsView: View {
                     Text("보안")
                 } footer: {
                     Text("앱 잠금을 켜면 앱을 켜거나 다른 앱에서 돌아올 때 \(AppLock.biometryName)(안 되면 기기 암호)로 잠금을 풀어야 해요. 생체인식을 취소하면 기기 암호로 풀 수 있어요. '다시 잠그기까지'를 정하면 다른 앱에 갔다가 그 시간 안에 돌아올 땐 다시 묻지 않아요(앱을 완전히 종료하면 항상 물어요). '가리기'를 켜면 앱 전환 화면(멀티태스킹)에서 내용이 흐리게 보여요.")
-                }
-
-                // 디시 알림 (앱 안)
-                Section {
-                    Toggle("앱 사용 중 알림 배너 띄우기", isOn: $alarmBanner)
-                } header: {
-                    Text("알림")
-                } footer: {
-                    Text("내 글·댓글에 새 댓글이 달리면 화면 위에 배너로 잠깐 보여 줘요. 누르면 그 글로 가요. 받은 알림은 하단 바 '갤러리' → '알림' 탭에 쌓여요.")
                 }
 
                 // 디시콘
@@ -1489,6 +1429,8 @@ struct ToolsSettingsView: View {
                 Text("앱 댓글 입력창을 켜면 댓글 칸이나 대댓글을 눌렀을 때 앱이 만든 입력창이 키보드 위에 떠요(유동 닉네임·비밀번호·코드, 디시콘 포함). 등록은 디시 댓글 양식으로 그대로 보내져요. 끄면 디시 원래 댓글 칸을 써요. 아래 '키보드 위에 붙이기'는 앱 댓글 입력창을 끈 경우에만 쓰여요.\n댓글 입력칸을 누르면 닉네임·비밀번호·코드·디시콘 버튼이 있는 댓글창 전체가 키보드 바로 위로 올라와요. 댓글창 바깥을 누르면 원래 자리로 돌아가요.")
             }
 
+            machuplugin001SettingsSection()
+
             // 분할 화면
             Section {
                 Toggle("가로 분할 화면", isOn: $splitView)
@@ -1822,5 +1764,82 @@ struct FanBarSettingsView: View {
         }
         .environment(\.editMode, .constant(.active))
         .navigationTitle("항목 순서")
+    }
+}
+
+// MARK: - 알림 설정
+
+struct NotificationSettingsView: View {
+    @ObservedObject var fonts = FontStore.shared
+    @AppStorage(AlarmStore.bannerKey, store: Profile.defaults) private var alarmBanner = true
+    @AppStorage(AlarmStore.listRefreshKey, store: Profile.defaults) private var alarmListRefresh = true
+    @AppStorage(DCNotify.enabledKey, store: Profile.defaults) private var notifyEnabled = false
+    @AppStorage(DCNotify.intervalKey, store: Profile.defaults) private var notifyInterval = 15
+    @State private var notifyResult: String?
+    @State private var notifyChecking = false
+
+    private func runNotifyCheck() async {
+        notifyChecking = true
+        notifyResult = await DCNotify.check()
+        notifyChecking = false
+    }
+
+    var body: some View {
+        Form {
+                // 디시 알림 (앱 안)
+                Section {
+                    Toggle("앱 사용 중 알림 배너 띄우기", isOn: $alarmBanner)
+                    Toggle("알림 온 글을 목록에서 바로 갱신·강조", isOn: $alarmListRefresh)
+                } header: {
+                    Text("앱 사용 중")
+                } footer: {
+                    Text("내 글·댓글에 새 댓글이 달리면 화면 위에 배너로 잠깐 보여 줘요. 누르면 그 글로 가요. 받은 알림은 하단 바 '갤러리' → '알림' 탭에 쌓여요.\n\n'목록에서 바로 갱신·강조'를 켜면, 글 목록이나 분할 화면을 보는 중에 새 알림이 오고 그 글이 목록에 있을 때 댓글 수를 새로 받고 잠깐 강조해요. 보던 위치와 검색·말머리는 그대로예요.")
+                }
+
+                // 알림 (백그라운드에서 디시 알림 확인 → iOS 알림) — DCNotify.featureAvailable이 false면 숨김
+                if DCNotify.featureAvailable {
+                Section {
+                    Toggle("디시 알림 받기", isOn: $notifyEnabled)
+                        .onChangeCompat(of: notifyEnabled) { _, on in
+                            guard on else { DCNotify.settingsChanged(); notifyResult = nil; return }
+                            Task {
+                                if await DCNotify.requestPermission() {
+                                    DCNotify.settingsChanged()
+                                    await runNotifyCheck()
+                                } else {
+                                    notifyEnabled = false
+                                    notifyResult = "설정 앱 → DCAPP → 알림에서 허용해주세요"
+                                }
+                            }
+                        }
+                    Picker("알림 확인 간격", selection: $notifyInterval) {
+                        ForEach(DCNotify.intervals, id: \.self) { Text("\($0)분").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!notifyEnabled)
+                    .onChangeCompat(of: notifyInterval) { _, _ in DCNotify.settingsChanged() }
+                    if notifyEnabled {
+                        Button {
+                            Task { await runNotifyCheck() }
+                        } label: {
+                            HStack {
+                                Text("지금 확인해보기")
+                                if notifyChecking { Spacer(); ProgressView() }
+                            }
+                        }
+                        .disabled(notifyChecking)
+                    }
+                    if let notifyResult {
+                        Text(notifyResult).font(fonts.styleFont(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                } header: {
+                    Text("알림 확인 간격")
+                } footer: {
+                    Text("앱을 보는 동안에는 50초마다 PC 화면에서 확인하고, 알림을 켜면 고른 간격마다 모바일 웹에서도 확인해요.\n\n앱을 껐을 때 알림이 안 오는 이유: 카톡처럼 바로 알려주는 알림(푸시)은 Apple의 알림 서버(APNs)를 거쳐야 하는데, 이 서버는 유료 Apple 개발자 계정이 있어야 쓸 수 있어요. 이 앱은 그 계정이 없어서, 새 알림이 왔는지 앱이 직접 확인하러 가는 방식이에요.\n\n그래서 앱을 위로 쓸어 완전히 끄면 알림을 받을 수 없어요. 홈 화면으로만 나간 상태에서도 언제 확인할지는 iOS가 정해서, 고른 간격보다 수십 분~몇 시간 늦거나 아예 건너뛸 수 있어요. 로그인한 상태에서만 동작해요.")
+                }
+                }
+        }
+        .navigationTitle("알림")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
