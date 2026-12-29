@@ -38,7 +38,7 @@ enum DCNotify {
         let subject: String
         var key: String { "\(galleryID)-\(postNo)-\(commentNo ?? 0)-\(type)" }
         var url: URL {
-            DCGalleryID.alarmURL(galleryID, no: postNo, comments: commentNo != nil, type: type)   // 갤로그 알림(G)은 갤로그 주소
+            DCGalleryID.alarmURL(galleryID, no: postNo, comment: commentNo, type: type)   // 갤로그 알림(G)은 갤로그 주소
         }
     }
 

@@ -2237,11 +2237,32 @@ final class WebViewModel: NSObject, ObservableObject {
               let key = Self.headGalleryKey(webView.url) else { return }
         let numbers = Set(new.filter { $0.type != "G" && $0.galleryID == key }.map(\.postNo))
         guard !numbers.isEmpty else { return }
-        var rgb: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) = (0, 0, 0, 0)
-        UIColor(DCTheme.accent).resolvedColor(with: webView.traitCollection).getRed(&rgb.r, green: &rgb.g, blue: &rgb.b, alpha: &rgb.a)
-        let color = [rgb.r, rgb.g, rgb.b].map { String(Int(($0 * 255).rounded())) }.joined(separator: ",")
         _ = await call("return window.__dcappAlarmRows ? await window.__dcappAlarmRows(nos, rgb) : 0;",
-                       ["nos": numbers.map(String.init), "rgb": color])
+                       ["nos": numbers.map(String.init), "rgb": accentRGB])
+    }
+
+    private var alarmFocusTask: Task<Void, Never>?
+
+    /// 알림으로 연 글에서 대상 댓글이 그려지기를 기다렸다가 화면 가운데로 옮기고 잠깐 강조
+    func focusAlarmComment(_ comment: Int, in key: String) {
+        alarmFocusTask?.cancel()
+        alarmFocusTask = Task { @MainActor [weak self] in
+            for _ in 0..<60 {      // 글이 다 열릴 때까지 최대 약 20초
+                try? await Task.sleep(for: .milliseconds(330))
+                guard !Task.isCancelled, let self else { return }
+                guard !self.webView.isLoading, self.webView.url.flatMap(PostKey.from) == key else { continue }
+                let done = await self.call("return window.__dcappFocusComment ? await window.__dcappFocusComment(no, rgb) : 'wait';",
+                                           ["no": String(comment), "rgb": self.accentRGB]) as? String
+                if done != nil && done != "wait" { return }
+            }
+        }
+    }
+
+    /// 테마 색 'r,g,b' (페이지 속 강조 표시용)
+    private var accentRGB: String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(DCTheme.accent).resolvedColor(with: webView.traitCollection).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return [r, g, b].map { String(Int(($0 * 255).rounded())) }.joined(separator: ",")
     }
 
     private func insertPosted(id: String, section: String) async {

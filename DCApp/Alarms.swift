@@ -28,7 +28,7 @@ struct AlarmItem: Codable, Identifiable, Hashable {
 
     var url: URL {
         // 미니(mi$)·인물(pr$) 갤러리 주소도, 갤로그 알림(G)은 갤로그 주소로
-        DCGalleryID.alarmURL(galleryID, no: postNo, comments: commentNo != nil, type: type)
+        DCGalleryID.alarmURL(galleryID, no: postNo, comment: commentNo, type: type)
     }
 
     var title: String {

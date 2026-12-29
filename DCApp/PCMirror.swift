@@ -1874,6 +1874,67 @@ enum PCMirror {
       var rc = root.querySelector('.dcm-rec'), up = document.querySelector('#recommend_view_up_' + no);
       if (rc && up && rc.textContent !== t(up)) rc.textContent = t(up);
     }
+    // 알림으로 들어온 댓글: 화면 가운데로 옮기고 1초 강조한 뒤 서서히 지움. 'ok' / 'miss'(못 찾음)
+    window.__dcappFocusComment = async function (no, rgb) {
+      function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+      function find() { return root.querySelector('li.comment[no="' + no + '"], li.comment-add[no="' + no + '"]'); }
+      var touched = false;
+      function onTouch() { touched = true; }
+      var events = ['touchstart', 'wheel', 'mousedown'];
+      events.forEach(function (n) { window.addEventListener(n, onTouch, { passive: true, capture: true }); });
+      try {
+        // 댓글은 글보다 늦게 옴. 다른 댓글은 그려졌는데 대상만 없으면 다른 댓글 쪽을 차례로 확인
+        for (var i = 0; i < 20 && !find(); i++) {
+          if (i >= 8 && root.querySelector('li.comment')) break;
+          await sleep(250);
+        }
+        if (!find()) {
+          function pageButtons() { return Array.prototype.slice.call(root.querySelectorAll('.dcm-cpage > *')); }
+          var start = pageButtons().filter(function (b) { return b.tagName === 'STRONG'; })[0];
+          var labels = pageButtons().filter(function (b) { return b.tagName === 'A' && /^\d+$/.test(b.textContent.trim()); })
+            .map(function (b) { return b.textContent.trim(); }).reverse().slice(0, 10);
+          function go(label) {
+            var b = pageButtons().filter(function (x) { return x.tagName === 'A' && x.textContent.trim() === label; })[0];
+            if (b) b.click();
+          }
+          for (var p = 0; p < labels.length && !find() && !touched; p++) {
+            go(labels[p]);
+            for (var j = 0; j < 12 && !find(); j++) await sleep(250);
+          }
+          if (!find() && start && labels.length && !touched) go(start.textContent.trim());
+        }
+        var li = find();
+        if (!li || !li.offsetHeight) return 'miss';      // 지워졌거나 차단으로 가려진 댓글
+        if (!document.getElementById('dcapp-alarm-cmt-css')) {
+          var css = el('style');
+          css.id = 'dcapp-alarm-cmt-css';
+          css.textContent = 'html #dcapp-m li.dcapp-alarm-cmt{transition:background-color .8s,box-shadow .8s}' +
+            'html #dcapp-m li.dcapp-alarm-cmt.dcapp-alarm-hl{background-color:rgba(var(--dcapp-alarm-rgb),.13)!important;box-shadow:inset 4px 0 0 rgb(var(--dcapp-alarm-rgb))!important}' +
+            'html.darkmode #dcapp-m li.dcapp-alarm-cmt.dcapp-alarm-hl{background-color:rgba(var(--dcapp-alarm-rgb),.24)!important}';
+          document.head.appendChild(css);
+        }
+        // 댓글 목록이 다시 그려지거나 위쪽 사진이 늦게 떠서 밀릴 수 있어 1초 동안 다시 맞춤 (화면을 건드리면 그만 옮김)
+        for (var k = 0; k <= 8; k++) {
+          li = find();
+          if (li) {
+            li.style.setProperty('--dcapp-alarm-rgb', rgb);
+            li.classList.add('dcapp-alarm-cmt', 'dcapp-alarm-hl');
+            if (!touched && (k === 0 || k === 3 || k === 7)) li.scrollIntoView({ block: 'center' });
+          }
+          await sleep(125);
+        }
+        li = find();
+        if (li) {
+          li.classList.remove('dcapp-alarm-hl');
+          var gone = li;
+          setTimeout(function () { gone.classList.remove('dcapp-alarm-cmt'); }, 900);
+        }
+        return 'ok';
+      } finally {
+        events.forEach(function (n) { window.removeEventListener(n, onTouch, { capture: true }); });
+      }
+    };
+
     // 글 하단 이전글 / 다음글 / 글목록 더보기 (숨겨진 PC 하단 목록이 늦게 로드되어도 sync에서 자동 갱신)
     var adjBox = el('div', 'dcm-adj');
     var adjSig = '';

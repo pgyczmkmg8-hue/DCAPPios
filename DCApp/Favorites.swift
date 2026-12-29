@@ -16,13 +16,17 @@ enum DCGalleryID {
         return URL(string: "https://gall.dcinside.com\(prefix)/board/view/?id=\(bare(id))&no=\(no)" + (comments ? "#focus_cmt" : ""))!
     }
     /// 디시 알림의 주소. 갤로그 알림(type "G", 방명록 등)은 PC 갤로그 주소로 연다
-    nonisolated static func alarmURL(_ id: String, no: Int, comments: Bool, type: String) -> URL {
+    nonisolated static func alarmURL(_ id: String, no: Int, comment: Int?, type: String) -> URL {
         if type == "G" {
             let user = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
             return URL(string: "https://gallog.dcinside.com/\(user)") ?? URL(string: "https://www.dcinside.com/")!
         }
-        return postURL(id, no: no, comments: comments)
+        let url = postURL(id, no: no, comments: false)
+        // 댓글 번호는 #조각에만 실음 (서버로 가지 않음). 열 때 AppRouter가 떼어 그 댓글을 강조함
+        guard let comment, comment > 0 else { return url }
+        return URL(string: url.absoluteString + "#\(alarmCommentPrefix)\(comment)") ?? url
     }
+    nonisolated static let alarmCommentPrefix = "dcapp_c"
 }
 
 enum GalleryKind: String, Codable, CaseIterable, Identifiable {

@@ -290,6 +290,13 @@ final class AppRouter: ObservableObject {
 
     func open(_ url: URL) {
         sheet = nil
+        // 알림에서 온 주소: 댓글 번호를 떼고 평소처럼 연 뒤 그 댓글로 이동·강조
+        var url = url
+        var focus: Int?
+        if let f = url.fragment, f.hasPrefix(DCGalleryID.alarmCommentPrefix) {
+            focus = Int(f.dropFirst(DCGalleryID.alarmCommentPrefix.count))
+            url = URL(string: url.absoluteString.replacingOccurrences(of: "#" + f, with: "#focus_cmt")) ?? url
+        }
         let key = PostKey.from(url)
         // 랭킹은 목록 URL을 쓰지만 분할 화면에서는 글처럼 오른쪽에 연다.
         let inDetail = splitActive && (key != nil || WebViewModel.isGalleryRank(WebViewModel.toPCURL(url)))
@@ -329,8 +336,10 @@ final class AppRouter: ObservableObject {
                 }
             }
             openInSingleDetail(url)
+            if let focus, let key { detailBrowser.focusAlarmComment(focus, in: key) }
             return
         }
+        if let focus, let key { target.focusAlarmComment(focus, in: key) }
         // 그 화면에 이미 같은 글이 떠 있으면 주소만 바꿔 불러서는 아무 일도 안 일어남 (WebKit이 새로 받지 않음) → 다시 받아 옴
         if let key, let cur = target.url, PostKey.from(cur) == key {
             target.reloadPost(commentsAnchor: url.fragment == "comment_box")
