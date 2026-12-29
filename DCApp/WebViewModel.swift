@@ -1845,7 +1845,6 @@ final class WebViewModel: NSObject, ObservableObject {
         controller.addUserScript(WKUserScript(source: ContentScript.preload, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: PCMirror.preload, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: "window.__DCAPP_EARLY__ = \(machuplugin001.turnstileEarlyConfigJSON);\n" + machuplugin001.turnstileScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        controller.addUserScript(WKUserScript(source: machuplugin001.turnstileFrameScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         controller.addUserScript(WKUserScript(source: machuplugin001.recaptchaFrameScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         controller.addUserScript(WKUserScript(source: DcconShop.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // 알림 주소 찾기용 네트워크 기록 (페이지 맨 처음에 넣어야 처음부터 기록됨)
@@ -5346,15 +5345,35 @@ extension WebViewModel: WKScriptMessageHandler {
         case "checkimg":   // 차단한 사진과 키는 안 맞지만 사진이 있음 → 사진 생김새를 받아 같은 사진이면 페이지에서 가림
             let key = body["key"] as? String ?? "", urlString = body["url"] as? String ?? ""
             guard !key.isEmpty, !urlString.isEmpty else { break }
-            Task {
+            let priority = (body["priority"] as? NSNumber)?.intValue ?? 0
+            let inlineData: Data? = {
+                guard let s = body["data"] as? String, s.hasPrefix("data:image/"),
+                      let comma = s.firstIndex(of: ",") else { return nil }
+                return Data(base64Encoded: String(s[s.index(after: comma)...]))
+            }()
+            Task(priority: priority > 0 ? .userInitiated : .medium) {
                 let filters = FilterStore.shared
+                let needHash = filters.settings.images.contains(where: { $0.hash != nil })
+                let needSim = filters.similarActive && !filters.settings.similarAllowed.contains(key)
                 var blocked = false
-                if filters.settings.images.contains(where: { $0.hash != nil }), let h = await ImageBlockHash.fetch(urlString) {
-                    filters.recordImageHash(key: key, hash: h)      // 차단 상태 판별·해제에 쓰려고 키↔해시를 기억
-                    blocked = filters.imageHashBlocked(h)
+                var bytes = inlineData
+                // 해시와 유사도 검사가 같은 바이트를 공유해 중복 다운로드를 제거 (캐시 hit면 즉시 반환)
+                if needHash {
+                    if let cached = ImageBlockHash.cached(urlString) {
+                        filters.recordImageHash(key: key, hash: cached)
+                        blocked = filters.imageHashBlocked(cached)
+                    } else {
+                        if bytes == nil { bytes = await ImageBlockHash.downloadShared(urlString) }
+                        if let bytes, let h = await ImageBlockHash.hashAsync(urlString: urlString, data: bytes) {
+                            filters.recordImageHash(key: key, hash: h)
+                            blocked = filters.imageHashBlocked(h)
+                        }
+                    }
                 }
                 // 같은 사진이 아니면 (실험적 기능이 켜져 있을 때) 생김새가 비슷한지 확인
-                if !blocked { blocked = await filters.checkSimilarImage(key: key, src: urlString) }
+                if !blocked, needSim {
+                    blocked = await filters.checkSimilarImage(key: key, src: urlString, data: bytes, priority: priority)
+                }
                 await call("if (window.__dcapp && window.__dcapp.finishImageCheck) window.__dcapp.finishImageCheck(k, b); else if (b && window.__dcapp) window.__dcapp.markBlockedImageKey(k); return true;", ["k": key, "b": blocked])
             }
         case "homebusy":   // 홈 순위를 받는 중인지

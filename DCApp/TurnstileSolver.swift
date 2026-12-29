@@ -241,7 +241,6 @@ extension machuplugin001 {
         "{\"machuplugin001Turnstile\":\(turnstileActive ? "true" : "false")}"
     }
     static var turnstileScript: String { TurnstileSolverScript.script }
-    static var turnstileFrameScript: String { TurnstileFrameScript.script }
     static func handleTurnstileMessage(type: String, body: [String: Any], message: WKScriptMessage, model: WebViewModel) {
         Turnstile2Captcha.handleMessage(type: type, body: body, message: message, model: model)
     }
@@ -311,13 +310,9 @@ enum TurnstileSolverScript {
     } catch (e) {}
   }
   function scheduleFallback(rec) {
-    if (rec.solving || rec.solvedToken || rec.realResponse || rec.fallbackTimer) return;
-    rec.fallbackTimer = setTimeout(function () {
-      rec.fallbackTimer = null;
-      if (rec.solving || rec.solvedToken || rec.realResponse) return;
-      hideForSolve(rec);
-      postSolve(rec);
-    }, 4500);
+    if (rec.solving || rec.solvedToken || rec.realResponse) return;
+    hideForSolve(rec);
+    postSolve(rec);
   }
 
   function hookRender(ts, origRender, container, opts) {
@@ -442,38 +437,6 @@ enum TurnstileSolverScript {
 })();
 """#
 }
-
-enum TurnstileFrameScript {
-    /// Cloudflare Turnstile 체크박스 iframe 안에서 체크박스를 자동 클릭 (비용 없이 통과 시도)
-    static let script = #"""
-(function () {
-  'use strict';
-  var host = (location.hostname || '').toLowerCase();
-  if (!/(^|\.)challenges\.cloudflare\.com$/.test(host)) return;
-  if (window.__machuplugin001Frame) return;
-  window.__machuplugin001Frame = true;
-  var tries = 0;
-  function clickBox() {
-    var el = document.querySelector('label.ctp-checkbox-label, .ctp-checkbox-label, input[type="checkbox"], [role="checkbox"]');
-    if (!el) return false;
-    try { el.click(); } catch (e) {}
-    try { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); } catch (e) {}
-    return true;
-  }
-  if (clickBox()) return;
-  var iv = setInterval(function () {
-    if (clickBox() || ++tries > 40) clearInterval(iv);
-  }, 200);
-  document.addEventListener('DOMContentLoaded', function () {
-    var n = 0;
-    var iv2 = setInterval(function () {
-      if (clickBox() || ++n > 40) clearInterval(iv2);
-    }, 200);
-  });
-})();
-"""#
-}
-
 struct machuplugin001SettingsSection: View {
     @AppStorage("machuplugin001OCR", store: Profile.defaults) private var ocrOn = true
     @AppStorage("machuplugin001OCRModel", store: Profile.defaults) private var ocrModel = "auto"

@@ -481,11 +481,11 @@ final class FilterStore: ObservableObject {
     }
 
     /// 페이지의 사진이 차단한 사진과 비슷한지 (비슷하면 기억해 두고 true)
-    func checkSimilarImage(key: String, src: String) async -> Bool {
+    func checkSimilarImage(key: String, src: String, data: Data? = nil, priority: Int = 0) async -> Bool {
         guard similarActive, !settings.similarAllowed.contains(key) else { return false }
         await prepareSignatures()
         guard similarActive, !blockedSignatures.isEmpty,
-              let signature = await ImageSimilarityEngine.shared.signature(urlString: src),
+              let signature = await ImageSimilarityEngine.shared.signature(urlString: src, data: data, priority: priority),
               similarActive, !settings.similarAllowed.contains(key) else { return false }      // 기다리는 동안 설정이 바뀌었을 수 있음
         let level = settings.similarLevel
         for img in settings.images {

@@ -179,7 +179,7 @@ nonisolated enum ImageSimilarity {
     }
 }
 
-/// 특징점 계산 담당: 주소별로 기억(NSCache)하고, 한꺼번에 조금씩만 받아 낮은 우선순위로 분석 (데이터·배터리 절약)
+/// 특징점 계산 담당: 주소별로 기억(NSCache)하고, 제한된 동시성·높은 우선순위(userInitiated)로 빠르게 분석
 actor ImageSimilarityEngine {
     static let shared = ImageSimilarityEngine()
 
@@ -190,36 +190,48 @@ actor ImageSimilarityEngine {
     }
     private let cache = NSCache<NSString, Entry>()
     private var pending: [String: Task<ImageSignature?, Never>] = [:]
-    /// 동시에 받아 분석하는 사진 수
-    private let maxRunning = 2
+    /// 동시에 받아 분석하는 사진 수 (여러 장의 본문 사진 블러 해제 대기열 최소화)
+    private let maxRunning = 6
     private var running = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-    private static let queue = DispatchQueue(label: "dcapp.image-similarity", qos: .utility)
+    private var waiters: [(priority: Int, cont: CheckedContinuation<Void, Never>)] = []
+    private static let queue = DispatchQueue(label: "dcapp.image-similarity", qos: .userInitiated, attributes: .concurrent)
 
-    private init() { cache.countLimit = 600 }
+    private init() { cache.countLimit = 1000 }
 
     /// 주소의 사진 특징점. data를 이미 갖고 있으면 다시 받지 않음. 받기에 실패하면 nil (다음에 다시 시도)
-    func signature(urlString: String, data: Data? = nil) async -> ImageSignature? {
+    func signature(urlString: String, data: Data? = nil, priority: Int = 0) async -> ImageSignature? {
         if let hit = cache.object(forKey: urlString as NSString) { return hit.signature }
         if let task = pending[urlString] { return await task.value }
-        let task = Task { await self.compute(urlString: urlString, data: data) }
+        let task = Task(priority: priority > 0 ? .userInitiated : .medium) {
+            await self.compute(urlString: urlString, data: data, priority: priority)
+        }
         pending[urlString] = task
         let result = await task.value
         pending[urlString] = nil
         return result
     }
 
-    private func compute(urlString: String, data: Data?) async -> ImageSignature? {
+    private func compute(urlString: String, data: Data?, priority: Int) async -> ImageSignature? {
         if running >= maxRunning {
-            await withCheckedContinuation { waiters.append($0) }      // 자리를 넘겨받음
+            await withCheckedContinuation { cont in
+                waiters.append((priority: priority, cont: cont))
+            }
         } else {
             running += 1
         }
         defer {
-            if waiters.isEmpty { running -= 1 } else { waiters.removeFirst().resume() }
+            if waiters.isEmpty {
+                running -= 1
+            } else {
+                // 화면에 보이는(priority가 높은) 사진부터 먼저 슬롯을 배정
+                var best = 0
+                for i in 1..<waiters.count where waiters[i].priority > waiters[best].priority { best = i }
+                waiters.remove(at: best).cont.resume()
+            }
         }
+        if let hit = cache.object(forKey: urlString as NSString) { return hit.signature }
         var bytes = data
-        if bytes == nil { bytes = await ImageBlockHash.download(urlString) }
+        if bytes == nil { bytes = await ImageBlockHash.downloadShared(urlString) }
         guard let bytes else { return nil }
         let result = await withCheckedContinuation { (c: CheckedContinuation<ImageSignature?, Never>) in
             Self.queue.async { c.resume(returning: autoreleasepool { ImageSimilarity.signature(data: bytes) }) }

@@ -2169,16 +2169,64 @@ enum ContentScript {
     var url = galleryMediaURL(m);
     return !!url && !isUIIcon(m, url) && m.complete && (m.naturalWidth || m.width || 0) > 40;
   }
-  function startImgCheck(key, url) {
+  function extractImgDataURL(m) {
+    if (!m || m.tagName !== 'IMG' || !m.complete) return '';
+    var nw = m.naturalWidth || 0, nh = m.naturalHeight || 0;
+    if (nw <= 40 || nh <= 40) return '';
+    // 유사 이미지 분석(내부 1024px·얼굴 최소 48px) 정확도를 지키면서 전송량을 최소화
+    var maxSide = cfg.imgSimilar ? 768 : 256;
+    var scale = Math.min(1, maxSide / Math.max(nw, nh));
+    var w = Math.max(1, Math.round(nw * scale)), h = Math.max(1, Math.round(nh * scale));
+    var cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    try {
+      var ctx = cv.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(m, 0, 0, w, h);
+      var out = cv.toDataURL('image/jpeg', 0.9);
+      return out && out.length <= 360000 ? out : '';
+    } catch (e) {
+      return '';   // 교차 출처(CORS tainted) 이미지는 즉시 빈 값 → 앱에서 다운로드 폴백
+    } finally {
+      cv.width = 0; cv.height = 0;
+    }
+  }
+  function imgViewportScore(m) {
+    try {
+      var r = m.getBoundingClientRect();
+      var vh = window.innerHeight || 800;
+      if (r.height > 0 && r.bottom >= -120 && r.top <= vh + 200) {
+        return { priority: 1, dist: Math.abs((r.top + r.bottom) / 2 - vh / 2) };
+      }
+      var d = r.top > vh ? (r.top - vh) : (r.bottom < 0 ? -r.bottom : Math.abs(r.top));
+      return { priority: 0, dist: d };
+    } catch (e) {
+      return { priority: 0, dist: 1e9 };
+    }
+  }
+  function startImgCheck(key, url, m, priority) {
     if (imgChecked[key]) return;
     imgChecked[key] = true;
     imgPending[key] = true;
-    post('checkimg', { key: key, url: url });
+    var payload = { key: key, url: url, priority: priority ? 1 : 0 };
+    var data = extractImgDataURL(m);
+    if (data) payload.data = data;
+    post('checkimg', payload);
     setTimeout(function () {
       if (imgPending[key]) { delete imgPending[key]; apply(); }
-    }, 4000);
+    }, 6000);
   }
-  function applyCommentImageBlocks(enabled, listed, style) {
+  function flushImgCheckQueue(queue) {
+    if (!queue.length) return;
+    queue.sort(function (a, b) {
+      if (a.priority !== b.priority) return b.priority - a.priority;
+      return a.dist - b.dist;
+    });
+    for (var i = 0; i < queue.length; i++) {
+      startImgCheck(queue[i].key, queue[i].url, queue[i].el, queue[i].priority);
+    }
+  }
+  function applyCommentImageBlocks(enabled, listed, style, checkQueue) {
     var on = enabled && !!cfg.imgSimilar;
     Array.prototype.slice.call(document.querySelectorAll('[data-dcapp-unit="comment"] img')).forEach(function (m) {
       var body = articleBody();
@@ -2195,7 +2243,11 @@ enum ContentScript {
         wrap.setAttribute('data-dcapp-style', style);
         return;
       }
-      if (!imgChecked[key]) startImgCheck(key, url);
+      if (!imgChecked[key]) {
+        var sc = imgViewportScore(m);
+        checkQueue.push({ key: key, url: url, el: m, priority: sc.priority, dist: sc.dist });
+        imgPending[key] = true;
+      }
       if (imgPending[key]) {
         if (!wrap) wrap = wrapImg(m);
         wrap.removeAttribute('data-dcapp-blocked');
@@ -2211,9 +2263,10 @@ enum ContentScript {
     var listed = {};
     (cfg.images || []).forEach(function (k) { listed[k] = true; });
     var style = cfg.imgStyle === 'gray' ? 'gray' : 'blur';
-    applyCommentImageBlocks(enabled, listed, style);
+    var checkQueue = [];
+    applyCommentImageBlocks(enabled, listed, style, checkQueue);
     var body = articleBody();
-    if (!body) return;
+    if (!body) { flushImgCheckQueue(checkQueue); return; }
     var needCheck = !!(cfg.imgHashes && cfg.imgHashes.length) || !!cfg.imgSimilar;
     Array.prototype.slice.call(body.querySelectorAll('img, video.dc_mv')).forEach(function (m) {
       var wrap = m.parentNode && m.parentNode.classList && m.parentNode.classList.contains('dcapp-imgblk') ? m.parentNode : null;
@@ -2231,7 +2284,11 @@ enum ContentScript {
         return;
       }
       if (needCheck && !isUIIcon(m, url) && !(m.tagName === 'IMG' && m.complete && (m.naturalWidth || m.width || 0) <= 40)) {
-        if (!imgChecked[key]) startImgCheck(key, url);
+        if (!imgChecked[key]) {
+          var sc = imgViewportScore(m);
+          checkQueue.push({ key: key, url: url, el: m, priority: sc.priority, dist: sc.dist });
+          imgPending[key] = true;
+        }
         if (imgPending[key]) {
           if (!wrap) wrap = wrapImg(m);
           wrap.removeAttribute('data-dcapp-blocked');
@@ -2242,6 +2299,7 @@ enum ContentScript {
       }
       if (wrap) unwrapImg(wrap);
     });
+    flushImgCheckQueue(checkQueue);
   }
 
   // ---------- 차단 판정 ----------
