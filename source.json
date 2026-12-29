@@ -17,6 +17,16 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.14.5",
+          "buildVersion": "0",
+          "date": "2026-12-29",
+          "localizedDescription": "보안 코드 OCR에 PaddleOCR 한국어 모델 추가, 설정에서 OCR 모델 선택(자동·Apple Vision·PaddleOCR 한국어)",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.14.5.0/DCApp.0.14.5.0.ipa",
+          "size": 26162647,
+          "minOSVersion": "16.0",
+          "sha256": "88e5bb00078d39ada2ce12633e4c9509049cefdde1241cd122495c1ca14c4d79"
+        },
+        {
           "version": "0.14.4",
           "buildVersion": "0",
           "date": "2026-12-29",
