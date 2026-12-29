@@ -476,15 +476,23 @@ enum TurnstileFrameScript {
 
 struct machuplugin001SettingsSection: View {
     @AppStorage("machuplugin001OCR", store: Profile.defaults) private var ocrOn = true
+    @AppStorage("machuplugin001OCRModel", store: Profile.defaults) private var ocrModel = "auto"
     @State private var tsLabel = "키 없음"
 
     var body: some View {
         Section {
             Toggle("캡챠 OCR 자동 입력", isOn: $ocrOn)
+            if ocrOn {
+                Picker("OCR 모델", selection: $ocrModel) {
+                    Text("자동 (Vision + PaddleOCR)").tag("auto")
+                    Text("Apple Vision").tag("vision")
+                    Text("PaddleOCR 한국어").tag("paddle")
+                }
+            }
         } header: {
             Text("캡챠 OCR")
         } footer: {
-            Text("댓글·글쓰기 화면에 코드 그림이 나오면 기기 안 OCR로 읽어 자동으로 입력해요. 글자가 비슷해 잘못 읽을 수 있으니 등록 전에 확인해 주세요.")
+            Text("댓글·글쓰기 화면에 코드 그림이 나오면 기기 안 OCR로 읽어 자동으로 입력해요. 글자가 비슷해 잘못 읽을 수 있으니 등록 전에 확인해 주세요. 자동은 Apple Vision과 PaddleOCR 결과를 함께 비교해요.")
         }
 
         Section {

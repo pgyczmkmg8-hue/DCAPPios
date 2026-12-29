@@ -139,12 +139,41 @@ nonisolated enum CaptchaOCR {
         return (clean, confs.reduce(0, +) / Double(max(1, confs.count)))
     }
 
+    static let modelKey = "machuplugin001OCRModel"
+    static var selectedModel: String { Profile.defaults.string(forKey: modelKey) ?? "auto" }
+
     static func recognize(_ image: UIImage) -> String? {
+        switch selectedModel {
+        case "paddle":
+            return PaddleOCR.recognize(image)
+        case "auto":
+            let v = recognizeVision(image)
+            return PaddleOCR.recognize(image, vision: v) ?? v
+        default:
+            return recognizeVision(image)
+        }
+    }
+
+    static func expectedGlyphCount(_ cg: CGImage) -> Int {
+        guard let (ink, w, h) = maskPixels(cg, lumTh: 130) else { return 0 }
+        return groups(ink, w, h).1
+    }
+
+    static func paddleVariants(_ cg: CGImage) -> [CGImage] {
+        var out: [CGImage] = [cg]
+        let params: [(Double, Int, Int)] = [
+            (130, 8, 3), (110, 8, 3), (150, 8, 3), (130, 12, 4),
+            (150, 12, 4), (110, 4, 2), (130, 4, 2)
+        ]
+        for (th, maxGap, keepGap) in params {
+            if let img = buildCompressed(cg, th: th, maxGap: maxGap, keepGap: keepGap, scale: 1) { out.append(img) }
+        }
+        return out
+    }
+
+    static func recognizeVision(_ image: UIImage) -> String? {
         guard let cg = image.cgImage else { return nil }
-        let expected: Int = {
-            guard let (ink, w, h) = maskPixels(cg, lumTh: 130) else { return 0 }
-            return groups(ink, w, h).1
-        }()
+        let expected = expectedGlyphCount(cg)
         // 우선순위 순 (앞쪽 결과가 글자 수와 맞으면 그것을 씀)
         let variants: [() -> CGImage?] = [
             { buildCompressed(cg, th: 130, maxGap: 8, keepGap: 3, scale: 4) },
