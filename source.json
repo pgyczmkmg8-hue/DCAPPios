@@ -17,6 +17,16 @@
       "category": "social",
       "versions": [
         {
+          "version": "0.14.3",
+          "buildVersion": "0",
+          "date": "2026-12-29",
+          "localizedDescription": "디시콘 IP 제한 시 자동 VPN 연결, 분할 목록 갱신과 위치 유지, 듀오 반접힘 비율 전환, 알림 배지, 차단·메모 및 리캡 화면 개선, 글 상단 여백 제거와 나무위키 광고 깜빡임 완화",
+          "downloadURL": "https://github.com/pgyczmkmg8-hue/DCAPPios/releases/download/0.14.3.0/DCApp.0.14.3.0.ipa",
+          "size": 21991629,
+          "minOSVersion": "16.0",
+          "sha256": "45945109107116c441dad51aecc6db340976d20d68daaac74efe3f287df4c780"
+        },
+        {
           "version": "0.14.2",
           "buildVersion": "0",
           "date": "2026-12-29",
