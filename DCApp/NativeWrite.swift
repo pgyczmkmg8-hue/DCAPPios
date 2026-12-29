@@ -1399,6 +1399,13 @@ struct NativeWriteView: View {
                 .autocorrectionDisabled()
                 .padding(8)
                 .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+            if !session.captcha.isEmpty {
+                Button { session.captcha = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("코드 지우기")
+            }
         }
         .padding(.horizontal, 14).padding(.top, 12)
     }

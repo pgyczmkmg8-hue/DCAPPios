@@ -233,6 +233,13 @@ private struct CommentComposer: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .fieldBox()
+                    if !session.code.isEmpty {
+                        Button { session.code = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("코드 지우기")
+                    }
                 }
             }
             CommentTextView(
