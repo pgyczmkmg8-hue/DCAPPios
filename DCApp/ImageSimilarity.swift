@@ -44,15 +44,19 @@ nonisolated enum ImageSimilarity {
     /// 이보다 작은 얼굴(줄인 사진 기준 짧은 변)은 비교에 쓰지 않음
     private static let minFacePixel: CGFloat = 48
 
-    /// 사진 데이터(첫 장)의 특징점. 읽지 못하거나 분석에 실패하면 nil
-    static func signature(data: Data) -> ImageSignature? {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    static func signatures(data: Data, sample: Bool) -> [ImageSignature] {
+        ImageBlockHash.frames(data: data, sample: sample) { src, i in
+            signature(source: src, index: i)
+        }
+    }
+
+    private static func signature(source src: CGImageSource, index: Int) -> ImageSignature? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,        // 사진의 방향 정보 반영
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
         ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary),
+        guard let image = CGImageSourceCreateThumbnailAtIndex(src, index, options as CFDictionary),
               let whole = featurePrint(image) else { return nil }
         return ImageSignature(revision: currentRevision, whole: whole,
                               face: largestFace(in: image).flatMap(featurePrint),
@@ -183,13 +187,13 @@ nonisolated enum ImageSimilarity {
 actor ImageSimilarityEngine {
     static let shared = ImageSimilarityEngine()
 
-    /// 분석할 수 없는 사진도 기억해 다시 시도하지 않음 (signature = nil)
+    /// 분석할 수 없는 사진은 빈 배열로 기억해 반복 계산하지 않는다.
     private final class Entry {
-        let signature: ImageSignature?
-        init(_ s: ImageSignature?) { signature = s }
+        let signatures: [ImageSignature]
+        init(_ s: [ImageSignature]) { signatures = s }
     }
     private let cache = NSCache<NSString, Entry>()
-    private var pending: [String: Task<ImageSignature?, Never>] = [:]
+    private var pending: [String: Task<[ImageSignature], Never>] = [:]
     /// 동시에 받아 분석하는 사진 수 (여러 장의 본문 사진 블러 해제 대기열 최소화)
     private let maxRunning = 6
     private var running = 0
@@ -198,20 +202,21 @@ actor ImageSimilarityEngine {
 
     private init() { cache.countLimit = 1000 }
 
-    /// 주소의 사진 특징점. data를 이미 갖고 있으면 다시 받지 않음. 받기에 실패하면 nil (다음에 다시 시도)
-    func signature(urlString: String, data: Data? = nil, priority: Int = 0) async -> ImageSignature? {
-        if let hit = cache.object(forKey: urlString as NSString) { return hit.signature }
-        if let task = pending[urlString] { return await task.value }
+    /// 주소와 검사 방식별로 공유한다. 다운로드가 실패한 경우에는 캐시하지 않는다.
+    func signatures(urlString: String, data: Data? = nil, priority: Int = 0, sample: Bool = false) async -> [ImageSignature] {
+        let key = (sample ? "five:" : "first:") + urlString
+        if let hit = cache.object(forKey: key as NSString) { return hit.signatures }
+        if let task = pending[key] { return await task.value }
         let task = Task(priority: priority > 0 ? .userInitiated : .medium) {
-            await self.compute(urlString: urlString, data: data, priority: priority)
+            await self.compute(key: key, sample: sample, urlString: urlString, data: data, priority: priority)
         }
-        pending[urlString] = task
+        pending[key] = task
         let result = await task.value
-        pending[urlString] = nil
+        pending[key] = nil
         return result
     }
 
-    private func compute(urlString: String, data: Data?, priority: Int) async -> ImageSignature? {
+    private func compute(key: String, sample: Bool, urlString: String, data: Data?, priority: Int) async -> [ImageSignature] {
         if running >= maxRunning {
             await withCheckedContinuation { cont in
                 waiters.append((priority: priority, cont: cont))
@@ -229,14 +234,14 @@ actor ImageSimilarityEngine {
                 waiters.remove(at: best).cont.resume()
             }
         }
-        if let hit = cache.object(forKey: urlString as NSString) { return hit.signature }
+        if let hit = cache.object(forKey: key as NSString) { return hit.signatures }
         var bytes = data
         if bytes == nil { bytes = await ImageBlockHash.downloadShared(urlString) }
-        guard let bytes else { return nil }
-        let result = await withCheckedContinuation { (c: CheckedContinuation<ImageSignature?, Never>) in
-            Self.queue.async { c.resume(returning: autoreleasepool { ImageSimilarity.signature(data: bytes) }) }
+        guard let bytes else { return [] }
+        let result = await withCheckedContinuation { (c: CheckedContinuation<[ImageSignature], Never>) in
+            Self.queue.async { c.resume(returning: autoreleasepool { ImageSimilarity.signatures(data: bytes, sample: sample) }) }
         }
-        cache.setObject(Entry(result), forKey: urlString as NSString)
+        cache.setObject(Entry(result), forKey: key as NSString)
         return result
     }
 }

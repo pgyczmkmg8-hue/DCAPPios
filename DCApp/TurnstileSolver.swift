@@ -152,7 +152,7 @@ enum Turnstile2Captcha {
             "json": "1"
         ]
         if !action.isEmpty { params["action"] = action }
-        if !cdata.isEmpty { params["cdata"] = cdata }
+        if !cdata.isEmpty { params["data"] = cdata }
         if !userAgent.isEmpty { params["userAgent"] = userAgent }
         guard let id = await inRequest(params) else { return nil }
         let deadline = Date().addingTimeInterval(timeout)
@@ -241,6 +241,7 @@ extension machuplugin001 {
         "{\"machuplugin001Turnstile\":\(turnstileActive ? "true" : "false")}"
     }
     static var turnstileScript: String { TurnstileSolverScript.script }
+    static var turnstileFrameScript: String { TurnstileFrameScript.script }
     static func handleTurnstileMessage(type: String, body: [String: Any], message: WKScriptMessage, model: WebViewModel) {
         Turnstile2Captcha.handleMessage(type: type, body: body, message: message, model: model)
     }
@@ -257,10 +258,100 @@ enum TurnstileSolverScript {
   if (isGall) { if (!/\/board\/(view|write|modify)\/?$/.test(location.pathname)) return; }
   else if (!/^\/(write|writemini|writepr|board|mini|person)\b/.test(location.pathname)) return;
   var early = window.__DCAPP_EARLY__ || {};
-  if (early.machuplugin001Turnstile !== true) return;
+  var solverOn = early.machuplugin001Turnstile === true;
+  window.__machuplugin001SolverOn = solverOn;
   window.machuplugin001TS = true;
 
   var seq = 0, widgets = {}, byClient = {};
+
+  // 댓글·글 등록을 실제로 시도했을 때만 처리: 먼저 체크박스 직접 클릭 → 실패 시 2captcha → 실패 시 사용자 직접 클릭
+  var solveWantedUntil = 0, directSeq = 0, directClickMs = 3500, origResetRef = null;
+  function clearDirect(rec) {
+    if (rec.directTimer) { clearTimeout(rec.directTimer); rec.directTimer = null; }
+    if (rec.directResend) { clearTimeout(rec.directResend); rec.directResend = null; }
+    if (rec.directResend2) { clearTimeout(rec.directResend2); rec.directResend2 = null; }
+  }
+  function tellFramesClick(id, ms) {
+    var msg = { type: '__machuplugin001DirectClick', id: id, ms: ms }, w = null;
+    try {
+      for (var i = 0; i < window.frames.length; i++) { w = window.frames[i]; try { w.postMessage(msg, '*'); } catch (e) {} }
+    } catch (e) {}
+    try {
+      document.querySelectorAll('iframe').forEach(function (f) { if (f.contentWindow && f.contentWindow !== w) { try { f.contentWindow.postMessage(msg, '*'); } catch (e) {} } });
+    } catch (e) {}
+  }
+  window.__machuplugin001MarkSubmit = function () { window.__machuplugin001TSIntent = Date.now(); };
+  function submitIntent() {
+    var t = Number(window.__machuplugin001TSIntent || 0);
+    return t > 0 && Date.now() - t < 30000;
+  }
+  function startDirectAttempt(rec) {
+    if (!rec || rec.directTimer || rec.solving || rec.solvedToken || rec.realResponse) return;
+    clearDirect(rec);
+    solveWantedUntil = 0;
+    var id = ++directSeq;
+    tellFramesClick(id, directClickMs);
+    rec.directResend = setTimeout(function () {
+      rec.directResend = null;
+      if (rec.directTimer && !rec.realResponse && !rec.solving && !rec.solvedToken) tellFramesClick(id, directClickMs);
+    }, 450);
+    rec.directResend2 = setTimeout(function () {
+      rec.directResend2 = null;
+      if (rec.directTimer && !rec.realResponse && !rec.solving && !rec.solvedToken) tellFramesClick(id, directClickMs);
+    }, 1000);
+    rec.directTimer = setTimeout(function () {
+      rec.directTimer = null;
+      if (rec.solving || rec.solvedToken || rec.realResponse) return;
+      scheduleFallback(rec);      // 직접 클릭이 통과하지 못하면 2captcha
+    }, directClickMs);
+  }
+  window.__machuplugin001RequestSolve = function () {
+    if (!solverOn) return false;
+    window.__machuplugin001TSIntent = Date.now();
+    var any = false;
+    for (var id in widgets) {
+      var w = widgets[id];
+      if (w && w.interactive && !w.solvedToken && !w.solving && !w.realResponse) { startDirectAttempt(w); any = true; }
+    }
+    solveWantedUntil = any ? 0 : Date.now() + 30000;
+    return any;
+  };
+  // 별도 WKWebView의 Cloudflare 체크에서 받은 토큰을 이 글쓰기 위젯에 적용
+  var pendingExternalToken = '';
+  function applyExternalToken(rec, token) {
+    rec.solvedToken = token;
+    rec.solvedAt = Date.now();
+    try {
+      var inp = (rec.container && rec.container.querySelector) ? rec.container.querySelector('input[name="cf-turnstile-response"]') : null;
+      if (!inp) inp = document.querySelector('input[name="cf-turnstile-response"]');
+      if (inp) { inp.value = token; rec.input = inp; }
+    } catch (e) {}
+    if (rec.origCallback) { try { rec.origCallback(token); } catch (e) {} }
+  }
+  window.__machuplugin001WriteTsState = function () {
+    var c = window._TS_WR_;
+    var needed = !!(c && Number(c.mode) === 2 && Number(c.wait) > 0 && document.querySelector('script[src*="turnstile_write"]'));
+    var inp = document.querySelector('#write input[name="cf-turnstile-response"], #write_wrap input[name="cf-turnstile-response"]');
+    var token = (inp && inp.value) || '';
+    var inter = false;
+    for (var id in widgets) {
+      var w = widgets[id];
+      if (w && w.interactive && !w.solvedToken && !w.realResponse) inter = true;
+    }
+    return { needed: needed, token: token, interactive: inter };
+  };
+  window.__machuplugin001UseExternalToken = function (token) {
+    token = String(token || '').trim();
+    if (!token) return false;
+    for (var id in widgets) {
+      var w = widgets[id];
+      if (!w || w.solvedToken || w.realResponse || w.solving) continue;
+      applyExternalToken(w, token);
+      return true;
+    }
+    pendingExternalToken = token;
+    return true;
+  };
 
   function tuneWait() {
     try { var c = window._TS_CMT_; if (c && Number(c.wait) > 0 && c.wait < 180000) c.wait = 180000; } catch (e) {}
@@ -286,6 +377,7 @@ enum TurnstileSolverScript {
 
   function postSolve(rec) {
     if (rec.solving || rec.solvedToken || !rec.sitekey) return;
+    clearDirect(rec);
     rec.solving = true;
     rec.clientId = 'mts' + (++seq);
     byClient[rec.clientId] = rec;
@@ -330,16 +422,24 @@ enum TurnstileSolverScript {
     Object.keys(opts).forEach(function (k) { ro[k] = opts[k]; });
     ro.callback = function (token) {
       if (rec.fallbackTimer) { clearTimeout(rec.fallbackTimer); rec.fallbackTimer = null; }
+      clearDirect(rec);
+      solveWantedUntil = 0;
       rec.realResponse = true;
       if (rec.solvedToken) return;
       if (rec.origCallback) { try { return rec.origCallback.apply(this, arguments); } catch (e) {} }
     };
     ro['before-interactive-callback'] = function () {
       rec.interactive = true;
-      scheduleFallback(rec);
-      // 원래 콜백은 부르지 않음: 체크박스/안내가 뜨지 않고 자동 클릭 또는 2captcha로 처리
+      // 체크박스가 떴다는 이유만으로 자동 시도/2captcha를 하지 않음.
+      // 등록을 누른 직후(제출 의도가 있을 때)나 등록 시 토큰을 읽을 때(getResponse)만 처리
+      if (solverOn && solveWantedUntil && Date.now() <= solveWantedUntil) startDirectAttempt(rec);
+      if (typeof opts['before-interactive-callback'] === 'function') { try { opts['before-interactive-callback'].apply(this, arguments); } catch (e) {} }
     };
     ro['error-callback'] = function () {
+      if (rec.directTimer) {
+        clearDirect(rec);
+        if (!rec.realResponse && !rec.solving && !rec.solvedToken && submitIntent()) scheduleFallback(rec);
+      }
       if (typeof opts['error-callback'] === 'function') { try { opts['error-callback'].apply(this, arguments); } catch (e) {} }
     };
     ro['expired-callback'] = function () {
@@ -349,6 +449,10 @@ enum TurnstileSolverScript {
     var id = origRender(container, ro);
     rec.id = id;
     if (id !== undefined && id !== null) widgets[id] = rec;
+    if (pendingExternalToken) {
+      var pt = pendingExternalToken; pendingExternalToken = '';
+      applyExternalToken(rec, pt);
+    }
     setTimeout(function () {
       try {
         rec.input = (container && container.querySelector) ? container.querySelector('input[name="cf-turnstile-response"]') : null;
@@ -366,7 +470,7 @@ enum TurnstileSolverScript {
         w.solvedToken = ''; w.solvedAt = 0;
         if (w.input) w.input.value = '';
       }
-      if (w.interactive && !w.solving && !w.realResponse) scheduleFallback(w);
+      if (solverOn && w.interactive && !w.solving && !w.realResponse && submitIntent()) startDirectAttempt(w);
     }
     try { return origGet ? (origGet(id) || '') : ''; } catch (e) { return ''; }
   }
@@ -375,6 +479,7 @@ enum TurnstileSolverScript {
     var w = widgets[id];
     if (w) {
       if (w.fallbackTimer) { clearTimeout(w.fallbackTimer); w.fallbackTimer = null; }
+      clearDirect(w);
       w.solvedToken = ''; w.solvedAt = 0; w.solving = false; w.interactive = false; w.realResponse = false;
       if (w.input) w.input.value = '';
       unhide(w);
@@ -389,9 +494,15 @@ enum TurnstileSolverScript {
     w.solving = false;
     if (w.realResponse) return true;
     if (!token) {
-      // 실패: 실제 체크박스를 다시 보여 사용자가 직접 누를 수 있게
+      // 2captcha도 실패: 확인 위젯을 새로 시작해 사용자가 직접 누를 수 있게
+      clearDirect(w);
+      w.solving = false;
       unhide(w);
-      w.interactive = true;
+      if (w.id !== null && origResetRef) {
+        try { resetWidget(w.id, origResetRef); } catch (e) {}
+      } else {
+        w.interactive = true;
+      }
       return true;
     }
     w.solvedToken = String(token);
@@ -414,6 +525,7 @@ enum TurnstileSolverScript {
     var origGet = typeof ts.getResponse === 'function' ? ts.getResponse.bind(ts) : null;
     var origReset = typeof ts.reset === 'function' ? ts.reset.bind(ts) : null;
     var origRemove = typeof ts.remove === 'function' ? ts.remove.bind(ts) : null;
+    origResetRef = origReset;
     try {
       ts.render = function (container, opts) { return hookRender(ts, origRender, container, opts); };
       ts.getResponse = function (id) { return getToken(ts, origGet, id); };
@@ -437,11 +549,54 @@ enum TurnstileSolverScript {
 })();
 """#
 }
+enum TurnstileFrameScript {
+    /// Cloudflare 체크박스 iframe 안에서 부모의 요청을 받았을 때만 체크박스를 직접 눌러 봄
+    static let script = #"""
+(function () {
+  'use strict';
+  var host = (location.hostname || '').toLowerCase();
+  if (!/(^|\.)challenges\.cloudflare\.com$/.test(host)) return;
+  if (window.__machuplugin001Frame) return;
+  window.__machuplugin001Frame = true;
+  var lastId = 0, timer = null;
+  function clickBox() {
+    var el = document.querySelector('label.ctp-checkbox-label, .ctp-checkbox-label, input[type="checkbox"], [role="checkbox"]');
+    if (!el) return false;
+    try { el.click(); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+    return true;
+  }
+  function stop() { if (timer) { clearInterval(timer); timer = null; } }
+  function start(id, ms) {
+    if (id === lastId) return;      // 같은 시도에 대한 재전송은 한 번만
+    lastId = id;
+    stop();
+    var until = Date.now() + ms;
+    if (clickBox()) return;
+    timer = setInterval(function () {
+      if (Date.now() > until) { stop(); return; }
+      if (clickBox()) stop();
+    }, 200);
+  }
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!d || d.type !== '__machuplugin001DirectClick') return;
+    try {
+      for (var i = 0; i < window.frames.length; i++) window.frames[i].postMessage(d, '*');
+    } catch (x) {}
+    if (e.source !== window.parent) return;
+    start(Number(d.id) || 0, Number(d.ms) || 3500);
+  });
+})();
+"""#
+}
+
 struct machuplugin001SettingsSection: View {
     @AppStorage("machuplugin001OCR", store: Profile.defaults) private var ocrOn = true
     @AppStorage("machuplugin001OCRModel", store: Profile.defaults) private var ocrModel = "auto"
     @AppStorage("machuplugin001OCRMinLen", store: Profile.defaults) private var minLen = 1
     @AppStorage("machuplugin001OCRMaxLen", store: Profile.defaults) private var maxLen = 8
+    @AppStorage("machuplugin001OCRRetrySeconds", store: Profile.defaults) private var retrySeconds = 3
     @State private var tsLabel = "키 없음"
 
     var body: some View {
@@ -457,11 +612,12 @@ struct machuplugin001SettingsSection: View {
                     .onChangeCompat(of: minLen) { _, v in if maxLen < v { maxLen = v } }
                 Stepper("자동 입력 최대 \(maxLen)자", value: $maxLen, in: 1...8)
                     .onChangeCompat(of: maxLen) { _, v in if minLen > v { minLen = v } }
+                Stepper("두 모델 재검증 \(retrySeconds)초", value: $retrySeconds, in: 1...20)
             }
         } header: {
             Text("캡챠 OCR")
         } footer: {
-            Text("댓글·글쓰기 화면에 코드 그림이 나오면 기기 안 OCR로 읽어 자동으로 입력해요. 글자가 비슷해 잘못 읽을 수 있으니 등록 전에 확인해 주세요. 자동은 Apple Vision과 PaddleOCR 결과를 함께 비교해요. 글자 수 범위의 코드만 자동 입력하고, 벗어나면 직접 입력해 주세요.")
+            Text("댓글·글쓰기 화면에 코드 그림이 나오면 기기 안 OCR로 읽어 자동으로 입력해요. 글자가 비슷해 잘못 읽을 수 있으니 등록 전에 확인해 주세요. 자동은 Apple Vision과 PaddleOCR을 동시에 돌려 결과가 같을 때까지 설정한 시간 동안 재검증해요. 글자 수 범위의 코드만 자동 입력하고, 벗어나면 직접 입력해 주세요. 코드 길이가 길수록 인식률이 저하될 수 있어요.")
         }
 
         Section {

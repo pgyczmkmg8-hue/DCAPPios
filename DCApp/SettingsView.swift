@@ -472,6 +472,7 @@ struct DetailSettingsView: View {
     @AppStorage("homeRankOnly", store: Profile.defaults) private var homeRankOnly = true
     @AppStorage("hideDory", store: Profile.defaults) private var hideDory = true
     @AppStorage("hideImgCommentButton", store: Profile.defaults) private var hideImgCommentButton = false
+    @AppStorage("hideOriginalAttachments", store: Profile.defaults) private var hideOriginalAttachments = false
     @AppStorage("showImgNumber", store: Profile.defaults) private var showImgNumber = true
     @AppStorage("deferPostImages", store: Profile.defaults) private var deferPostImages = false
     @AppStorage(BackgroundAudio.key, store: Profile.defaults) private var mixAudio = false
@@ -526,6 +527,10 @@ struct DetailSettingsView: View {
                     }
                 Toggle("본문 사진의 댓글 버튼 숨기기", isOn: $hideImgCommentButton)
                     .onChangeCompat(of: hideImgCommentButton) { _, _ in
+                        NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
+                    }
+                Toggle("원본 첨부파일 숨기기", isOn: $hideOriginalAttachments)
+                    .onChangeCompat(of: hideOriginalAttachments) { _, _ in
                         NotificationCenter.default.post(name: DC.filtersChanged, object: nil)
                     }
                 Toggle("본문 사진의 순서 번호 보기", isOn: $showImgNumber)
@@ -795,6 +800,12 @@ struct BlockedImagesView: View {
                 }
             } footer: {
                 Text("글 속에서 차단한 사진만 여기서 고른 방식으로 가려져요. 가려진 사진을 짧게 누르면 잠깐 보이고, 길게 누르면 차단을 풀 수 있어요. 같은 사진을 다른 이름으로 다시 올려도 찾아서 가려요.\n비슷하게 생긴 사진까지 가리는 '유사 이미지 차단'은 설정 → 실험적 기능에 있어요.")
+            }
+
+            Section {
+                Toggle("움짤 빠른 검사 (5프레임)", isOn: $filters.settings.sampleAnimatedImages)
+            } footer: {
+                Text("켜면 첫 장, ¼, ½, ¾ 지점과 마지막 장을 검사해요. 끄면 기존처럼 첫 장만 검사해요. 여러 장을 검사하면 데이터와 배터리를 더 쓸 수 있어요.")
             }
 
             Section {
@@ -1199,7 +1210,7 @@ struct AnonInfoView: View {
             } header: {
                 Text("모든 갤러리")
             } footer: {
-                Text("갤러리별 설정이 없는 갤러리에서 쓰는 값이에요. 로그아웃 상태에서 댓글·글쓰기 칸에 자동으로 채워요. 비밀번호는 이 기기 키체인에 암호화해서 보관해요.")
+                Text("갤러리별 설정, 마지막 사용 닉네임, 갤러리 기본 닉네임이 없을 때 공통 닉네임을 써요. 비밀번호는 이 기기 키체인에 암호화해서 보관해요.")
             }
             Section {
                 ForEach(galleries, id: \.self) { g in
@@ -1208,7 +1219,7 @@ struct AnonInfoView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(name(g))
-                            Text(AnonStore.galleryNick(g).isEmpty ? "닉네임: 공통 설정 따름" : "닉네임: \(AnonStore.galleryNick(g))")
+                            Text(AnonStore.galleryNick(g).isEmpty ? "닉네임 자동 선택" : "닉네임: \(AnonStore.galleryNick(g))")
                                 .font(fonts.styleFont(.caption)).foregroundStyle(.secondary)
                         }
                     }
@@ -1234,7 +1245,7 @@ struct AnonInfoView: View {
             } header: {
                 Text("갤러리별")
             } footer: {
-                Text("갤러리별 설정이 있으면 그 갤러리에서는 공통 설정보다 먼저 써요. 글쓰기·댓글 칸에서 닉네임이나 비밀번호를 바꾸면 그 갤러리 설정이 자동으로 만들어지고 갱신돼요.")
+                Text("여기서 지정한 닉네임을 먼저 써요. 지정하지 않으면 글이나 댓글을 등록할 때 쓴 닉네임을 갤러리별로 기억해요. 닉네임을 비워서 등록하면 갤러리 기본 닉네임으로 돌아가요.")
             }
         }
         .navigationTitle("유동 닉네임·비밀번호")
@@ -1258,12 +1269,12 @@ struct AnonGalleryEditView: View {
     var body: some View {
         Form {
             Section {
-                TextField("닉네임 (비우면 공통 설정)", text: $nick)
+                TextField("닉네임 (비우면 자동 선택)", text: $nick)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField("비밀번호 (비우면 공통 설정)", text: $password)
             } footer: {
-                Text("\(title) (\(galleryID)) 갤러리에서만 쓰는 값이에요. 비워 둔 칸은 모든 갤러리 설정을 따라요.")
+                Text("\(title) (\(galleryID)) 갤러리에서만 쓰는 값이에요. 닉네임을 비우면 마지막으로 쓴 닉네임이나 갤러리 기본 닉네임을 써요.")
             }
         }
         .navigationTitle(title)
@@ -1631,6 +1642,7 @@ struct ThemeSettingsView: View {
 /// 설정 → 실험적 기능. 저장하는 키·기본값은 예전 그대로이고 자리만 모음
 struct ExperimentalSettingsView: View {
     @AppStorage(PCWrite.key, store: Profile.defaults) private var pcWrite = false
+    @AppStorage(PCWrite.autoTapKey, store: Profile.defaults) private var pcWriteAutoTap = false
     @AppStorage(DuoStatusBar.verticalKey, store: Profile.defaults) private var duoVerticalStatus = false
     @ObservedObject private var filters = FilterStore.shared
     @AppStorage(ControlBarItem.fanKey, store: Profile.defaults) private var fanBar = false
@@ -1665,8 +1677,16 @@ struct ExperimentalSettingsView: View {
                 Toggle(isOn: $pcWrite) {
                     Label("PC 글쓰기 (실험)", systemImage: "desktopcomputer")
                 }
+                if pcWrite {
+                    Toggle(isOn: $pcWriteAutoTap) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("등록 버튼 자동 누르기 (실험)")
+                            Text("터치로 보이는 탭을 보내 자동 등록을 시도해요").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
             } footer: {
-                Text("요청 거부 대응 · 오류 시 자동으로 꺼짐")
+                Text("요청 거부 대응 · 오류 시 자동으로 꺼짐. 등록 버튼 자동 누르기는 iOS 내부 터치 경로를 쓰는 실험이라 기기·iOS 버전에 따라 동작하지 않거나 거절될 수 있어요. 꺼 두면 보안 확인만 자동으로 하고 마지막 등록은 직접 누르면 돼요.")
             }
 
             if DuoStatusBar.isAvailable {      // 아이폰 듀오에서만

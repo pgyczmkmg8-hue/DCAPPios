@@ -9,6 +9,10 @@ nonisolated enum IPBlock {
         guard !m.isEmpty, !blocksVPN(m) else { return false }
         // 글·댓글·추천을 함께 나열하는 디시 안내는 추천 단독 오류보다 먼저 판별한다.
         if m.hasPrefix("[통신사 ip 제한]") || m.hasPrefix("[통신사ip 제한]") { return true }
+        // "[비회원 제한] … 통신사 IP(LTE, 5G 연결)는 글, 댓글 쓰기와 추천이 불가능합니다": '추천'이 함께 적혀 있어도 글·댓글 차단임
+        if m.range(of: "통신사 ?(ip|아이피)", options: .regularExpression) != nil, !m.contains("등록 응답이 없어요"),
+           ["쓰기", "댓글", "작성", "등록"].contains(where: { m.contains($0) }),
+           ["불가", "제한", "차단", "금지", "할 수 없", "쓸 수 없"].contains(where: { m.contains($0) }) { return true }
         let other = ["추천", "금지어", "금칙어", "너무 많은 요청", "등록 응답이 없어요",
                      "차단 등록", "차단 해제", "차단이 해제", "차단을 해제", "차단하시", "차단할"]      // 앱의 안내, 사용자가 직접 하는 차단
         guard !other.contains(where: { m.contains($0) }) else { return false }

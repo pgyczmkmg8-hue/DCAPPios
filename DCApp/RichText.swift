@@ -321,6 +321,8 @@ final class GuideTextView: UITextView {
     var guide: String?
     /// 커서가 들어가 편집 중이면 true (안내 숨김)
     var editingNow = false { didSet { refreshGuide() } }
+    /// 클립보드에 이미지가 있을 때 본문 사진 첨부 파이프라인으로 넘김 (처리했으면 true, 텍스트 전용이면 false → 기본 붙여넣기)
+    var onPaste: (() -> Bool)?
 
     init() {
         super.init(frame: .zero, textContainer: nil)
@@ -330,6 +332,19 @@ final class GuideTextView: UITextView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         setupGuide()
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) {
+            if super.canPerformAction(action, withSender: sender) { return true }
+            return isEditable && PasteboardImageReader.hasImage()
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if let onPaste, onPaste() { return }
+        super.paste(sender)
     }
 
     private func setupGuide() {
@@ -391,6 +406,11 @@ struct RichTextView: UIViewRepresentable {
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // 사진 칸을 끌어다 놓을 때 글자 칸이 가로채지 않게 (놓기는 바깥 칸이 받음)
         tv.interactions.filter { $0 is UIDropInteraction }.forEach { tv.removeInteraction($0) }
+        let id = blockID
+        tv.onPaste = { [weak session, weak tv] in
+            guard let session, let tv else { return false }
+            return session.pasteFromClipboard(in: tv, blockID: id)
+        }
         session.register(tv, for: blockID)
         tv.refreshGuide()
         return tv
@@ -414,14 +434,35 @@ struct RichTextView: UIViewRepresentable {
         }
         session.register(tv, for: blockID)
         if let g = tv as? GuideTextView {
+            let id = blockID
+            g.onPaste = { [weak session, weak g] in
+                guard let session, let g else { return false }
+                return session.pasteFromClipboard(in: g, blockID: id)
+            }
             g.guide = guide
             g.refreshGuide()
         }
         if session.focusRequest == blockID {
+            let offset = session.focusOffset
+            let fmt = session.format
             DispatchQueue.main.async {
-                tv.becomeFirstResponder()
-                tv.selectedRange = NSRange(location: tv.attributedText.length, length: 0)
+                guard session.focusRequest == blockID else { return }
                 session.focusRequest = nil
+                session.focusOffset = nil
+                let applyFocus = {
+                    tv.typingAttributes = RichText.attributes(for: fmt)
+                    if !tv.isFirstResponder { tv.becomeFirstResponder() }
+                    let len = tv.attributedText.length
+                    let loc = min(max(0, offset ?? len), len)
+                    tv.selectedRange = NSRange(location: loc, length: 0)
+                    tv.typingAttributes = RichText.attributes(for: fmt)
+                    session.format = fmt
+                    Coordinator.revealCaret(tv, after: [0.05, 0.25])
+                }
+                applyFocus()
+                if tv.window == nil || !tv.isFirstResponder {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { applyFocus() }
+                }
             }
         }
     }

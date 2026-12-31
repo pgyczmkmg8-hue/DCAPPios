@@ -140,6 +140,7 @@ enum DCSession {
 enum AnonStore {
     private static let nickKey = "anonNick"
     private static let galleryNickKey = "anonNickByGallery"
+    private static let lastNickKey = "anonLastNickByGallery"
     private static let service = "DCApp.dcinside.anon" + Profile.keychainSuffix
     private static let account = "password"
 
@@ -202,10 +203,23 @@ enum AnonStore {
         writeKeychain("\(account)#\(gid(g))", "")
     }
 
-    /// 갤러리별 설정이 있으면 그것, 없으면 공통 설정
-    static func nick(for g: String?) -> String {
-        if let g, let n = galleryNicks[gid(g)], !n.isEmpty { return n }
-        return nick
+    // 설정의 기존 ID 규칙은 유지하되, 사용 기록은 일반·미니(mi$)·인물(pr$)을 구분한다.
+    static func preferredNick(for gallery: String) -> String? {
+        let rule = galleryNick(gallery).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rule.isEmpty { return rule }
+        return Profile.defaults.dictionary(forKey: lastNickKey)?[gallery] as? String
+    }
+
+    static func rememberNick(_ value: String, for gallery: String) {
+        guard !gid(gallery).isEmpty else { return }
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 설정값 자체가 사용 기록으로 남으면 규칙을 삭제해도 같은 이름이 다시 나타난다.
+        if !name.isEmpty && !galleryNick(gallery).isEmpty { return }
+        var last = Profile.defaults.dictionary(forKey: lastNickKey) as? [String: String] ?? [:]
+        let next = name.isEmpty ? nil : name
+        guard last[gallery] != next else { return }
+        last[gallery] = next
+        Profile.defaults.set(last, forKey: lastNickKey)
     }
 
     static func password(for g: String?) -> String {
@@ -216,20 +230,19 @@ enum AnonStore {
         return password
     }
 
-    /// 글쓰기·댓글 도구에서 바꾼 값 → 그 갤러리 설정 갱신 (닉네임이 잠겨 있으면 닉네임은 건드리지 않음)
-    static func update(gallery g: String?, nick n: String?, password p: String) {
-        guard let g, !g.isEmpty else {
-            if let n { nick = n }
-            password = p
-            return
-        }
-        setGallery(g, nick: n ?? galleryNick(g), password: p)
+    /// 입력 중에는 비밀번호만 갱신한다. 닉네임 설정은 설정 화면에서만 바꾼다.
+    static func updatePassword(_ p: String, for g: String?) {
+        guard let g, !g.isEmpty else { password = p; return }
+        setGallery(g, nick: galleryNick(g), password: p)
     }
 
     /// 페이지 스크립트에 넘길 갤러리별 값
     static var galleryScriptValue: [String: [String: String]] {
         var out: [String: [String: String]] = [:]
         for g in galleryIDs { out[g] = ["nick": galleryNick(g), "pw": galleryPassword(g)] }
+        for (key, name) in Profile.defaults.dictionary(forKey: lastNickKey) as? [String: String] ?? [:] {
+            out[key, default: [:]]["lastNick"] = name
+        }
         return out
     }
 }

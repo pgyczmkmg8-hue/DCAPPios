@@ -78,6 +78,16 @@ final class AppRouter: ObservableObject {
         mainBrowser = WebViewModel(url: DC.home)
         detailBrowser = WebViewModel(url: URL(string: "about:blank")!)
         detailBrowser.isDetailPane = true
+        detailBrowser.alarmListSource = mainBrowser
+        // 수신은 목록 한 곳에만 전달한다. 글·댓글로 이동하는 open은 사용자가 누를 때만 호출한다.
+        AlarmStore.shared.arrived
+            .sink { [weak self] items in
+                Task { @MainActor [weak self] in
+                    guard let self, let list = self.alarmListBrowser else { return }
+                    await list.highlightAlarmRows(items)
+                }
+            }
+            .store(in: &syncBag)
         detailBrowser.onSubmissionSuccess = { [weak self] in
             guard let self, self.splitActive else { return }
             self.mainBrowser.refreshSplitList()
@@ -302,6 +312,13 @@ final class AppRouter: ObservableObject {
     }
 
     private var suppressDetailClearUntil: Date? = nil
+
+    private var alarmListBrowser: WebViewModel? {
+        // 접기 미리보기 동안에는 splitActive가 true여도 primaryBrowser가 오른쪽 글일 수 있다.
+        guard !foldPreview, !isGallogFullScreen, !mainManageLogFull, !detailManageLogFull else { return nil }
+        if splitActive { return mainBrowser.isSplitListPane ? mainBrowser : nil }
+        return primaryBrowser
+    }
 
     func open(_ url: URL) {
         sheet = nil
@@ -634,9 +651,6 @@ struct RootView: View {
         Profile.defaults.set(true, forKey: key)
         showSwipeNotice = true
     }
-    /// 앱 사용 중 새 디시 알림 배너
-    @ObservedObject private var alarms = AlarmStore.shared
-    @State private var bannerTask: Task<Void, Never>?
     /// 듀오 오른쪽 빈 줄 (상단바가 그 줄까지 늘어나지 않게 위쪽을 바탕색으로 덮음)
     @ObservedObject private var sideColumn = SideColumnLayout.shared
     @AppStorage("compactTopRatio", store: Profile.defaults) private var topRatio = 0.34
@@ -703,11 +717,6 @@ struct RootView: View {
             .flatMap(\.windows)
             .filter { $0.windowLevel == .normal && !$0.isHidden }
             .map(\.safeAreaInsets.bottom).max() ?? 0
-    }
-
-    private func closeBanner() {
-        bannerTask?.cancel()
-        AlarmStore.shared.incoming = nil
     }
 
     /// 한손 모드에서 비워둘 위쪽 높이 (상태바 포함)
@@ -866,19 +875,8 @@ struct RootView: View {
             if let url = DCNotify.pendingURL { DCNotify.pendingURL = nil; router.open(url) }   // 알림을 눌러서 켠 경우
         }
         .overlay(alignment: .top) {
-            if let inc = alarms.incoming {
-                AlarmBanner(item: inc.item, more: inc.more, onTap: {
-                    AlarmStore.shared.markRead(inc.item)
-                    if inc.item.type != "G" { AlarmStore.shared.markRead(galleryID: inc.item.galleryID, postNo: inc.item.postNo) }   // 갤로그 알림은 글이 아니라서 글 읽음과 섞지 않음
-                    router.open(inc.item.url)
-                    closeBanner()
-                }, onClose: closeBanner)
-                .padding(.top, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .id(inc.item.id)
-            }
+            AlarmBannerOverlay(onOpen: router.open)
         }
-        .animation(.spring(duration: 0.35), value: alarms.incoming?.item.id)
         .onChangeCompat(of: themeRaw) { _, _ in StatusBarStyler.applySoon() }          // 테마를 바꾸면 상태바 글씨 색도
         .onChangeCompat(of: systemScheme) { _, v in
             DarkMode.systemChanged(dark: v == .dark)
@@ -886,16 +884,6 @@ struct RootView: View {
         }      // 다크 모드 전환 (테마 색이 바뀔 수 있음)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             StatusBarStyler.apply()
-        }
-        .onChangeCompat(of: alarms.incoming?.item.id) { _, newID in
-            // 4초 뒤 자동으로 닫힘
-            bannerTask?.cancel()
-            guard newID != nil else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            bannerTask = Task {
-                try? await Task.sleep(for: .seconds(4))
-                if !Task.isCancelled { closeBanner() }
-            }
         }
         .task {
             if !tutorialSeen {

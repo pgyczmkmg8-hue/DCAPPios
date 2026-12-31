@@ -298,19 +298,33 @@ final class AppTunnelManager: ObservableObject {
     // MARK: 네트워크 전환 (셀룰러 ↔ Wi-Fi)
 
     /// WebKit은 이미 맺은 HTTP/2·QUIC 연결을 전환 뒤에도 계속 쓸 수 있음 → 통신사 IP로 막힌 뒤 Wi-Fi로 바꿔도 옛 IP로 나감.
-    /// IP로 막힌 적이 있고 그 뒤(또는 그 전)에 네트워크가 바뀐 경우에만, 다음에 글·댓글을 쓰기 직전에 한 번 새로 맺음
+    /// 셀룰러에서 벗어났거나, IP로 막힌 적이 있고 네트워크가 바뀐 경우 다음에 글·댓글을 쓰기 직전에 한 번 새로 맺음
     private var networkKind: String?
     private var networkChanged = false
     private var ipBlockSeen = false
     private var refreshTask: Task<Void, Never>?
-    var needsFreshConnection: Bool { networkChanged && ipBlockSeen && !ATNIsTunnelRunning() }
+    /// 셀룰러 → 다른 네트워크. 차단 안내를 알아보지 못했더라도 통신사 IP 연결은 남기지 않음
+    private var leftCellular = false
+    private var blockRefreshAt = Date.distantPast
+    var needsFreshConnection: Bool { (leftCellular || (networkChanged && ipBlockSeen)) && !ATNIsTunnelRunning() }
 
     func noteIPBlock() { ipBlockSeen = true }
 
     func noteNetwork(_ kind: String) {
         guard kind != "offline", kind != networkKind else { return }
         if networkKind != nil { networkChanged = true }
+        leftCellular = kind != "cell" && (leftCellular || networkKind == "cell")
         networkKind = kind
+    }
+
+    /// Wi-Fi인데 통신사 IP로 막힘 → 옛 셀룰러 연결일 수 있으니 새로 맺게 표시.
+    /// 휴대폰 핫스팟처럼 정말 통신사 IP인 Wi-Fi도 있어 2분에 한 번만 (또 막히면 false → VPN 안내로)
+    func retryOnFreshConnection() -> Bool {
+        guard networkKind == "wifi", !ATNIsTunnelRunning(), Date().timeIntervalSince(blockRefreshAt) > 120 else { return false }
+        blockRefreshAt = Date()
+        networkChanged = true
+        ipBlockSeen = true
+        return true
     }
 
     /// 옛 연결을 끊고 새로 맺음. 다른 화면이 보내거나 불러오는 중이면(idle이 false) 끊지 않고 다음 기회로 미룸. 실제로 새로 맺었으면 true
@@ -318,20 +332,27 @@ final class AppTunnelManager: ObservableObject {
         if let refreshTask { await refreshTask.value; return true }
         guard needsFreshConnection else { return false }
         await resetTask?.value
-        for _ in 0..<10 {
+        for _ in 0..<30 {
             if sends.isEmpty, releaseTask == nil, idle() { break }
             try? await Task.sleep(for: .milliseconds(150))
         }
         if let refreshTask { await refreshTask.value; return true }
         guard needsFreshConnection, sends.isEmpty, releaseTask == nil, idle() else { return false }
+        let was = (networkChanged, ipBlockSeen, leftCellular)
         networkChanged = false
         ipBlockSeen = false
+        leftCellular = false
         var ok = false
         let task = Task { @MainActor in ok = await restartNetworkProcess() }
         refreshTask = task
         resetTask = task      // VPN을 켜고 끄는 쪽도 이것이 끝난 다음에
         await task.value
         refreshTask = nil
+        if !ok {      // 새로 맺지 못함 → 다음에 다시
+            networkChanged = networkChanged || was.0
+            ipBlockSeen = ipBlockSeen || was.1
+            leftCellular = leftCellular || (was.2 && networkKind != "cell")
+        }
         return ok
     }
 

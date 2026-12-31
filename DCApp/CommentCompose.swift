@@ -1,6 +1,72 @@
 import SwiftUI
 import Combine
 
+/// 지정 닉네임은 같은 글자를 직접 입력한 일반 닉네임과 전송 방식이 다르다.
+struct AnonNickname {
+    let designated: String
+    let locked: Bool
+    private let galleryKey: String?
+    var editing: Bool
+    var text: String
+
+    init(info: [String: Any] = [:], gallery: String? = nil) {
+        let anon = info["anon"] as? Bool == true
+        designated = anon ? (info["galleryNick"] as? String ?? "") : ""
+        locked = designated.isEmpty && info["nickLocked"] as? Bool == true
+        galleryKey = anon && !locked && info["mode"] as? String != "modify" ? gallery : nil
+        let preferred = galleryKey.flatMap { AnonStore.preferredNick(for: $0) }
+        editing = designated.isEmpty || preferred != nil
+        if let preferred {
+            text = preferred
+        } else if !editing || !anon {
+            text = ""
+        } else {
+            // 지정 닉네임이 없는 갤러리만 공통 설정을 사용한다. 잠긴 칸·글 수정은 원본 우선.
+            let original = info["nick"] as? String ?? ""
+            let common = AnonStore.nick
+            text = galleryKey == nil && !original.isEmpty ? original : (common.isEmpty ? "ㅇㅇ" : common)
+        }
+    }
+
+    var usesGallery: Bool {
+        !designated.isEmpty && (!editing || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+    var value: String { usesGallery ? designated : text }
+    func rememberAfterSuccess() {
+        guard let galleryKey else { return }
+        AnonStore.rememberNick(usesGallery ? "" : text, for: galleryKey)
+    }
+}
+
+struct AnonNicknameField: View {
+    @Binding var nickname: AnonNickname
+    let focusInput: () -> Void
+
+    var body: some View {
+        if nickname.editing {
+            TextField("닉네임", text: $nickname.text)
+                .disabled(nickname.locked)
+                .opacity(nickname.locked ? 0.6 : 1)
+        } else {
+            HStack(spacing: 4) {
+                Text(nickname.designated).lineLimit(1)
+                Spacer(minLength: 0)
+                Button {
+                    nickname.editing = true
+                    DispatchQueue.main.async { focusInput() }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("지정 닉네임 대신 직접 입력")
+            }
+        }
+    }
+}
+
 /// 앱 댓글 입력창에서 쓰는 내용 (등록은 디시 댓글 양식에 채워서 디시 페이지가 처리)
 @MainActor
 final class CommentComposeSession: ObservableObject, Identifiable {
@@ -11,17 +77,23 @@ final class CommentComposeSession: ObservableObject, Identifiable {
     /// 대댓글 대상 댓글 번호 (페이지가 다시 불려온 뒤 답글 칸을 다시 찾을 때 씀)
     let replyCh: String
     let anon: Bool
-    let nickLocked: Bool
     @Published var hasCode = false
     @Published var codeImage: UIImage?
     /// 코드 입력칸에 회색으로 보이는 안내 (디시 페이지의 안내 문구, 예: 코드 3자리 입력)
     @Published var codePlaceholder = "코드 입력"
+    var codeMaxLength = 0
+    var codeExpectedLength: Int? {
+        CaptchaOCR.expectedLength(from: codePlaceholder) ?? ((codeMaxLength >= 1 && codeMaxLength <= 8) ? codeMaxLength : nil)
+    }
 
     @Published var text: String
-    @Published var nick: String
+    @Published var nickname: AnonNickname
     @Published var pw: String
     @Published var code = ""
     @Published var sending = false
+    /// 등록을 눌렀는데 보안 코드를 요구해 OCR로 채운 뒤 자동으로 다시 등록할지 (한 번만)
+    var autoSubmitAfterCode = false
+    var autoCodeTried = false
     /// 등록 중에 다른 글로 감 → 남은 전송 단계를 이어 하지 않음
     var leftPage = false
     /// 앱이 보내고 있는 등록 번호 (nil이면 아직 보내기 전이거나 끝남)
@@ -36,15 +108,13 @@ final class CommentComposeSession: ObservableObject, Identifiable {
         replyNick = info["replyNick"] as? String ?? ""
         replyCh = info["ch"] as? String ?? ""
         anon = info["anon"] as? Bool ?? false
-        nickLocked = info["nickLocked"] as? Bool ?? false
         hasCode = info["code"] as? Bool ?? false
         if let ph = info["codePh"] as? String, !ph.isEmpty { codePlaceholder = ph }
+        codeMaxLength = (info["codeLen"] as? NSNumber)?.intValue ?? 0
         codeImage = Self.codeImage(from: info["codeImg"] as? String)
         text = info["text"] as? String ?? ""
-        let pageNick = info["nick"] as? String ?? ""
         let pagePw = info["pw"] as? String ?? ""
-        let saved = AnonStore.nick(for: gallery)
-        nick = !pageNick.isEmpty ? pageNick : (saved.isEmpty ? "ㅇㅇ" : saved)
+        nickname = AnonNickname(info: info, gallery: gallery)
         pw = !pagePw.isEmpty ? pagePw : AnonStore.password(for: gallery)
     }
 
@@ -203,10 +273,8 @@ private struct CommentComposer: View {
             }
             if session.anon {
                 HStack(spacing: 8) {
-                    TextField("닉네임", text: $session.nick)
+                    AnonNicknameField(nickname: $session.nickname) { textFocus = false; focus = .nick }
                         .focused($focus, equals: .nick)
-                        .disabled(session.nickLocked)
-                        .opacity(session.nickLocked ? 0.6 : 1)
                         .fieldBox()
                     SecureField("비밀번호", text: $session.pw)
                         .focused($focus, equals: .pw)

@@ -70,7 +70,7 @@ final class AlarmStore: ObservableObject {
     @Published var incoming: (item: AlarmItem, more: Int)?
     static let bannerKey = "alarmBanner"
     static var bannerEnabled: Bool { Profile.defaults.object(forKey: bannerKey) as? Bool ?? true }
-    /// 새 알림이 온 글이 보고 있는 목록에 있으면 갱신·강조 (WebViewModel이 받음)
+    /// 새 알림이 온 글이 보고 있는 목록에 있으면 갱신·강조 (AppRouter가 목록 화면을 선택)
     static let listRefreshKey = "alarmListRefresh"
     static var listRefreshEnabled: Bool { Profile.defaults.object(forKey: listRefreshKey) as? Bool ?? true }
     /// 처음 들어온 알림만 보냄 (이미 있는 알림은 다시 보내지 않음)
@@ -239,6 +239,37 @@ struct AlarmsList: View {
     }
 }
 
+
+/// 배너의 표시·해제와 애니메이션이 양쪽 브라우저를 감싼 RootView까지 갱신하지 않게 분리한다.
+struct AlarmBannerOverlay: View {
+    @ObservedObject private var alarms = AlarmStore.shared
+    let onOpen: (URL) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let inc = alarms.incoming {
+                AlarmBanner(item: inc.item, more: inc.more, onTap: {
+                    alarms.markRead(inc.item)
+                    if inc.item.type != "G" {
+                        alarms.markRead(galleryID: inc.item.galleryID, postNo: inc.item.postNo)
+                    }
+                    onOpen(inc.item.url)
+                    alarms.incoming = nil
+                }, onClose: { alarms.incoming = nil })
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .id(inc.item.id)
+            }
+        }
+        .animation(.spring(duration: 0.35), value: alarms.incoming?.item.id)
+        .task(id: alarms.incoming?.item.id) {
+            guard let id = alarms.incoming?.item.id else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled, alarms.incoming?.item.id == id { alarms.incoming = nil }
+        }
+    }
+}
 
 /// 앱 사용 중 새 알림이 오면 화면 위에 잠깐 뜨는 배너 (누르면 그 글로, 위로 밀면 닫힘)
 struct AlarmBanner: View {

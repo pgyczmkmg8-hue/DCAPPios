@@ -227,6 +227,7 @@ struct FilterSettings: Codable {
     var imageBlockStyle: ImageBlockStyle = .blur
     /// 유사 이미지 차단 (실험적 기능, 기본 꺼짐): 차단한 사진과 얼굴·구도가 비슷한 사진도 가림
     var similarImages = false
+    var sampleAnimatedImages = false
     var similarLevel: SimilarImageLevel = .normal
     /// 사용자가 차단을 풀어 유사 이미지 비교에서 빼는 사진 키
     var similarAllowed: [String] = []
@@ -261,6 +262,7 @@ struct FilterSettings: Codable {
         advancedRules = FilterSettings.migrateAdvanced(try c.decodeIfPresent([AdvancedBlockRule].self, forKey: .advancedRules) ?? [])
         images = try c.decodeIfPresent([BlockedImage].self, forKey: .images) ?? []
         imageBlockStyle = try c.decodeIfPresent(ImageBlockStyle.self, forKey: .imageBlockStyle) ?? .blur
+        sampleAnimatedImages = try c.decodeIfPresent(Bool.self, forKey: .sampleAnimatedImages) ?? false
         similarImages = try c.decodeIfPresent(Bool.self, forKey: .similarImages) ?? false
         similarLevel = (try? c.decodeIfPresent(SimilarImageLevel.self, forKey: .similarLevel)) ?? .normal
         similarAllowed = try c.decodeIfPresent([String].self, forKey: .similarAllowed) ?? []
@@ -279,6 +281,7 @@ final class FilterStore: ObservableObject {
     @Published var settings: FilterSettings {
         didSet {
             save()
+            if oldValue.sampleAnimatedImages != settings.sampleAnimatedImages { keyHashes = [:] }
             similarMatches = [:]      // 설정이 바뀌면 페이지가 다시 확인하므로 예전 판정은 버림
             if !settings.similarImages { failedSignatures = [] }
             pruneSignatures()
@@ -456,7 +459,7 @@ final class FilterStore: ObservableObject {
 
     @discardableResult
     private func makeSignature(key: String, src: String, data: Data? = nil) async -> Bool {
-        let made = await ImageSimilarityEngine.shared.signature(urlString: src, data: data)
+        let made = await ImageSimilarityEngine.shared.signatures(urlString: src, data: data).first
         guard settings.images.contains(where: { $0.key == key }) else { return false }      // 그 사이에 차단을 풂
         guard let made else { failedSignatures.insert(key); return false }
         failedSignatures.remove(key)
@@ -483,13 +486,14 @@ final class FilterStore: ObservableObject {
     /// 페이지의 사진이 차단한 사진과 비슷한지 (비슷하면 기억해 두고 true)
     func checkSimilarImage(key: String, src: String, data: Data? = nil, priority: Int = 0) async -> Bool {
         guard similarActive, !settings.similarAllowed.contains(key) else { return false }
+        let sample = settings.sampleAnimatedImages
         await prepareSignatures()
-        guard similarActive, !blockedSignatures.isEmpty,
-              let signature = await ImageSimilarityEngine.shared.signature(urlString: src, data: data, priority: priority),
-              similarActive, !settings.similarAllowed.contains(key) else { return false }      // 기다리는 동안 설정이 바뀌었을 수 있음
+        guard similarActive, !blockedSignatures.isEmpty, sample == settings.sampleAnimatedImages else { return false }
+        let signatures = await ImageSimilarityEngine.shared.signatures(urlString: src, data: data, priority: priority, sample: sample)
+        guard similarActive, !settings.similarAllowed.contains(key), sample == settings.sampleAnimatedImages else { return false }
         let level = settings.similarLevel
         for img in settings.images {
-            if let blocked = blockedSignatures[img.key], ImageSimilarity.matches(blocked, signature, level: level) {
+            if let blocked = blockedSignatures[img.key], signatures.contains(where: { ImageSimilarity.matches(blocked, $0, level: level) }) {
                 similarMatches[key] = img.key
                 return true
             }
@@ -599,6 +603,7 @@ final class FilterStore: ObservableObject {
             "hideDory": Profile.defaults.object(forKey: "hideDory") as? Bool ?? true,
             "deferImages": DeferredImages.enabled,   // 본문 이미지 숨기기 (눌러서 불러오기)
             "hideImgComment": Profile.defaults.object(forKey: "hideImgCommentButton") as? Bool ?? false,   // 본문 사진 위 디시 기본 '댓글' 버튼 숨김
+            "hideOriginalAttachments": Profile.defaults.bool(forKey: "hideOriginalAttachments"),
             "imgNum": Profile.defaults.object(forKey: "showImgNumber") as? Bool ?? true,   // 본문 사진 위 디시 기본 '이미지 순서' 번호 보기
             "imgNumOnAt": Profile.defaults.double(forKey: "showImgNumberOnAt"),   // 앱에서 다시 켠 시각 (디시 쪽 설정이 꺼져 있으면 한 번 켜 줌)
             "nativeComment": Profile.defaults.object(forKey: "nativeComment") as? Bool ?? true,   // 앱 댓글 입력창
@@ -622,6 +627,7 @@ final class FilterStore: ObservableObject {
             "duoFull": BrowserView.duoColumnReleased,
             "duoOff": BrowserView.duoHorizontalBarNow,   // 듀오에서 컨트롤바를 가로로 쓰는 중 → 옆 줄 여백을 붙이지 않음 (화면 끝까지)
             "images": s.images.map(\.key),                  // 차단한 본문 사진 키
+            "sampleAnimatedImages": s.sampleAnimatedImages,
             "imgHashes": s.images.compactMap { $0.hash },   // 해시 (있으면 페이지가 사진 생김새를 확인해 같은 사진을 찾음)
             "imgStyle": s.imageBlockStyle.rawValue,         // 가리는 방식: blur / gray
             "imgSimilar": s.similarImages && !s.images.isEmpty,   // 유사 이미지 차단: 본문·댓글 사진을 앱에 확인 요청

@@ -17,10 +17,6 @@ enum PCAdapter {
   if (/\/board\/(lists|view)\/?$/.test(location.pathname)) return;
   var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
-  var vp = document.querySelector('meta[name="viewport"]');
-  if (!vp) { vp = document.createElement('meta'); vp.name = 'viewport'; (document.head || document.documentElement).appendChild(vp); }
-  vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, viewport-fit=cover';
-
   function css(dark) {
     var bg = dark ? '#272729' : '#ffffff', sub = dark ? '#1c1c1e' : '#f5f6f8', fg = dark ? '#e8e8ed' : '#111111';
     var dim = dark ? '#98989f' : '#8a8f99', line = dark ? '#3a3a3c' : '#e8e9ee', accent = dark ? '#a9b4f0' : '#3b4890';
@@ -253,8 +249,8 @@ enum PCAdapter {
   var wpw = document.querySelector('#write_wrap input#password, article#write_wrap input[type="password"]');
   if (wpw && !wpw.placeholder) wpw.placeholder = '비밀번호';
 
-  // 유동 글 수정·삭제 비밀번호 화면: 저장해 둔 유동 비밀번호를 채움 (확인 버튼은 직접 누름)
-  if (/\/board\/(delete|modify)\/?$/.test(location.pathname)) {
+  // 유동 글 삭제 비밀번호 화면: 저장해 둔 유동 비밀번호를 채움 (확인 버튼은 직접 누름)
+  if (/\/board\/delete\/?$/.test(location.pathname)) {
     var apw = document.querySelector('input#password[type="password"]');
     var agal = new URLSearchParams(location.search).get('id') || '';
     var saved = (((ANON.anonG || {})[agal]) || {}).pw || (ANON.anon || {}).pw || '';

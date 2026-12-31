@@ -4,6 +4,7 @@ import Photos
 import UniformTypeIdentifiers
 import Combine
 import ImageIO
+import WebKit
 
 // MARK: - 앱 글쓰기 화면 (공식 앱 스타일)
 // 화면은 앱이 그리고, 등록은 뒤에 열린 디시 글쓰기 양식에 채워서 디시가 처리하게 함
@@ -20,7 +21,7 @@ enum WriteImageSize: String, CaseIterable, Identifiable {
     /// 클수록 큰 크기 (원본 > 1024 > 850 > 640 > 480) — 사진마다 크기가 다를 때 등록에 넘길 '가장 큰 크기'를 고르는 데 씀
     var rank: Int { self == .original ? Int.max : (Int(rawValue) ?? 0) }
     /// 앱에서 줄일 가로 크기 (원본이면 nil)
-    var maxWidth: CGFloat? { Double(rawValue).map { CGFloat($0) } }
+    nonisolated var maxWidth: CGFloat? { Double(rawValue).map { CGFloat($0) } }
     static var current: WriteImageSize {
         WriteImageSize(rawValue: Profile.defaults.string(forKey: key) ?? "") ?? .original
     }
@@ -45,6 +46,24 @@ struct WriteImage: Identifiable {
     var size: WriteImageSize? = nil
     /// 올리는 중인 영상 (본문의 자리 표시 카드). 끝나면 rawHTML 칸으로 바뀜
     var movie: MovieJob? = nil
+
+    // 임시저장 복원 때도 별도 파일 없이 두 번째 콘까지 표시한다.
+    private static let stickerSource = try? NSRegularExpression(
+        pattern: #"<img\b(?=[^>]*\bwritten_dccon\b)[^>]*?\ssrc=["']([^"']+)["']"#, options: .caseInsensitive)
+    var pairedStickers: (URL, URL)? {
+        guard let html = rawHTML, html.contains("written_dccon"), let pattern = Self.stickerSource else { return nil }
+        let matches = pattern.matches(in: html, range: NSRange(html.startIndex..., in: html))
+        guard matches.count == 2 else { return nil }
+        func url(_ match: NSTextCheckingResult) -> URL? {
+            guard let range = Range(match.range(at: 1), in: html) else { return nil }
+            let src = html[range].replacingOccurrences(of: "&amp;", with: "&")
+            guard let url = URL(string: src.hasPrefix("//") ? "https:" + src : src),
+                  url.scheme == "https", url.host?.hasSuffix(".dcinside.com") == true else { return nil }
+            return url
+        }
+        guard let first = url(matches[0]), let second = url(matches[1]) else { return nil }
+        return (first, second)
+    }
 
     /// 크기를 고를 수 있는 사진인지 — 앱이 가진 사진만 (글 수정으로 불러온 기존 칸·디시콘·동영상·유튜브·투표 제외, 움짤은 그대로 올림)
     var isResizable: Bool { rawHTML == nil && label != "디시콘" && mime != "image/gif" && !data.isEmpty }
@@ -148,6 +167,178 @@ enum NativeTextSelect {
     }
 }
 
+/// 클립보드(UIPasteboard) 이미지·텍스트 추출 도우미 (⌘V · 길게 눌러 '붙여넣기' 공통)
+enum PasteboardImageReader {
+    enum RawPiece: Sendable {
+        case text(String)
+        case imageData(Data)
+    }
+
+    /// 움짤(GIF) 원본 보존을 최우선으로 두고 PNG · JPEG · WebP · HEIC 순으로 원본 바이트를 읽음
+    nonisolated static let preferredImageTypes: [String] = [
+        UTType.gif.identifier,
+        "com.compuserve.gif",
+        UTType.png.identifier,
+        UTType.jpeg.identifier,
+        UTType.webP.identifier,
+        "org.webmproject.webp",
+        UTType.heic.identifier,
+        UTType.heif.identifier,
+        UTType.tiff.identifier,
+        UTType.bmp.identifier,
+        UTType.image.identifier,
+    ]
+
+    nonisolated private static let textTypes: [String] = [
+        UTType.utf8PlainText.identifier,
+        UTType.plainText.identifier,
+        "public.text",
+    ]
+
+    /// 실제 데이터를 읽지 않고(붙여넣기 배너 유발 없이) 클립보드에 붙여넣을 이미지가 있는지 확인
+    @MainActor static func hasImage(_ pb: UIPasteboard = .general) -> Bool {
+        if pb.hasImages { return true }
+        if pb.contains(pasteboardTypes: preferredImageTypes) { return true }
+        return pb.itemProviders.contains { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+    }
+
+    /// paste(_:) 호출 시점에 동기 항목은 즉시 스냅샷하고, 지연 제공(NSItemProvider) 항목은 비동기로 읽어 순서대로 반환
+    @MainActor static func extract(from pb: UIPasteboard = .general) async -> [RawPiece] {
+        let providers = pb.itemProviders
+        let count = max(pb.numberOfItems, providers.count)
+        guard count > 0 else {
+            if let imgs = pb.images, !imgs.isEmpty {
+                return imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) }.map(RawPiece.imageData)
+            }
+            return []
+        }
+
+        struct ItemSnapshot {
+            let syncImage: Data?
+            let syncText: String?
+            let provider: NSItemProvider?
+        }
+
+        var snapshots: [ItemSnapshot] = []
+        snapshots.reserveCapacity(count)
+        for i in 0..<count {
+            let set = IndexSet(integer: i)
+            var foundData: Data?
+            if i < pb.numberOfItems {
+                for t in preferredImageTypes {
+                    if let d = pb.data(forPasteboardType: t, inItemSet: set)?.first, !d.isEmpty {
+                        foundData = d
+                        break
+                    }
+                }
+            }
+            var foundText: String?
+            if i < pb.numberOfItems {
+                for t in textTypes {
+                    if let val = pb.values(forPasteboardType: t, inItemSet: set)?.first {
+                        if let s = val as? String, !s.isEmpty { foundText = s; break }
+                        if let d = val as? Data, let s = String(data: d, encoding: .utf8), !s.isEmpty { foundText = s; break }
+                    }
+                }
+            }
+            let prov = i < providers.count ? providers[i] : nil
+            snapshots.append(ItemSnapshot(syncImage: foundData, syncText: foundText, provider: prov))
+        }
+
+        var out: [RawPiece] = []
+        for snap in snapshots {
+            var imgData = snap.syncImage
+            if imgData == nil, let prov = snap.provider, prov.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                imgData = await loadImageData(from: prov)
+            }
+            var text = snap.syncText
+            if text == nil, let prov = snap.provider, prov.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                text = await loadText(from: prov)
+            }
+            if let imgData, !imgData.isEmpty {
+                // 같은 항목에 이미지와 일반 텍스트가 함께 있을 때: Safari '이미지 복사'가 덧붙이는 이미지 URL·파일명은 건너뛰고 실제 문장만 함께 넣음
+                if let text, !isRedundantImageCompanionText(text) {
+                    out.append(.text(text))
+                }
+                out.append(.imageData(imgData))
+            } else if let text, !text.isEmpty {
+                out.append(.text(text))
+            }
+        }
+
+        if !out.contains(where: { if case .imageData = $0 { return true } else { return false } }),
+           let imgs = pb.images, !imgs.isEmpty {
+            for img in imgs {
+                if let d = img.pngData() ?? img.jpegData(compressionQuality: 0.95) {
+                    out.append(.imageData(d))
+                }
+            }
+        }
+        return out
+    }
+
+    nonisolated private static func isRedundantImageCompanionText(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return true }
+        if !s.contains(where: \.isWhitespace), let u = URL(string: s), let scheme = u.scheme?.lowercased(),
+           ["http", "https", "file", "data", "blob"].contains(scheme) {
+            return true
+        }
+        if !s.contains("\n"),
+           s.range(of: #"^[^/\\:\n]{1,120}\.(jpg|jpeg|png|gif|webp|heic|heif|tif|tiff|bmp)$"#,
+                   options: [.regularExpression, .caseInsensitive]) != nil {
+            return true
+        }
+        return false
+    }
+
+    nonisolated private static func loadImageData(from provider: NSItemProvider) async -> Data? {
+        let registered = provider.registeredTypeIdentifiers
+        var candidates: [String] = []
+        for pref in preferredImageTypes where registered.contains(pref) || provider.hasItemConformingToTypeIdentifier(pref) {
+            if !candidates.contains(pref) { candidates.append(pref) }
+        }
+        for reg in registered where !candidates.contains(reg) {
+            if UTType(reg)?.conforms(to: .image) == true { candidates.append(reg) }
+        }
+        for typeID in candidates {
+            if let d = await loadDataRepresentation(provider, typeIdentifier: typeID), !d.isEmpty {
+                return d
+            }
+        }
+        if provider.canLoadObject(ofClass: UIImage.self), let img = await loadUIImage(provider) {
+            return img.pngData() ?? img.jpegData(compressionQuality: 0.95)
+        }
+        return nil
+    }
+
+    nonisolated private static func loadText(from provider: NSItemProvider) async -> String? {
+        for t in textTypes where provider.hasItemConformingToTypeIdentifier(t) {
+            if let d = await loadDataRepresentation(provider, typeIdentifier: t),
+               let s = String(data: d, encoding: .utf8), !s.isEmpty {
+                return s
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func loadDataRepresentation(_ provider: NSItemProvider, typeIdentifier: String) async -> Data? {
+        await withCheckedContinuation { cont in
+            _ = provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
+                cont.resume(returning: data)
+            }
+        }
+    }
+
+    nonisolated private static func loadUIImage(_ provider: NSItemProvider) async -> UIImage? {
+        await withCheckedContinuation { cont in
+            _ = provider.loadObject(ofClass: UIImage.self) { obj, _ in
+                cont.resume(returning: obj as? UIImage)
+            }
+        }
+    }
+}
+
 final class NativeWriteSession: ObservableObject {
     let galleryID: String
     @Published var galleryName = ""
@@ -166,12 +357,16 @@ final class NativeWriteSession: ObservableObject {
         return defaultGuide.isEmpty ? "내용" : defaultGuide
     }
     @Published var isAnon = false
-    @Published var nickLocked = false
-    @Published var nick = ""
+    @Published var nickname = AnonNickname()
     @Published var pw = ""
     @Published var hasCaptcha = false
     @Published var captchaImage: UIImage?
     @Published var captcha = ""
+    /// 글쓰기 코드 입력칸 안내문에서 읽은 서버 기준 글자 수
+    var captchaExpectedLength: Int?
+    /// 등록을 눌렀는데 보안 문자를 요구해 OCR로 채운 뒤 자동으로 다시 등록할지 (한 번만)
+    var autoSubmitAfterCaptcha = false
+    var autoCaptchaTried = false
     @Published var loaded = false
     /// 디시 글쓰기 양식(유동 여부·닉네임·말머리·코드칸)을 읽기 시작했는지 — 화면은 페이지 로딩 전에 먼저 뜨고, 양식은 로딩이 끝난 뒤 읽음
     var infoRequested = false
@@ -211,6 +406,12 @@ final class NativeWriteSession: ObservableObject {
     @Published var editingRich = false
     /// 이 칸에 커서를 넣어 달라는 요청
     @Published var focusRequest: UUID?
+    /// focusRequest 시 커서를 놓을 UTF-16 위치 (nil이면 칸 맨 끝)
+    var focusOffset: Int?
+    /// 안내 토스트 전달 (클립보드 이미지 붙여넣기 실패 등)
+    var onToast: ((String) -> Void)?
+    /// 클립보드 이미지를 준비하는 중일 때 표시 문구
+    @Published var pasteLoadingText: String?
     var activeBlockID: UUID?
     private var textViews: [UUID: WeakTextView] = [:]
     private struct WeakTextView { weak var view: UITextView? }
@@ -415,6 +616,243 @@ final class NativeWriteSession: ObservableObject {
         blocks[i].image = img
     }
 
+
+    /// 원본 이미지 바이트를 글쓰기 사진 파이프라인(용량/리사이즈/GIF 애니메이션 보존/미리보기)으로 변환
+    nonisolated static func prepareWriteImage(from raw: Data, size: WriteImageSize) -> WriteImage? {
+        let maxWidth = size.maxWidth
+        // 원본 크기 설정일 때 알파 채널이 있는 WebP/TIFF 등은 PNG로 먼저 변환해 투명 배경이 검게 변하지 않게 보존
+        var input = raw
+        let isGIF = raw.starts(with: [0x47, 0x49, 0x46])
+        let isJPEG = raw.starts(with: [0xFF, 0xD8, 0xFF])
+        let isPNG = raw.starts(with: [0x89, 0x50, 0x4E, 0x47])
+        if !isGIF && !isJPEG && !isPNG, maxWidth == nil,
+           let src = CGImageSourceCreateWithData(raw as CFData, nil),
+           let cg = CGImageSourceCreateImageAtIndex(src, 0, nil),
+           [.first, .last, .premultipliedFirst, .premultipliedLast].contains(cg.alphaInfo),
+           let png = UIImage(data: raw)?.pngData() ?? UIImage(cgImage: cg).pngData() {
+            input = png
+        }
+        if let p = AutoImageStore.prepareForUpload(input, maxWidth: maxWidth) {
+            let preview = WriteImage.previewImage(from: p.data, mime: p.mime)
+            return WriteImage(data: p.data, mime: p.mime, ext: p.ext, preview: preview, originalData: raw, size: size)
+        }
+        // UIImage(data:)가 바로 열지 못하는 드문 포맷 폴백 (ImageIO 썸네일 디코딩)
+        guard let src = CGImageSourceCreateWithData(raw as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true
+              ] as CFDictionary),
+              let jpg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.95),
+              let p = AutoImageStore.prepareForUpload(jpg, maxWidth: maxWidth) else { return nil }
+        return WriteImage(data: p.data, mime: p.mime, ext: p.ext,
+                          preview: WriteImage.previewImage(from: p.data, mime: p.mime),
+                          originalData: jpg, size: size)
+    }
+
+    /// 본문 UITextView에서 붙여넣기(⌘V · 메뉴) 실행 시 클립보드 이미지가 있으면 현재 커서 위치에 삽입. 텍스트 전용이면 false 반환
+    func pasteFromClipboard(in tv: UITextView, blockID: UUID) -> Bool {
+        let pb = UIPasteboard.general
+        guard PasteboardImageReader.hasImage(pb) else { return false }
+        if tv.markedTextRange != nil { tv.unmarkText() }
+        let live = tv.attributedText ?? NSAttributedString()
+        (tv.delegate as? RichTextView.Coordinator)?.synced = live
+        setRich(live, of: blockID)
+        let capturedRange = tv.selectedRange
+        let capturedFormat = RichText.format(from: tv.typingAttributes)
+
+        Task { @MainActor [weak self] in
+            guard let self, !self.submitting, !self.closing else { return }
+            let spinnerTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                if !Task.isCancelled { self?.pasteLoadingText = "클립보드 이미지 붙여넣는 중…" }
+            }
+            defer {
+                spinnerTask.cancel()
+                self.pasteLoadingText = nil
+            }
+
+            let rawPieces = await PasteboardImageReader.extract(from: pb)
+            let size = WriteImageSize.current
+            enum ReadyPiece {
+                case text(String)
+                case image(WriteImage)
+            }
+            var ready: [ReadyPiece] = []
+            var imageAttempts = 0
+            var failedImages = 0
+            for piece in rawPieces {
+                switch piece {
+                case .text(let s):
+                    ready.append(.text(s))
+                case .imageData(let raw):
+                    imageAttempts += 1
+                    if let img = await Task.detached(priority: .userInitiated, operation: {
+                        Self.prepareWriteImage(from: raw, size: size)
+                    }).value {
+                        ready.append(.image(img))
+                    } else {
+                        failedImages += 1
+                    }
+                }
+            }
+
+            guard !self.submitting, !self.closing else { return }
+            if ready.isEmpty {
+                if imageAttempts > 0 { self.onToast?("클립보드의 이미지를 불러오지 못했어요") }
+                return
+            }
+            if failedImages > 0 {
+                self.onToast?("이미지 \(failedImages)장을 불러오지 못했어요")
+            }
+
+            // 비동기 준비 동안 같은 칸에 계속 입력했을 수 있으므로 현재 활성 입력칸 상태를 우선 반영
+            var targetID = blockID
+            var targetRange = capturedRange
+            if let liveTV = self.registeredTextView(of: blockID) {
+                if liveTV.markedTextRange != nil { liveTV.unmarkText() }
+                let now = liveTV.attributedText ?? NSAttributedString()
+                (liveTV.delegate as? RichTextView.Coordinator)?.synced = now
+                self.setRich(now, of: blockID)
+                if liveTV.isFirstResponder { targetRange = liveTV.selectedRange }
+            } else if let active = self.activeBlockID, let liveTV = self.registeredTextView(of: active) {
+                targetID = active
+                if liveTV.markedTextRange != nil { liveTV.unmarkText() }
+                let now = liveTV.attributedText ?? NSAttributedString()
+                (liveTV.delegate as? RichTextView.Coordinator)?.synced = now
+                self.setRich(now, of: active)
+                targetRange = liveTV.selectedRange
+            }
+
+            let hasReadyImage = ready.contains { if case .image = $0 { return true } else { return false } }
+            if !hasReadyImage {
+                // 이미지 디코딩은 모두 실패했으나 텍스트가 함께 있던 경우 텍스트만 커서 자리에 삽입
+                let combined = ready.compactMap { if case .text(let t) = $0 { return t } else { return nil } }
+                    .joined(separator: "\n")
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                self.insertPlainText(combined, into: targetID, range: targetRange, format: capturedFormat)
+                return
+            }
+
+            withAnimation(.easeOut(duration: 0.18)) {
+                self.insertPastedPieces(ready.map {
+                    switch $0 {
+                    case .text(let s): return .text(s)
+                    case .image(let img): return .image(img)
+                    }
+                }, into: targetID, range: targetRange, format: capturedFormat)
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        return true
+    }
+
+    private enum PreparedPastePiece {
+        case text(String)
+        case image(WriteImage)
+    }
+
+    private func insertPlainText(_ text: String, into blockID: UUID, range: NSRange, format: RichFormat) {
+        guard !text.isEmpty,
+              let idx = blocks.firstIndex(where: { $0.id == blockID && $0.image == nil }) ?? blocks.lastIndex(where: { $0.image == nil }) else { return }
+        let current = blocks[idx].rich
+        let ns = current.string as NSString
+        let loc = min(max(0, range.location), ns.length)
+        let len = min(max(0, range.length), ns.length - loc)
+        let safe = ns.length > 0 ? ns.rangeOfComposedCharacterSequences(for: NSRange(location: loc, length: len)) : NSRange(location: 0, length: 0)
+        let m = NSMutableAttributedString(attributedString: current)
+        let inserted = NSAttributedString(string: text, attributes: RichText.attributes(for: format))
+        m.replaceCharacters(in: safe, with: inserted)
+        let result = NSAttributedString(attributedString: m)
+        blocks[idx].rich = result
+        self.format = format
+        focusOffset = safe.location + inserted.length
+        focusRequest = blocks[idx].id
+    }
+
+    /// 커서 위치를 기준으로 앞 글자 칸 · 붙여넣은 텍스트/사진 칸들 · 뒷 글자 칸으로 나누어 삽입하고 커서를 사진 바로 뒤로 이동
+    private func insertPastedPieces(_ pieces: [PreparedPastePiece], into blockID: UUID, range: NSRange, format: RichFormat) {
+        guard let idx = blocks.firstIndex(where: { $0.id == blockID && $0.image == nil }) ?? blocks.lastIndex(where: { $0.image == nil }) else {
+            let imgs = pieces.compactMap { if case .image(let img) = $0 { return img } else { return nil } }
+            addImages(imgs)
+            return
+        }
+        let existingBlock = blocks[idx]
+        let current = existingBlock.rich
+        let ns = current.string as NSString
+        let loc = min(max(0, range.location), ns.length)
+        let len = min(max(0, range.length), ns.length - loc)
+        let safe = ns.length > 0
+            ? ns.rangeOfComposedCharacterSequences(for: NSRange(location: loc, length: len))
+            : NSRange(location: 0, length: 0)
+
+        var before = current.attributedSubstring(from: NSRange(location: 0, length: safe.location))
+        var after = current.attributedSubstring(from: NSRange(location: NSMaxRange(safe), length: ns.length - NSMaxRange(safe)))
+        // 줄바꿈 직후 새 줄에서 붙여넣은 경우 사진 칸 위·아래로 불필요한 빈 줄 하나가 더 생기지 않게 다듬음 (두 번 이상 띄운 빈 줄은 유지)
+        if before.string.hasSuffix("\n") {
+            before = before.attributedSubstring(from: NSRange(location: 0, length: before.length - 1))
+        }
+        if after.string.hasPrefix("\n") {
+            after = after.attributedSubstring(from: NSRange(location: 1, length: after.length - 1))
+        }
+
+        let attrs = RichText.attributes(for: format)
+        let pending = NSMutableAttributedString(attributedString: before)
+        var keptOriginals = (after.length == 0 && safe.length == 0) ? existingBlock.originals : []
+        var replacement: [WriteBlock] = []
+        var lastImageBlockID: UUID?
+
+        for piece in pieces {
+            switch piece {
+            case .text(let raw):
+                let clean = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                guard !clean.isEmpty else { continue }
+                if pending.length > 0, !pending.string.hasSuffix("\n"), !clean.hasPrefix("\n") {
+                    pending.append(NSAttributedString(string: "\n", attributes: attrs))
+                }
+                pending.append(NSAttributedString(string: clean, attributes: attrs))
+            case .image(let img):
+                if pending.length > 0 {
+                    var tb = WriteBlock()
+                    tb.rich = NSAttributedString(attributedString: pending)
+                    tb.originals = keptOriginals
+                    keptOriginals = []
+                    replacement.append(tb)
+                    pending.setAttributedString(NSAttributedString())
+                }
+                let ib = WriteBlock(image: img)
+                lastImageBlockID = ib.id
+                replacement.append(ib)
+            }
+        }
+
+        let cursorInTail = pending.length
+        if after.length > 0 {
+            if pending.length > 0, !pending.string.hasSuffix("\n") {
+                pending.append(NSAttributedString(string: "\n", attributes: attrs))
+            }
+            pending.append(after)
+        }
+        var tailBlock = WriteBlock()
+        tailBlock.rich = NSAttributedString(attributedString: pending)
+        if replacement.isEmpty { tailBlock.originals = keptOriginals }
+        replacement.append(tailBlock)
+
+        blocks.replaceSubrange(idx...idx, with: replacement)
+        normalize()
+
+        self.format = format
+        // 마지막으로 들어간 사진 바로 다음 글자 칸의 시작 위치(또는 뒤따라 붙은 텍스트 끝)에 커서 복원
+        if let lastImgID = lastImageBlockID,
+           let imgIdx = blocks.firstIndex(where: { $0.id == lastImgID }),
+           let nextText = blocks[(imgIdx + 1)...].first(where: { $0.image == nil }) {
+            focusOffset = min(cursorInTail, nextText.rich.length)
+            focusRequest = nextText.id
+        } else if let lastText = blocks.last(where: { $0.image == nil }) {
+            focusOffset = lastText.rich.length
+            focusRequest = lastText.id
+        }
+    }
 
     /// 사진 넣기: 맨 위(자짤) 또는 글 끝 (사진 뒤에 이어 쓸 글자 칸을 하나 둠)
     func addImages(_ imgs: [WriteImage], atTop: Bool = false) {
@@ -809,10 +1247,12 @@ struct NativeWriteView: View {
                 systemBarScreen(usable)
             } else if vSizeClass == .compact {
                 // 가로로 눕힌 폰: 키보드가 화면 대부분을 가려서 위쪽(닉네임·말머리)이 잘리므로 상단바 아래 전체를 한 번에 스크롤
-                ScrollView {
-                    VStack(spacing: 0) {
-                        header
-                        contentBody
+                scrollWithTurnstileAnchor {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            header
+                            contentBody
+                        }
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -829,17 +1269,29 @@ struct NativeWriteView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in refreshHeaderLayout() }
         .background(Color(uiColor: Self.pageBackground).ignoresSafeArea())
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            toolbar.padding(.trailing, drawsStatusRow ? Self.statusColumnWidth : 0)
-                .background {
-                    // 툴바의 높이·자리: 스크롤 여백과 커서 따라가기에 씀
-                    GeometryReader { g in
-                        let f = g.frame(in: .global)
-                        Color.clear
-                            .onAppear { toolbarHeight = f.height; RichTextView.Coordinator.toolbarTop = f.minY }
-                            .onChangeCompat(of: f) { _, f in toolbarHeight = f.height; RichTextView.Coordinator.toolbarTop = f.minY }
-                            .onDisappear { RichTextView.Coordinator.toolbarTop = 0 }
+            VStack(spacing: 0) {
+                if let sitekey = model.writeTurnstileSitekey, model.writeTurnstileShowRaw, !model.writeTurnstileReady, !session.submitting, session.webFeature == nil {
+                    WriteTurnstileView(sitekey: sitekey, dark: colorScheme == .dark, pageURL: model.webView.url) { token in
+                        model.applyWriteTurnstileToken(token)
                     }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 66)
+                    .padding(.vertical, 4)
+                    .background(Color(uiColor: Self.pageBackground))
+                    Divider()
                 }
+                toolbar.padding(.trailing, drawsStatusRow ? Self.statusColumnWidth : 0)
+                    .background {
+                        // 툴바의 높이·자리: 스크롤 여백과 커서 따라가기에 씀
+                        GeometryReader { g in
+                            let f = g.frame(in: .global)
+                            Color.clear
+                                .onAppear { toolbarHeight = f.height; RichTextView.Coordinator.toolbarTop = f.minY }
+                                .onChangeCompat(of: f) { _, f in toolbarHeight = f.height; RichTextView.Coordinator.toolbarTop = f.minY }
+                                .onDisappear { RichTextView.Coordinator.toolbarTop = 0 }
+                        }
+                    }
+            }
         }
         .background {
             GeometryReader { g in
@@ -911,15 +1363,18 @@ struct NativeWriteView: View {
             }
         }
         .overlay {
-            if let loadingMedia {
+            if let text = loadingMedia ?? session.pasteLoadingText {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text(loadingMedia).font(fonts.styleFont(.subheadline))
+                    Text(text).font(fonts.styleFont(.subheadline))
                 }
                 .padding(16)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 .allowsHitTesting(false)
             }
+        }
+        .task(id: ObjectIdentifier(session)) { [model] in
+            session.onToast = { [weak model] msg in model?.showToast(msg) }
         }
         .sheet(isPresented: $showDcconPicker) {
             DcconPickerSheet(model: model)
@@ -1097,14 +1552,15 @@ struct NativeWriteView: View {
         guard BrowserView.isDuoSizedScreen, !BrowserView.hasSideColumnOnly,
               let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
                 .flatMap(\.windows).first(where: \.isKeyWindow), window.safeAreaInsets.top > 20 else { return nil }
-        return window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right - 320     // 320 = 시계·카메라 자리 (다이나믹 아일랜드에 Live Activity가 펼쳐지면 오른쪽 위가 300pt 안팎을 차지함 → 넉넉히 비움)
+        return window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right - 200     // 200 = 오른쪽 위 시계·배터리 자리 여유
     }
 
     private func systemBarScreen(_ usable: CGFloat) -> some View {
-        // 닉네임·비밀번호는 아주 넓을 때만 상단바에 (자리가 모자라면 iOS가 버튼을 전부 '···'로 접어 버림). 평소엔 아래 줄(fieldsRow)
+        // 닉네임·비밀번호는 넉넉할 때만 상단바에 (자리가 모자라면 iOS가 버튼을 전부 '···'로 접어 버림). 평소엔 아래 줄(fieldsRow)
         let inline = session.isAnon && usable >= 520
-        let compact = usable < (inline ? 640 : 400)      // 빠듯하면 임시저장·불러오기를 ⋯ 로 (넘치면 iOS가 '등록'까지 접어 버림)
-        let fieldWidth = min(max((usable - (compact ? 200 : 300)) / 2, 80), 150)
+        // 임시저장·불러오기·등록(~180pt) + 왼쪽 닫기·계정(~85pt) + 여유 공간이 되면 ⋯로 접지 않음
+        let compact = usable < (inline ? 580 : 300)
+        let fieldWidth = min(max((usable - (compact ? 180 : 280)) / 2, 80), 150)
         return NavigationStack {
             Group {
                 if vSizeClass == .compact {
@@ -1213,10 +1669,8 @@ struct NativeWriteView: View {
     }
 
     private var nickField: some View {
-        TextField("닉네임", text: $session.nick)
+        AnonNicknameField(nickname: $session.nickname) { focus = .nick }
             .focused($focus, equals: .nick)
-            .disabled(session.nickLocked)
-            .opacity(session.nickLocked ? 0.6 : 1)
             .headerBox()
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -1259,8 +1713,19 @@ struct NativeWriteView: View {
 
     // MARK: 본문: 말머리 / 제목 / 코드 / 사진 / 내용
 
+    private func scrollWithTurnstileAnchor<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
+        ScrollViewReader { proxy in
+            content()
+                .onChangeCompat(of: model.writeScrollToTurnstileTick) { _, _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        withAnimation { proxy.scrollTo("write-turnstile-anchor", anchor: .bottom) }
+                    }
+                }
+        }
+    }
+
     private var content: some View {
-        ScrollView { contentBody }
+        scrollWithTurnstileAnchor { ScrollView { contentBody } }
             .scrollDismissesKeyboard(.interactively)
             .photosPicker(isPresented: $showMoviePicker, selection: $movieItem, matching: .videos, preferredItemEncoding: .compatible)
             .onChangeCompat(of: movieItem) { _, item in
@@ -1384,6 +1849,7 @@ struct NativeWriteView: View {
                     } isTargeted: { on in
                         if on { dropTarget = endDropID } else if dropTarget == endDropID { dropTarget = nil }
                     }
+
             }
     }
 
@@ -1457,7 +1923,14 @@ struct NativeWriteView: View {
 
     @ViewBuilder
     private func imagePicture(_ img: WriteImage) -> some View {
-        if let p = img.preview {
+        if let (first, second) = img.pairedStickers {
+            HStack(spacing: 0) {
+                DcconThumb(url: first, animated: true).aspectRatio(1, contentMode: .fit)
+                DcconThumb(url: second, animated: true).aspectRatio(1, contentMode: .fit)
+            }
+            .aspectRatio(2, contentMode: .fit)
+            .frame(maxWidth: img.rawHTML?.contains("bigdccon") == true ? 300 : 220)
+        } else if let p = img.preview {
             if p.images != nil {
                 // 움직이는 디시콘·움짤
                 AnimatedImageView(image: p)
@@ -1515,7 +1988,7 @@ struct NativeWriteView: View {
     }
 
     private func imageBlock(_ img: WriteImage, blockID: UUID) -> some View {
-        let isDccon = img.label == "디시콘"
+        let isDccon = img.label == "디시콘" && img.pairedStickers == nil
         return imagePicture(img)
             // 디시콘은 실제 크기(작게), 사진은 넓게
             .frame(maxWidth: isDccon ? 110 : 300, maxHeight: isDccon ? 110 : 420, alignment: .leading)
@@ -1851,20 +2324,14 @@ struct NativeWriteView: View {
     private func loadAssets(_ assets: [PHAsset]) {
         guard !assets.isEmpty else { return }
         let size = WriteImageSize.current
-        let maxWidth = size.maxWidth
         Task {
             var added: [WriteImage] = []
             defer { loadingMedia = nil }
             for (i, asset) in assets.enumerated() {
                 loadingMedia = "사진 불러오는 중 \(i + 1)/\(assets.count)"
                 guard let raw = await PhotoGridPicker.loadData(asset) else { continue }
-                let result: (p: (data: Data, mime: String, ext: String), preview: UIImage)? = await Task.detached {
-                    guard let p = AutoImageStore.prepareForUpload(raw, maxWidth: maxWidth) else { return nil }
-                    return (p, WriteImage.previewImage(from: p.data, mime: p.mime))
-                }.value
-                guard let result else { continue }
-                added.append(WriteImage(data: result.p.data, mime: result.p.mime, ext: result.p.ext, preview: result.preview,
-                                        originalData: raw, size: size))
+                guard let img = await Task.detached(operation: { NativeWriteSession.prepareWriteImage(from: raw, size: size) }).value else { continue }
+                added.append(img)
             }
             if added.count < assets.count { model.showToast("사진 \(assets.count - added.count)장을 불러오지 못했어요") }
             withAnimation { session.addImages(added) }
@@ -1888,15 +2355,12 @@ struct NativeWriteView: View {
     /// 카메라로 찍은 사진 (글 끝에 붙임)
     private func loadCaptured(_ image: UIImage) {
         let size = WriteImageSize.current
-        let maxWidth = size.maxWidth
         Task {
             guard let raw = image.jpegData(compressionQuality: 0.95),
-                  let p = await Task.detached(operation: { AutoImageStore.prepareForUpload(raw, maxWidth: maxWidth) }).value else {
+                  let w = await Task.detached(operation: { NativeWriteSession.prepareWriteImage(from: raw, size: size) }).value else {
                 model.showToast("찍은 사진을 불러오지 못했어요")
                 return
             }
-            let w = WriteImage(data: p.data, mime: p.mime, ext: p.ext, preview: UIImage(data: p.data) ?? UIImage(),
-                               originalData: raw, size: size)
             withAnimation { session.addImages([w]) }
         }
     }
@@ -1905,18 +2369,12 @@ struct NativeWriteView: View {
         guard !items.isEmpty else { return }
         photoItems = []
         let size = WriteImageSize.current
-        let maxWidth = size.maxWidth
         Task {
             var added: [WriteImage] = []
             for item in items {
                 guard let raw = try? await item.loadTransferable(type: Data.self) else { continue }
-                let result: (p: (data: Data, mime: String, ext: String), preview: UIImage)? = await Task.detached {
-                    guard let p = AutoImageStore.prepareForUpload(raw, maxWidth: maxWidth) else { return nil }
-                    return (p, WriteImage.previewImage(from: p.data, mime: p.mime))
-                }.value
-                guard let result else { continue }
-                added.append(WriteImage(data: result.p.data, mime: result.p.mime, ext: result.p.ext, preview: result.preview,
-                                        originalData: raw, size: size))
+                guard let img = await Task.detached(operation: { NativeWriteSession.prepareWriteImage(from: raw, size: size) }).value else { continue }
+                added.append(img)
             }
             // 글 끝에 붙임 → 길게 눌러 끌어서 글 위로 옮길 수 있음
             withAnimation { session.addImages(added) }
@@ -2303,6 +2761,7 @@ struct DcconPickerSheet: View {
     @State private var loading = true
     @State private var failed = false
     @State private var inserting: String?
+    @State private var insertion: Task<Void, Never>?
     @State private var doubleOn = false
     @State private var firstPick: DcconItem?      // 더블콘: 먼저 고른 것 (꾹 누름 즐겨찾기 막대 겸용)
     @State private var autoDouble = false      // 꾹 눌러서 더블콘이 켜짐 → 닫으면 다시 끔
@@ -2356,16 +2815,18 @@ struct DcconPickerSheet: View {
                     }
                 }
             }
+            .disabled(inserting != nil)
             .overlay(alignment: .bottom) { NativeWriteToast(model: model).padding(.bottom, 16) }
             .navigationTitle(tabs.first(where: { $0.idx == current }).map { $0.idx == "0" ? "최근 사용" : $0.name } ?? "디시콘")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("닫기") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("닫기") { insertion?.cancel(); dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     if !rawTabs.isEmpty {
                         Button { showOrder = true } label: {
                             Image(systemName: "slider.horizontal.3")
                         }
+                        .disabled(inserting != nil)
                         .accessibilityLabel("디시콘 순서 설정")
                     }
                 }
@@ -2381,6 +2842,7 @@ struct DcconPickerSheet: View {
         } message: {
             Text(bigStatus?.message ?? "대왕콘 상태를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요")
         }
+        .onDisappear { insertion?.cancel() }
         .sheetUnderBlueBar(medium: true)
         .sheet(isPresented: $showOrder) {
             DcconOrderSheet(rawTabs: rawTabs, model: model)
@@ -2527,13 +2989,11 @@ struct DcconPickerSheet: View {
         inserting = it.id
         let first = doubleOn ? firstPick : nil
         let big = bigOn
-        Task {
-            var firstPreview: UIImage?
-            if let u = first?.src { firstPreview = await DcconImageCache.shared.animated(u) }
-            var preview: UIImage?
-            if let u = it.src { preview = await DcconImageCache.shared.animated(u) }
-            let ok = await model.insertDccon(it, first: first, big: big, firstPreview: firstPreview, preview: preview)
-            inserting = nil
+        insertion = Task {
+            // 성공·실패·시간 초과·취소 어느 쪽이든 고르기 잠금을 풂
+            defer { inserting = nil; insertion = nil }
+            // 미리보기 다운로드가 사용 확인을 막지 않게 한다. 캐시 미스는 appendBlocks가 채운다.
+            let ok = await model.insertDccon(it, first: first, big: big)
             if ok {
                 firstPick = nil
                 dismiss()

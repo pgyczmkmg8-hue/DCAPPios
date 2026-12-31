@@ -67,18 +67,13 @@ struct UpdateCard: View {
                 .ignoresSafeArea()
                 .onTapGesture { onClose() }
             VStack(spacing: 0) {
-                Group {
-                    if let image = avatar.image {
-                        Image(uiImage: image).resizable().scaledToFill()
-                    } else {
-                        Color.gray.opacity(0.2)
-                    }
-                }
-                .frame(width: 128, height: 128)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .padding(.top, 16)
-                .frame(maxWidth: .infinity)
-                .task { await avatar.load() }
+                Image("Preview-AppIcon-7DCAPP2")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 128, height: 128)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.top, 16)
+                    .frame(maxWidth: .infinity)
 
                 VStack(spacing: 10) {
                     Text("새 버전 \(release.version)")

@@ -2112,7 +2112,8 @@ struct BrowserView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: logo * 34 / 36, height: logo)
-                Text("dcAPP").fontWeight(.heavy).italic()
+                Text("dcAPP")
+                    .font(.custom("CelestialBeingFont", size: 33))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             } else {

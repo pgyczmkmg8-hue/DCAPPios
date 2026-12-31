@@ -114,11 +114,19 @@ nonisolated enum PaddleOCR {
         CaptchaOCR.sanitize(s)
     }
 
+    static var isAvailable: Bool { load() != nil }
+
+    /// 미리 전처리한 한 장만 인식 (Vision과 같은 그림으로 동시 검증할 때)
+    static func recognizeCG(_ cg: CGImage) -> String? {
+        guard let (model, chars) = load(), let input = makeInput(cg), let r = predict(input, model: model, chars: chars) else { return nil }
+        let t = normalize(r.0)
+        return t.isEmpty ? nil : t
+    }
+
     /// vision을 넘기면 Vision 결과도 함께 문자별 투표에 넣음 (자동 모드)
-    static func recognize(_ image: UIImage, vision: String? = nil) -> String? {
+    static func recognize(_ image: UIImage, vision: String? = nil, expected: Int = 0) -> String? {
         guard let cg = image.cgImage, let (model, chars) = load() else { return vision }
-        let rawExpected = CaptchaOCR.expectedGlyphCount(cg)
-        let expected = rawExpected > 0 ? min(rawExpected, 8) : 0
+        let target = expected > 0 ? expected : 0
         var cands: [(text: String, weight: Double, conf: Double)] = []
         if let vision {
             let v = normalize(vision)
@@ -127,13 +135,13 @@ nonisolated enum PaddleOCR {
         for (idx, variant) in CaptchaOCR.paddleVariants(cg).enumerated() {
             guard let input = makeInput(variant), let r = predict(input, model: model, chars: chars) else { continue }
             let t = normalize(r.0)
-            guard !t.isEmpty, t.count <= 8 else { continue }
+            guard !t.isEmpty, t.count <= max(8, min(12, expected)) else { continue }
             let weight = Double(max(1, 9 - idx))
             cands.append((t, weight, r.1))
         }
         guard !cands.isEmpty else { return nil }
-        if expected > 0 {
-            let exact = cands.filter { $0.text.count == expected }
+        if target > 0 {
+            let exact = cands.filter { $0.text.count == target }
             guard !exact.isEmpty else { return nil }
             return vote(exact)
         }

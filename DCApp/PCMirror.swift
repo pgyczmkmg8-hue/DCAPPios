@@ -30,9 +30,6 @@ enum PCMirror {
   // 로그인(sign/msign) & PC 글쓰기/수정(/board/write, /board/modify): 모바일/분할 전체 폭에 맞게 반응형 CSS 적용
   if (host === 'sign.dcinside.com' || host === 'msign.dcinside.com') {
     if (!document.getElementById('dcapp-pc-login-css')) {
-      var vp = document.querySelector('meta[name="viewport"]');
-      if (!vp) { vp = document.createElement('meta'); vp.name = 'viewport'; (document.head || document.documentElement).appendChild(vp); }
-      vp.content = 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no';
       var lst = document.createElement('style'); lst.id = 'dcapp-pc-login-css';
       lst.textContent = [
         'html,body{margin:0!important;padding:0!important;width:100%!important;min-width:0!important;overflow-x:hidden!important}',
@@ -61,9 +58,6 @@ enum PCMirror {
   }
   if (host === 'gall.dcinside.com' && /\/board\/(write|modify)\/?$/.test(location.pathname)) {
     if (!document.getElementById('dcapp-pc-write-css')) {
-      var vp2 = document.querySelector('meta[name="viewport"]');
-      if (!vp2) { vp2 = document.createElement('meta'); vp2.name = 'viewport'; (document.head || document.documentElement).appendChild(vp2); }
-      vp2.content = 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no';
       var wst = document.createElement('style'); wst.id = 'dcapp-pc-write-css';
       wst.textContent = [
         'html,body{margin:0!important;padding:0!important;width:100%!important;min-width:0!important;overflow-x:hidden!important}',
@@ -85,6 +79,9 @@ enum PCMirror {
   window.__dcappMirror = true;
 
   var params = new URLSearchParams(location.search);
+  // 모바일 글 링크에서 넘어온 목록 조건도 PC 목록 요청과 행 필터에 똑같이 적용한다.
+  if (isView && !params.has('exception_mode') && params.get('recommend') === '1') params.set('exception_mode', 'recommend');
+  if (isView && !params.has('search_head') && params.get('headid')) params.set('search_head', params.get('headid'));
   var gid = params.get('id') || '', no = params.get('no') || '';
   var galType = /^\/mini\//.test(location.pathname) ? 'mini' : (/^\/person\//.test(location.pathname) ? 'person' : (/^\/mgallery\//.test(location.pathname) ? 'mgallery' : ''));
   var base = 'https://gall.dcinside.com' + (galType ? '/' + galType : '') + '/board';
@@ -96,9 +93,6 @@ enum PCMirror {
   if (isList && params.get('our_rank') === '1') {
     var panel = document.querySelector('section.dgr-panel');
     if (panel || document.querySelector('.gall_listwrap, .list_array_option')) {
-      var rankViewport = document.querySelector('meta[name="viewport"]') || document.head.appendChild(el('meta'));
-      rankViewport.name = 'viewport';
-      rankViewport.content = 'width=device-width,initial-scale=1,viewport-fit=cover';
       var rankRoot = el('main');
       rankRoot.id = 'dcapp-rank';
       if (panel) {
@@ -329,18 +323,18 @@ enum PCMirror {
     // 사진 숨기기(이미지 불러오기 버튼)가 떠 있는 칸: 번호·안내 말풍선·댓글 버튼은 숨기고(사진이 오면 다시 보임) 칸은 전체 폭으로
     '#dcapp-m .thum-txtin .imgwrap:has(.dcapp-defer-img){display:block}#dcapp-m .thum-txtin .imgwrap:has(.dcapp-defer-img)>.num,#dcapp-m .thum-txtin .imgwrap:has(.dcapp-defer-img)>.tip_box2,#dcapp-m .thum-txtin .imgwrap:has(.dcapp-defer-img)>.btn-imgcomment{display:none!important}' +
     // 원본 첨부파일 목록 (PC에만 있는 영역: 모바일 디시에는 없음)
-    '#dcapp-m .dcm-attach{margin:14px 12px 4px;border:1px solid #e3e5ee;border-radius:12px;background:#fff;overflow:hidden}' +
+    '#dcapp-m .dcm-attach{margin:8px 12px 2px;border:1px solid #e3e5ee;border-radius:9px;background:#fff;overflow:hidden}' +
     'html.darkmode #dcapp-m .dcm-attach{background:#1c1c1e;border-color:#2c2c2e}' +
-    '#dcapp-m .dcm-attach-tit{display:flex;align-items:center;gap:6px;width:100%;box-sizing:border-box;height:42px;padding:0 14px;border:0;background:transparent;color:#222;font-size:14px;font-weight:600;text-align:left}' +
+    '#dcapp-m .dcm-attach-tit{display:flex;align-items:center;gap:5px;width:100%;box-sizing:border-box;height:32px;padding:0 10px;border:0;background:transparent;color:#222;font-size:12px;line-height:1.3;font-weight:600;text-align:left}' +
     'html.darkmode #dcapp-m .dcm-attach-tit{color:#e5e5ea}' +
-    '#dcapp-m .dcm-attach-tit .ct{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:18px;padding:0 6px;border-radius:9px;background:rgba(59,72,144,.1);color:#3b4890;font-size:12px;font-weight:700}' +
+    '#dcapp-m .dcm-attach-tit .ct{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:rgba(59,72,144,.1);color:#3b4890;font-size:11px;font-weight:700}' +
     'html.darkmode #dcapp-m .dcm-attach-tit .ct{background:rgba(169,180,240,.16);color:#a9b4f0}' +
-    '#dcapp-m .dcm-attach-tit .arw{margin-left:auto;color:#8a8f99;font-size:12px}' +
-    '#dcapp-m .dcm-attach-lst{display:none;margin:0;padding:0;list-style:none;border-top:1px solid #eef0f6;max-height:260px;overflow-y:auto}' +
+    '#dcapp-m .dcm-attach-tit .arw{margin-left:auto;color:#8a8f99;font-size:10px}' +
+    '#dcapp-m .dcm-attach-lst{display:none;margin:0;padding:0;list-style:none;border-top:1px solid #eef0f6;max-height:200px;overflow-y:auto}' +
     'html.darkmode #dcapp-m .dcm-attach-lst{border-top-color:#2c2c2e}' +
     '#dcapp-m .dcm-attach.open .dcm-attach-lst{display:block}' +
     '#dcapp-m .dcm-attach-lst li+li{border-top:1px solid #f1f2f7}html.darkmode #dcapp-m .dcm-attach-lst li+li{border-top-color:#2c2c2e}' +
-    '#dcapp-m .dcm-attach-lst a{display:block;padding:10px 14px;color:#3b4890;font-size:13px;line-height:1.35;word-break:break-all;text-decoration:none}' +
+    '#dcapp-m .dcm-attach-lst a{display:block;padding:7px 10px;color:#3b4890;font-size:12px;line-height:1.4;overflow-wrap:anywhere;text-decoration:none}' +
     'html.darkmode #dcapp-m .dcm-attach-lst a{color:#a9b4f0}' +
     '#dcapp-m img.icon_event:not([src*="/bestcon"]){height:16px;width:16px;margin-left:3px;vertical-align:top}#dcapp-m .ginfo-area img.icon_event,#dcapp-m .gall-detail-lst .ginfo img.icon_event{margin-left:3px;vertical-align:top}' +
     '#dcapp-m .thum-txtin iframe{max-width:100%!important}#dcapp-m .thum-txtin *{max-width:100%}#dcapp-m .dcapp-src-heads{display:none!important}' +
@@ -364,8 +358,11 @@ enum PCMirror {
     'html.darkmode #dcapp-m .dcm-adj a.dcm-adj-row{border-bottom-color:#2c2c2e;color:#e5e5ea}' +
     '#dcapp-m .dcm-adj .dcm-adj-lbl{flex:0 0 auto;font-size:12px;font-weight:700;color:#6b7280}' +
     '#dcapp-m .dcm-adj .dcm-adj-tit{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
-    '#dcapp-m .dcm-adj .dcm-more-btn{display:block;margin:10px 14px 12px;padding:11px 0;text-align:center;border-radius:10px;background:#f2f4f8;color:#3b4890;font-size:14px;font-weight:600;text-decoration:none}' +
-    'html.darkmode #dcapp-m .dcm-adj .dcm-more-btn{background:#2c2c2e;color:#a9b4f0}' +
+    '#dcapp-m .dcm-adj:empty,html.dcapp-split-detail #dcapp-m .dcm-post-list{display:none!important}' +
+    '#dcapp-m .dcm-post-list{display:flow-root;background:#fff}' +
+    '#dcapp-m .dcm-post-list .dcm-more-btn{display:block;box-sizing:border-box;width:calc(100% - 28px);margin:10px 14px 12px;border:0;padding:11px 0;text-align:center;border-radius:10px;background:#f2f4f8;color:#3b4890;font-size:14px;font-weight:600;line-height:22px}' +
+    'html.darkmode #dcapp-m .dcm-post-list{background:#1c1c1e}' +
+    'html.darkmode #dcapp-m .dcm-post-list .dcm-more-btn{background:#2c2c2e;color:#a9b4f0}' +
     // 글자콘: PC 스타일 없이도 디시 모바일처럼 네모 상자로 (글자 크기는 디시 함수가 상자에 맞춤)
     '#dcapp-m .all-comment-lst .coment_dccon_txt{display:flex!important;align-items:center;justify-content:center;width:150px!important;height:150px!important;box-sizing:border-box;padding:12px;margin:6px 0 2px;border-radius:12px;overflow:hidden;text-align:center;font-weight:700;line-height:1.25}' +
     '#dcapp-m .all-comment-lst .coment_dccon_txt .txtcon_txt{width:100%;margin:0;white-space:pre-line;word-break:break-all;font-size:24px}' +
@@ -373,6 +370,8 @@ enum PCMirror {
     // 글쓴이 댓글 색: 대댓글의 회색 바탕보다 우선
     '#dcapp-m .all-comment-lst li.comment.on,#dcapp-m .all-comment-lst li.comment-add.on{background-color:#eaf1ff!important}' +
     'html.darkmode #dcapp-m .all-comment-lst li.comment.on,html.darkmode #dcapp-m .all-comment-lst li.comment-add.on{background-color:#232b45!important}' +
+    '#dcapp-m .all-comment-lst .ginfo-area>.dcm-author{flex:none;align-self:center;margin-right:4px;padding:0 4px;border-radius:4px;font-size:11px;font-weight:600;line-height:16px;white-space:nowrap;color:#304681;background:#d6e2ff}' +
+    'html.darkmode #dcapp-m .all-comment-lst .ginfo-area>.dcm-author{color:#e1e9ff;background:#394d7c}' +
     '#dcapp-m .dcm-more-wrap{position:absolute;top:10px;right:8px;z-index:5}' +
     '#dcapp-m .dcm-cmt-more-btn{display:block;width:30px;height:28px;border:0;border-radius:14px;background:transparent;color:#8e8e93;font-size:18px;line-height:28px;text-align:center;padding:0}' +
     '#dcapp-m .dcm-cmt-more-btn:active{background:rgba(142,142,147,.16)}' +
@@ -401,9 +400,6 @@ enum PCMirror {
     document.head.appendChild(l);
   });
   document.head.appendChild(own);
-  var vp = document.querySelector('meta[name="viewport"]');
-  if (!vp) { vp = el('meta'); vp.name = 'viewport'; document.head.appendChild(vp); }
-  vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, viewport-fit=cover';
   var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function paintDark() {
     var d = !!(mq && mq.matches);
@@ -639,9 +635,10 @@ enum PCMirror {
       }).catch(function () {}).then(function () { setTimeout(function () { busy = false; }, 2500); });
     };
     // 내가 쓴 글이 등록됨 → 화면을 다시 불러오지 않고 새 글만 목록 맨 앞에 끼워 넣음 (보던 글은 그 자리에 그대로)
-    window.__dcappRefreshList = function () {
+    window.__dcappRefreshList = function (stillCurrent) {
       if (page !== 1 || params.get('s_keyword') || params.get('exception_mode')) return Promise.resolve(0);
       return fetch(location.href, { credentials: 'include', cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); }).then(function (html) {
+        if (stillCurrent && !stillCurrent()) return 0;
         var doc = new DOMParser().parseFromString(html, 'text/html');
         var max = 0;
         root.querySelectorAll('li[data-no]').forEach(function (li) { max = Math.max(max, Number(li.getAttribute('data-no')) || 0); });
@@ -690,7 +687,16 @@ enum PCMirror {
         if (x && y) y.innerHTML = x.innerHTML;
       });
     }
-    window.__dcappAlarmRows = function (nos, rgb) {
+    window.__dcappAlarmRows = function (nos, rgb, gallery) {
+      // 글 하단에도 같은 목록 행이 있다. 최초 목록 문서와 패널이 유지되는 동안에만 반영한다.
+      var startURL = location.href;
+      var key = (galType === 'mini' ? 'mi$' : galType === 'person' ? 'pr$' : '') + gid;
+      function stillCurrent() {
+        return gallery === key && body.isConnected && location.href === startURL &&
+          !document.documentElement.classList.contains('dcapp-split-detail') &&
+          /\/board\/lists\/?$/.test(location.pathname) && new URLSearchParams(location.search).get('id') === gid;
+      }
+      if (!stillCurrent()) return Promise.resolve(0);
       var pages = {};
       nos.forEach(function (no) {
         var li = body.querySelector('ul.gall-detail-lst > li[data-no="' + no + '"]');
@@ -704,10 +710,16 @@ enum PCMirror {
       var urls = Object.keys(pages);
       if (!urls.length) return Promise.resolve(0);
       // 새 글이 있으면 먼저 끼워 넣음 (검색·개념글 목록은 __dcappRefreshList가 건너뜀)
-      return window.__dcappRefreshList().then(function () {
+      return window.__dcappRefreshList(stillCurrent).then(function () {
+        if (!stillCurrent()) return 0;
         return Promise.all(urls.map(function (url) {
-          function mark() { pages[url].forEach(function (li) { markAlarmRow(li, rgb); }); return pages[url].length; }
+          function mark() {
+            if (!stillCurrent()) return 0;
+            pages[url].forEach(function (li) { markAlarmRow(li, rgb); });
+            return pages[url].length;
+          }
           return fetch(url, { credentials: 'include', cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); }).then(function (html) {
+            if (!stillCurrent()) return 0;
             var fresh = {};
             pcRows(new DOMParser().parseFromString(html, 'text/html')).forEach(function (tr) {
               var row = rowLi(tr);
@@ -814,7 +826,7 @@ enum PCMirror {
       var links = Array.prototype.filter.call(document.querySelectorAll('.appending_file_box .appending_file a[href]'), function (a) { return /download\.php/.test(a.getAttribute('href') || ''); });
       if (!links.length) return;
       var box = el('div', 'dcm-attach');
-      box.innerHTML = '<button type="button" class="dcm-attach-tit">원본 첨부파일<span class="ct">' + links.length + '</span><span class="arw">▼</span></button><ul class="dcm-attach-lst"></ul>';
+      box.innerHTML = '<button type="button" class="dcm-attach-tit" aria-expanded="false">원본 첨부파일<span class="ct">' + links.length + '</span><span class="arw" aria-hidden="true">▼</span></button><ul class="dcm-attach-lst"></ul>';
       var ul = box.querySelector('ul');
       links.forEach(function (a) {
         var li = el('li'), b = el('a', '', esc(t(a)));
@@ -823,7 +835,12 @@ enum PCMirror {
       });
       box.addEventListener('click', function (e) {
         var tit = e.target.closest('.dcm-attach-tit');
-        if (tit) { box.classList.toggle('open'); box.querySelector('.arw').textContent = box.classList.contains('open') ? '▲' : '▼'; return; }
+        if (tit) {
+          var open = box.classList.toggle('open');
+          tit.setAttribute('aria-expanded', String(open));
+          tit.querySelector('.arw').textContent = open ? '▲' : '▼';
+          return;
+        }
         var a = e.target.closest('a[data-url]');
         if (a) { e.preventDefault(); postApp('attachfile', { url: a.getAttribute('data-url'), name: a.getAttribute('data-name') }); }
       });
@@ -906,6 +923,92 @@ enum PCMirror {
       popHost().appendChild(box);
     }
 
+    // 비회원 수정도 로그인 글과 같은 /board/modify/ 주소다. 확인 폼만 원글 위에서 열고,
+    // 디시가 비밀번호를 확인한 뒤 key를 담아 제출하는 폼만 현재 웹뷰로 보낸다.
+    function openModifyPassword(pc) {
+      if (document.getElementById('dcapp-modify-dialog')) return;
+      var url = new URL(location.href);
+      url.pathname = url.pathname.replace(/\/board\/view\/?$/, '/board/modify/');
+      url.search = new URLSearchParams({ id: gid, no: no }).toString();
+      url.hash = '';
+      var dialog = el('dialog'), frame = el('iframe'), cancel = el('button', '', '취소');
+      var loading = el('div', '', '비밀번호 입력창을 여는 중…');
+      loading.style.cssText = 'position:absolute;inset:0 0 44px;display:grid;place-items:center;font-size:15px';
+      dialog.id = 'dcapp-modify-dialog';
+      dialog.setAttribute('aria-label', '글 수정 비밀번호 확인');
+      dialog.style.cssText = 'position:fixed;inset:0;margin:auto;width:min(352px,90vw);max-height:85vh;padding:0;border:0;border-radius:16px;background:Canvas;color:CanvasText;overflow:auto';
+      dialog.style.colorScheme = document.documentElement.classList.contains('darkmode') ? 'dark' : 'light';
+      var style = el('style');
+      style.textContent = '#dcapp-modify-dialog::backdrop{background:rgba(0,0,0,.48)}';
+      cancel.type = 'button';
+      cancel.style.cssText = 'width:100%;height:44px;background:none;color:inherit;font-size:16px;border:0';
+      frame.title = '비회원 글 수정';
+      frame.style.cssText = 'display:block;border:0;width:100%;height:160px;visibility:hidden';
+      var timer, sizeObserver, closed = false;
+      function close() {
+        if (closed) return;
+        closed = true;
+        clearTimeout(timer);
+        if (sizeObserver) sizeObserver.disconnect();
+        window.removeEventListener('pagehide', close);
+        dialog.close();
+        dialog.remove();
+      }
+      function fail(message) {
+        if (closed) return;
+        close();
+        window.alert(message);
+      }
+      cancel.onclick = close;
+      dialog.oncancel = close;
+      window.addEventListener('pagehide', close);
+      frame.onload = function () {
+        if (closed) return;
+        clearTimeout(timer);
+        var doc = frame.contentDocument, win = frame.contentWindow;
+        var form = doc && doc.querySelector('form#password_confirm');
+        var pw = form && form.querySelector('input#password[type=password]');
+        if (!form && doc && doc.getElementById('subject')) { close(); click(pc); return; }
+        if (!pw || !form.querySelector('.btn_ok') || doc.location.origin !== location.origin ||
+            form.method !== 'post' || new URL(form.action).origin !== location.origin ||
+            doc.location.pathname !== url.pathname || form.elements.namedItem('id')?.value !== gid ||
+            form.elements.namedItem('no')?.value !== no) {
+          fail('수정 비밀번호 확인 화면을 불러오지 못했어요.'); return;
+        }
+        // 원래 클릭 처리·추가 인증·폼 필드는 그대로 둔다. 취소 시에는 원글의 방문 기록을 건드리지 않는다.
+        form.target = '_top';
+        var back = form.querySelector('.btn_grey');
+        if (back) { back.removeAttribute('onclick'); back.onclick = close; cancel.hidden = true; }
+        var css = doc.createElement('style');
+        css.textContent = 'html,body{color-scheme:' + dialog.style.colorScheme + ';margin:0!important;min-width:0!important;width:100%!important;background:Canvas!important;color:CanvasText!important}' +
+          'body>*:not(#password_confirm):not(:has(iframe[src*="recaptcha"])){display:none!important}' +
+          '#password_confirm :is(article,.no_memberwrap,.no_member_cont,.inner,.btn_box){display:block!important;width:auto!important;min-width:0!important;height:auto!important;margin:0!important;padding:0!important;border:0!important;background:none!important;text-align:center!important}' +
+          '#password_confirm{padding:18px 14px!important}#password_confirm .txt{color:inherit!important;font:600 16px system-ui!important}' +
+          '#password_confirm #password{box-sizing:border-box;width:100%!important;height:42px!important;margin:12px 0!important;padding:0 10px!important;border:1px solid #92929a;border-radius:9px;font-size:16px!important}' +
+          '#password_confirm button{float:none!important;min-width:40%!important;height:40px!important;margin:0 4px!important;border-radius:9px!important;font-size:15px!important}';
+        doc.head.appendChild(css);
+        doc.body.prepend(form);
+        pw.autocomplete = 'off';
+        win.alert = function (msg) {
+          if (!pw.value) { window.alert(String(msg)); return; }
+          fail(/비밀?번호.*(틀|잘못|다릅|맞지|일치하지)/.test(msg) ? '비밀번호가 틀렸어요.' : String(msg));
+        };
+        if (win.jQuery) win.jQuery(doc).on('ajaxError.dcappModify', function (_, xhr, opt) {
+          if (/\/modify_password_submit/.test(opt.url)) fail('비밀번호를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
+        });
+        function fit() { frame.style.height = Math.max(160, form.offsetHeight + 4) + 'px'; }
+        sizeObserver = new win.ResizeObserver(fit);
+        sizeObserver.observe(form);
+        fit();
+        loading.remove();
+        frame.style.visibility = 'visible';
+      };
+      frame.src = url.href;
+      dialog.append(style, loading, frame, cancel);
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      timer = setTimeout(function () { fail('비밀번호 확인 화면을 불러오지 못했어요.'); }, 15000);
+    }
     var btns = el('div', 'btn-justify-area rtfix'); btns.id = 'view_btn_area';
     btns.innerHTML = '<button type="button" class="btn-jusline-gray" data-go="' + listURL + '">목록보기</button> <button type="button" class="btn-jusline-inblue write" data-go="' + writeURL + '">글쓰기</button>';
     btns.addEventListener('click', function (e) { var b = e.target.closest('[data-go]'); if (b) location.href = b.getAttribute('data-go'); });
@@ -915,7 +1018,10 @@ enum PCMirror {
       var pc = document.querySelector(a[2]);
       if (!pc) return;
       var b = el('button', 'btn-jusline-gray', a[1]); b.type = 'button'; b.setAttribute('data-post-act', a[0]);
-      b.addEventListener('click', function () { click(pc); });
+      b.addEventListener('click', function () {
+        if (a[0] === 'modify' && !w.uid) openModifyPassword(pc);
+        else click(pc);
+      });
       btns.appendChild(b);
     });
     sec.querySelector('.gall-thum-btm-inner').appendChild(btns);
@@ -935,8 +1041,9 @@ enum PCMirror {
     // 댓글 입력 (모바일과 같은 칸 → 앱 댓글 입력창이 채워 주면 PC 입력칸으로 옮겨 등록)
     var pcName = document.getElementById('name_' + no), pcPw = document.getElementById('password_' + no);
     var anon = !!(pcName && pcName.type !== 'hidden' && pcPw && pcPw.type !== 'hidden');
+    var pcGalleryNick = anon && document.getElementById('use_gall_nick') && document.getElementById('gall_nick_name_' + no);
     function formHTML(suffix, id) {
-      return '<div class="comment-write"><form id="' + id + '" name="' + id + '" onsubmit="return comment_write_ok(this)">' +
+      return '<div class="comment-write"><form id="' + id + '" name="' + id + '" data-gallery-nick="' + esc(pcGalleryNick ? pcGalleryNick.value : '') + '" onsubmit="return comment_write_ok(this)">' +
         (anon ? '<div class="who"><ul class="who-lst"><li><input type="text" id="comment_nick' + suffix + '" name="comment_nick' + suffix + '" maxlength="20" placeholder="닉네임" class="ipt"></li><li><input type="password" id="comment_pw' + suffix + '" name="comment_pw' + suffix + '" maxlength="20" placeholder="비밀번호" class="ipt"></li></ul></div>' : '') +
         '<textarea placeholder="댓글을 입력해주세요." maxlength="400" id="comment_memo' + suffix + '" name="comment_memo' + suffix + '" class="comment-caption"></textarea>' +
         '<div class="btm-wrt-btns"><div class="lt"></div><div class="rt"><button type="submit" class="btn-comment-write">등록</button></div></div></form></div>';
@@ -1071,28 +1178,31 @@ enum PCMirror {
     // ----- PC 댓글 등록 -----
     // PC 폼은 use_gall_nick(_reply)이 'Y'면 적은 닉네임 대신 갤닉네임으로 올라간다 → 디시 함수로 갤닉 사용을 끄고 닉네임을 넣는다.
     // 답글 폼의 닉네임 칸은 name 속성이 없으므로 id(name_번호)로 찾는다.
-    function applyNick(suffix, isReply, nick) {
+    function applyNick(suffix, isReply, nick, useGalleryNick) {
       var nameEl = document.getElementById('name_' + suffix);
       if (!nameEl) return;
       var gall = document.getElementById('gall_nick_name_' + suffix);
-      // 앱이 닉네임을 못 넘겼으면 PC 칸에 이미 있는 값(저장된 닉네임)을 쓰고, 그것도 없으면 갤닉네임으로 (디시가 '닉네임을 입력하세요' 알림으로 막지 않게)
-      if (!nick) nick = nameEl.value || (gall && gall.value) || '';
+      // 직접 입력을 비운 경우에는 이전 입력값보다 지정 닉네임이 우선이다.
+      if (!String(nick || '').trim()) { nick = (gall && gall.value) || nameEl.value; useGalleryNick = true; }
       if (!nick) return;
-      var useGall = gall && gall.value === nick ? 'Y' : 'N';
+      var useGall = gall && gall.value && (useGalleryNick == null ? gall.value === nick : useGalleryNick) ? 'Y' : 'N';
       if (gall && typeof window.use_gall_nick_name === 'function') {
         try { window.use_gall_nick_name(useGall, isReply ? 'reply' : 'comment', suffix, false); } catch (e) {}
       }
       var flag = document.getElementById(isReply ? 'use_gall_nick_reply' : 'use_gall_nick');
       if (flag) flag.value = useGall;
       setVal(nameEl, useGall === 'Y' ? '' : nick);     // 갤닉으로 올릴 때는 실제 브라우저처럼 숨은 칸을 비움
+      if (anon && (window.__DCAPP_CONFIG__ || {}).nativeComment === false) return useGall === 'Y' ? '' : nick;
     }
     var pending = null;      // 지금 PC로 보내는 중인 댓글
+    function markTSSubmit() { try { if (window.__machuplugin001MarkSubmit) window.__machuplugin001MarkSubmit(); } catch (e) {} }
     function submitPC(memoEl, values, isReply) {
+      markTSSubmit();
       window.__dcappLastPCTurnstileRetry = function () { submitPC(memoEl, values, isReply); };
       pending = { memo: values.memo, reply: isReply };
       var suffix = memoEl.id.replace(/^memo_/, '');
       setVal(memoEl, values.memo);
-      applyNick(suffix, isReply, values.nick);
+      pending.nick = applyNick(suffix, isReply, values.nick, values.useGalleryNick);
       var pwEl = document.getElementById('password_' + suffix), codeEl = document.getElementById('code_' + suffix);
       if (values.pw && pwEl) setVal(pwEl, values.pw);
       if (values.code && codeEl) setVal(codeEl, values.code);
@@ -1114,7 +1224,7 @@ enum PCMirror {
       if (p.reply) { var row = cmtUL.querySelector('li.dcm-reply'); if (row) row.remove(); }
       var main = wb.querySelector('textarea');
       if (main && (!p.reply || main.value === p.memo)) setVal(main, '');
-      window.dispatchEvent(new CustomEvent('dcapp-pc-cmtdone'));
+      window.dispatchEvent(new CustomEvent('dcapp-pc-cmtdone', { detail: p.nick }));
       postApp('cmtok');
       setTimeout(renewTurnstile, 600);
     }
@@ -1248,7 +1358,7 @@ enum PCMirror {
           var guide = box && box.querySelector('.dccon_guidebox');
           if (!guide || !guide.querySelector('.tx_dccon')) return resolve('err:이 댓글창에는 ' + kind.name + '을 달 수 없어요');
           var suffix = memo.id.replace(/^memo_/, '');
-          applyNick(suffix, isReply, o.nick);
+          var sentNick = applyNick(suffix, isReply, o.nick, o.useGalleryNick);
           var pw = document.getElementById('password_' + suffix), code = document.getElementById('code_' + suffix);
           if (o.pw && pw) setVal(pw, o.pw);
           if (o.code && code) setVal(code, o.code);
@@ -1293,6 +1403,7 @@ enum PCMirror {
             var blocked = ipNotice(msg) || ipNotice(activeRequest && activeRequest.responseText);
             if (blocked) return done('err:' + blocked);
             if (msg.indexOf('사람인지') >= 0) {
+              markTSSubmit();
               // 더블콘: 첫 번째를 이미 디시가 받았으면 두 번째만 이어서 보냄 (처음부터 다시 하면 확인 토큰이 또 첫 번째에 쓰여 끝없이 확인을 요구함)
               var again = placed && placed.firstDone && placed.firstDone() ? Object.assign({}, o, { resume: true }) : o;
               window.__dcappLastPCTurnstileRetry = function () {
@@ -1328,6 +1439,7 @@ enum PCMirror {
               var row = isReply && cmtUL.querySelector('li.dcm-reply');
               if (row && !(row.querySelector('textarea') || {}).value) row.remove();
               if (o.first && res !== 'ok' && typeof window.comment_refresh === 'function') { try { window.comment_refresh(); } catch (x) {} }
+              window.dispatchEvent(new CustomEvent('dcapp-pc-cmtdone', { detail: sentNick }));
               postApp('cmtok');
               done('sent');
             } else if (res.indexOf('false||captcha') !== 0) {
@@ -1347,6 +1459,7 @@ enum PCMirror {
       });
     }
     window.__dcappPCDccon = function (o) {
+      markTSSubmit();
       // 더블콘: 첫 번째 요청은 디시 화면의 미리보기용이라 보내지 않고 두 개를 한 번에 보냄 (확인 토큰을 한 번만 씀).
       // 디시가 받지 않으면 디시 화면과 같은 두 단계로 다시 보냄
       if (o.first && !o.twoStep) o = Object.assign({}, o, { resume: true });
@@ -1531,7 +1644,8 @@ enum PCMirror {
 
     window.comment_write_ok = function (form) {
       var suf = form.id === 'comment_write_reple' ? '_reple' : '';
-      var values = { memo: (form.querySelector('textarea') || {}).value || '',
+      var values = { useGalleryNick: form.dataset.useGalleryNick == null ? null : form.dataset.useGalleryNick === 'Y',
+                     memo: (form.querySelector('textarea') || {}).value || '',
                      nick: (form.querySelector('#comment_nick' + suf) || {}).value || '', pw: (form.querySelector('#comment_pw' + suf) || {}).value || '',
                      code: (form.querySelector('input[name="captcha_codeC' + suf + '"]') || {}).value || '' };
       if (!values.memo.trim()) return false;
@@ -1933,7 +2047,11 @@ enum PCMirror {
     }
     function commentLi(src, reply, i) {
       var info = src.querySelector(':scope > .cmt_info, :scope > .reply_info') || src;
-      var w = writerParts(info.querySelector('.gall_writer'));
+      var gw = info.querySelector('.gall_writer'), w = writerParts(gw);
+      var author = byAuthor(gw);
+      // 차단·메모·답글에서 읽는 .nick에는 배지를 넣지 않는다. 익명 갤러리는 표시명에 이미 '글쓴'이 포함된다.
+      var badge = author && !(gw.querySelector('.nickname.an') && /^글쓴\s/.test(w.nick))
+        ? '<span class="dcm-author">글쓴</span>' : '';
       var li = el('li', reply ? 'comment-add' : 'comment');
       var cnoEl = info.querySelector('.btn_cmt_more[data-no], .btn_cmt_modify[data-no], .btn_cmt_delete[data-no]');
       var cno = (src.id && (src.id.match(/\d+$/) || [])[0])
@@ -1943,7 +2061,7 @@ enum PCMirror {
         || (cnoEl && cnoEl.getAttribute('data-no'))
         || '';
       li.setAttribute('no', cno); li.setAttribute('ch', String(i));
-      if (byAuthor(info.querySelector('.gall_writer'))) li.classList.add('on');      // 글쓴이 댓글은 디시 모바일처럼 색을 입힘
+      if (author) li.classList.add('on');
       var p = info.querySelector('.usertxt'), body = '';
       // 디시콘·글자콘 대댓글의 '@닉네임'은 본문 상자 밖에 따로 있음 → 앞에 붙임
       var outer = info.querySelector('a[class*="mention"]');
@@ -1974,7 +2092,7 @@ enum PCMirror {
       } else if (canEdit) {
         actionHTML = '<div class="dcm-more-wrap"><button type="button" class="dcm-cmt-more-btn" aria-label="댓글 메뉴">⋯</button><div class="dcm-more-pop"><button type="button" class="dcm-more-item cmt-mod-btn">수정</button></div></div>';
       }
-      li.innerHTML = (w.nick || w.ip ? '<div class="ginfo-area"><button type="button" class="nick">' + esc(w.nick) + '</button>' + (w.ip ? '<span class="ip blockCommentIp">(' + esc(w.ip) + ')</span>' : '') +
+      li.innerHTML = (w.nick || w.ip ? '<div class="ginfo-area">' + badge + '<button type="button" class="nick">' + esc(w.nick) + '</button>' + (w.ip ? '<span class="ip blockCommentIp">(' + esc(w.ip) + ')</span>' : '') +
         (w.uid ? '<a href="https://gallog.dcinside.com/' + esc(w.uid) + '">' + w.icon + '<span class="blockCommentId" style="display:none" data-info="' + esc(w.uid) + '"></span></a>' : '') + '</div>' : '') +
         '<p class="txt">' + body + '</p><span class="date">' + esc(dateStr) + '</span>' + actionHTML;
       // 대댓글 태그는 '@' 없이 닉네임만 (화면 표시만. 디시 원본·전송값·누르면 이동은 그대로)
@@ -2185,11 +2303,78 @@ enum PCMirror {
       var h = '';
       if (nextTr) h += makeRow('다음글', nextTr);
       if (prevTr) h += makeRow('이전글', prevTr);
-      h += '<a class="dcm-more-btn" href="' + esc(listURL) + '">글목록 더보기</a>';
       adjBox.innerHTML = h;
     }
     buildAdj();
     csec.appendChild(adjBox);
+    // 댓글 동기화로 앞뒤 글이 다시 그려져도 펼친 목록과 다음 쪽 번호는 유지한다.
+    function addPostList() {
+      var panel = el('div', 'dcm-post-list');
+      var button = el('button', 'dcm-more-btn', '글목록 더보기');
+      button.type = 'button';
+      panel.appendChild(button);
+      csec.appendChild(panel);
+      var nextPage = Math.max(1, page);
+      var seen = new Set([no]);
+      var list = new URL(listURL);
+      var filters = ['exception_mode', 'search_head', 'headid', 's_type', 's_keyword', 's_pos', 'list_num', 'sort_type'];
+      filters.forEach(function (key) { if (params.has(key)) list.searchParams.set(key, params.get(key)); });
+      button.addEventListener('click', async function () {
+        if (button.disabled || document.documentElement.classList.contains('dcapp-split-detail')) return;
+        button.disabled = true;
+        button.textContent = '불러오는 중…';
+        var request = new AbortController();
+        var timer = setTimeout(function () { request.abort(); }, 15000);
+        try {
+          list.searchParams.set('page', String(nextPage));
+          var res = await fetch(list.href, { credentials: 'same-origin', signal: request.signal });
+          if (!res.ok) throw new Error('목록 요청 실패');
+          var actual = new URL(res.url);
+          if (actual.origin !== list.origin || actual.pathname.replace(/\/$/, '') !== list.pathname.replace(/\/$/, '') ||
+              (actual.searchParams.get('page') || '1') !== String(nextPage) ||
+              ['id'].concat(filters).some(function (k) { return (actual.searchParams.get(k) || '') !== (list.searchParams.get(k) || ''); })) {
+            throw new Error('목록 조건 변경');
+          }
+          var doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+          if (!doc.querySelector('table.gall_list')) throw new Error('목록 응답 없음');
+          var ul = listUL(pcRows(doc));
+          var adjacent = new Set(Array.from(adjBox.querySelectorAll('a.dcm-adj-row'), function (a) {
+            return new URL(a.href).searchParams.get('no');
+          }));
+          var batch = new Set();
+          Array.from(ul.children).forEach(function (li) {
+            var link = new URL(li.querySelector('a.lt').href);
+            var id = link.searchParams.get('no');
+            if (link.origin !== list.origin || link.searchParams.get('id') !== gid || !/^\d+$/.test(id) ||
+                adjacent.has(id) || seen.has(id) || batch.has(id)) li.remove();
+            else batch.add(id);
+          });
+          if (batch.size) {
+            var sep = el('li', 'dcapp-pg-sep', '<span>' + nextPage + '페이지</span>');
+            ul.prepend(sep);
+            panel.insertBefore(ul, button);
+            batch.forEach(function (id) { seen.add(id); });
+          }
+          var pager = doc.querySelector('.bottom_paging_box:not(#kakao_search *):has(em)');
+          var hasNext = pager && Array.from(pager.querySelectorAll('a')).some(function (a) {
+            return a.classList.contains('page_next') || Number(t(a)) > nextPage;
+          });
+          if (hasNext || (!pager && batch.size)) {
+            nextPage++;
+            button.textContent = '글목록 더보기';
+          } else {
+            button.textContent = '마지막 페이지입니다';
+            return;
+          }
+        } catch (e) {
+          button.textContent = '목록을 불러오지 못했어요 · 다시 시도';
+        } finally {
+          clearTimeout(timer);
+        }
+        button.disabled = false;
+      });
+    }
+    addPostList();
     document.body.appendChild(root);
     var queued = false;
     function sync() { queued = false; syncComments(); syncVotes(); buildAdj(); liftPopups(); syncCaptcha(); queueImg(); styleUp(); }

@@ -6,7 +6,7 @@ struct BackupFile: Codable {
     var version = 2     // v1은 임시저장 사진·아이콘을 일부 제외한 백업도 있음
     var createdAt: Date
     var favorites: [Gallery]
-    var filters: FilterSettings
+    var filters: FilterSettings     // 움짤 5프레임 검사 포함. 구버전은 FilterSettings에서 꺼짐으로 복원
     var savedPosts: [SavedPost]
     var folders: [PostFolder]
     var archives: [String: Data]?          // 보관한 글 본문 사본 (파일 이름 → 내용)
@@ -28,7 +28,7 @@ struct BackupFile: Codable {
 @MainActor
 enum BackupManager {
     /// 앱 설정 스위치들 (UserDefaults)
-    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "alarmListRefresh", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "splitViewPortrait", "compactTopBar", "showIdCode", "controlBarVerticalLandscape", "controlBarVerticalPortrait", "controlBarAutoHide", "controlBarCollapsed", "controlBarMirrored", "duoStatusBarHorizontal", "duoStatusBarVertical", "pcWriteExperiment", "appTunnelBarButton", "controlBarFan", "controlBarSwipe", "swipeBarVertical", "controlBarButtonMove"]
+    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "hideOriginalAttachments", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "alarmListRefresh", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "splitViewPortrait", "compactTopBar", "showIdCode", "controlBarVerticalLandscape", "controlBarVerticalPortrait", "controlBarAutoHide", "controlBarCollapsed", "controlBarMirrored", "duoStatusBarHorizontal", "duoStatusBarVertical", "pcWriteExperiment", "appTunnelBarButton", "controlBarFan", "controlBarSwipe", "swipeBarVertical", "controlBarButtonMove"]
     /// 문자열 설정들 (UserDefaults)
     static let stringPrefKeys = ["appTheme", "controlBarOrder", "controlBarAutoHideStyle", "controlBarFanOrder"]
 
