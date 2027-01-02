@@ -10264,6 +10264,7 @@ enum ContentScript {
     writeInfo: writeInfo,
     refreshCaptcha: refreshCaptcha,
     nativeSubmit: nativeSubmit,
+    captureYtBlock: captureYtBlock,
     movieContext: movieContext,
     movieRegister: movieRegister,
     cancelSubmit: pcCancelSubmit,

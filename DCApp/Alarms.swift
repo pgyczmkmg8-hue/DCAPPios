@@ -77,6 +77,13 @@ final class AlarmStore: ObservableObject {
     let arrived = PassthroughSubject<[AlarmItem], Never>()
 
     private init() {
+        // 베타(API 전용): 예전 웹 수집 알람을 한 번 비우고, API에서 받은 것만 씁니다
+        if !Profile.defaults.bool(forKey: "alarmApiOnlyV1") {
+            Profile.defaults.set(true, forKey: "alarmApiOnlyV1")
+            Profile.defaults.removeObject(forKey: key)
+            Profile.defaults.removeObject(forKey: skippedKey)
+            return
+        }
         if let data = Profile.defaults.data(forKey: key),
            let saved = try? JSONDecoder().decode([AlarmItem].self, from: data) {
             items = saved
@@ -189,6 +196,30 @@ final class AlarmStore: ObservableObject {
             if DCGalleryID.bare(a.galleryID) == g && a.postNo == postNo { x.read = true }
             return x
         }
+    }
+
+    /// 베타: 공식 앱 API 알림함(type I)을 받아 앱 알림 목록에 합칩니다. 새로 추가된 개수를 돌려줍니다.
+    @discardableResult
+    func refreshFromAPI() async -> Int {
+        guard CredentialStore.currentAccountID != nil,
+              let raw = await DCAPIBridge.shared.fetchAlarmMessages(type: "I") else { return 0 }
+        var mapped: [AlarmItem] = []
+        for d in raw {
+            let gid = DCJson.str(d["gallery_id"])
+            guard !gid.isEmpty else { continue }
+            let no = DCJson.int(d["content_no"])
+            let cno = DCJson.int(d["comment_no"])
+            let type = DCJson.str(d["type"])
+            let title = DCJson.str(d["title"])
+            let message = DCJson.str(d["message"])
+            let subject = title.isEmpty ? message : title
+            mapped.append(AlarmItem(galleryID: gid, postNo: no, commentNo: cno > 0 ? cno : nil,
+                                    type: type.isEmpty ? DCJson.str(d["alarm_type"]) : type,
+                                    subject: subject, receivedAt: Date()))
+        }
+        let before = items.count
+        insert(mapped)
+        return items.count - before
     }
 
     func markAllRead() { items = items.map { var x = $0; x.read = true; return x } }

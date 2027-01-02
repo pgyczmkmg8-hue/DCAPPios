@@ -943,18 +943,9 @@ final class WebViewModel: NSObject, ObservableObject {
         backgroundCommentStatus = "댓글 등록 중…"
         composer?.jobID = id
         Task {
-            guard await releaseVPN(for: Self.vpnKey(page)) != .failed else {
-                await finishComment(id, job: job, result: CommentSendResult(status: 409, text: "VPN 해제 실패"),
-                                    info: body, composer: composer, nickname: sent, account: account)
-                background.end()
-                return
-            }
-            let send = AppTunnelManager.shared.beginSend()
-            defer { AppTunnelManager.shared.endSend(send) }
-            let result = await CommentSender.send(job, dataStore: dataStore) { [weak self] status in
-                self?.backgroundCommentStatus = status
-            }
-            await finishComment(id, job: job, result: result, info: body, composer: composer, nickname: sent, account: account)
+            // 베타: 공식 앱 API 댓글 등록만 사용 (웹 경로 없음)
+            let apiResult = await DCAPIBridge.shared.commentResult(page: page, payload: payload)
+            await finishComment(id, job: job, result: apiResult, info: body, composer: composer, nickname: sent, account: account)
             background.end()
         }
     }
@@ -3328,7 +3319,12 @@ final class WebViewModel: NSObject, ObservableObject {
         var bodyBlocks: [[String: Any]] = s.blocks.flatMap { b -> [[String: Any]] in
             if let img = b.image {
                 if let job = img.movie { return [["t": "raw", "html": job.html ?? job.marker]] }
-                if let raw = img.rawHTML { return [["t": "raw", "html": raw]] }      // 수정: 원래 있던 칸 그대로
+                if let raw = img.rawHTML {
+                    var item: [String: Any] = ["t": "raw", "html": raw]
+                    if let pkg = img.dcconPackage { item["dcconPkg"] = pkg }
+                    if let detail = img.dcconDetail { item["dcconDetail"] = detail }
+                    return [item]
+                }
                 let key = "\(img.id.uuidString)-\(img.data.count)"      // 같은 사진은 한 번만 올림
                 if skipData.contains(key) { return [["t": "image", "key": key]] }
                 return [["t": "image", "key": key, "b64": img.data.base64EncodedString(), "mime": img.mime, "ext": img.ext]]
@@ -3456,6 +3452,18 @@ final class WebViewModel: NSObject, ObservableObject {
         // 분할 화면의 글 수정: 등록 뒤 디시가 글 목록을 열면 수정한 글을 오른쪽에 다시 띄움
         if isDetailPane, let u = s.modifyPostURL { pendingModifyReturn = (u, Date()) }
         let (bodyBlocks, youtubeIDs) = writeBody(s, title: title)
+        // 베타: 공식 앱 API 등록만 사용 (웹 경로 없음)
+        if shouldUseAPIWrite(s, bodyBlocks: bodyBlocks, youtubeIDs: youtubeIDs) {
+            startAPIWrite(s, title: title, bodyBlocks: bodyBlocks, writeURL: webView.url)
+            return
+        }
+        s.submitting = false
+        let unsupported: String
+        if s.hasCaptcha { unsupported = "캡차가 필요한 글쓰기는 아직 API에서 지원하지 않아요" }
+        else if !s.movieJobs.isEmpty { unsupported = "동영상 첨부는 아직 API 글쓰기에서 지원하지 않아요" }
+        else { unsupported = "이 글쓰기는 아직 API에서 지원하지 않아요 (분할 화면·PC 모드 등)" }
+        showBanAlert(message: unsupported)
+        return
         // PC 글쓰기: 앱은 PC 글쓰기 칸을 채우기만 하고, 보안 확인과 '등록'은 사용자가 직접
         let manual = PCWrite.enabled && webView.url?.host == "gall.dcinside.com"
         if manual, !pcLiveReason.isEmpty {
@@ -3577,6 +3585,253 @@ final class WebViewModel: NSObject, ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - 공식 앱 API 글쓰기 (베타)
+
+    private func shouldUseAPIWrite(_ s: NativeWriteSession, bodyBlocks: [[String: Any]], youtubeIDs: [String]) -> Bool {
+        guard !s.hasCaptcha, s.movieJobs.isEmpty, !isDetailPane else { return false }
+        if PCWrite.enabled, webView.url?.host == "gall.dcinside.com" { return false }
+        for b in bodyBlocks {
+            switch b["t"] as? String ?? "" {
+            case "text", "raw", "youtube": continue
+            case "image": if b["b64"] as? String == nil { return false }
+            default: return false
+            }
+        }
+        return true
+    }
+
+    private func apiGalleryKey(_ s: NativeWriteSession, writeURL: URL?) -> String {
+        let section = Self.writeSection(writeURL)
+        let prefix = section == "mini" ? "mi$" : (section == "person" ? "pr$" : "")
+        return prefix + DCGalleryID.bare(s.galleryID)
+    }
+
+    private func startAPIWrite(_ s: NativeWriteSession, title: String, bodyBlocks: [[String: Any]], writeURL: URL?) {
+        let token = s.submitToken
+        let bridge = DCAPIBridge.shared
+        let galleryKey = apiGalleryKey(s, writeURL: writeURL)
+        let headNo = Int(s.head)
+        let headName = s.heads.first(where: { $0.no == s.head })?.name
+        let head: (no: Int, name: String)? = (headNo != nil && !(headName ?? "").isEmpty) ? (headNo!, headName!) : nil
+        let isAnon = s.isAnon
+        let anonNick = s.nickname.value
+        let anonPw = s.pw
+        let useGalleryNick = s.nickname.usesGallery
+        let isModify = s.modifyPostURL != nil
+        let articleNo = apiArticleNo(s, writeURL: writeURL)
+        Task { @MainActor [weak self] in
+            guard let self, self.nativeWrite === s, s.submitToken == token, !s.closing else { return }
+            if isModify, articleNo == nil {
+                s.submitting = false
+                self.showBanAlert(message: "글 수정 주소에서 글 번호를 찾지 못했어요")
+                return
+            }
+            var blocks: [DCWriteBlock] = []
+            var apiVoteKey: String?
+            var ytCache: [String: String] = [:]
+            for b in bodyBlocks {
+                switch b["t"] as? String ?? "" {
+                case "text":
+                    if let html = b["html"] as? String, !html.isEmpty { blocks.append(.html(html)) }
+                    else if let text = b["text"] as? String { blocks.append(.text(text)) }
+                case "image":
+                    guard let b64 = b["b64"] as? String, let data = Data(base64Encoded: b64), !data.isEmpty else {
+                        s.submitting = false
+                        self.showBanAlert(message: "사진 데이터를 읽지 못했어요")
+                        return
+                    }
+                    let mime = b["mime"] as? String ?? "image/jpeg"
+                    let ext = b["ext"] as? String ?? "jpg"
+                    blocks.append(.image(DCFilePart(field: "", filename: "image.\(ext)", mimeType: mime, data: data)))
+                case "raw":
+                    let html = b["html"] as? String ?? ""
+                    if let key = Self.pollKey(fromMarkerHTML: html) {
+                        apiVoteKey = key
+                        continue
+                    }
+                    let dcconTags = Self.dcconImageTags(fromHTML: html)
+                    if !dcconTags.isEmpty {
+                        let tag = dcconTags.joined()
+                        let detail = (b["dcconDetail"] as? String).flatMap(Int.init)
+                            ?? Self.dcconDetail(fromHTML: dcconTags[0])
+                            ?? Self.dcconDetail(fromHTML: tag)
+                        if let detail {
+                            let pkg = (b["dcconPkg"] as? String).flatMap(Int.init)
+                                ?? Self.dcconPackage(fromHTML: dcconTags[0])
+                                ?? Self.dcconPackage(fromHTML: tag)
+                            blocks.append(.dccon(tag: tag, detailIdx: detail, packageIdx: pkg))
+                        } else {
+                            blocks.append(.html(tag))
+                        }
+                    } else if !html.isEmpty {
+                        blocks.append(.html(html))
+                    }
+                case "youtube":
+                    let id = (b["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !id.isEmpty else { continue }
+                    let captured: String
+                    if let cached = ytCache[id] {
+                        captured = cached
+                    } else {
+                        let value = await self.call("return window.__dcapp && window.__dcapp.captureYtBlock ? window.__dcapp.captureYtBlock(id) : '';", ["id": id]) as? String ?? ""
+                        captured = value
+                        ytCache[id] = value
+                        bridge.log("유튜브 영상 칸 생성 \(id): \(value.isEmpty ? "실패(링크로 대체)" : "성공")")
+                    }
+                    if !captured.isEmpty {
+                        blocks.append(.html(captured))
+                    } else {
+                        blocks.append(.html("<p>https://youtu.be/\(id)</p>"))
+                    }
+                default:
+                    s.submitting = false
+                    self.showBanAlert(message: "API 글쓰기에서 지원하지 않는 본문이에요")
+                    return
+                }
+            }
+            let apiSession: DCAPISession
+            if isAnon {
+                apiSession = DCAPISession(kind: .anonymous, nickname: anonNick, password: anonPw, userId: nil, name: nil)
+            } else {
+                guard let login = await bridge.ensureLoginSession() else {
+                    guard self.nativeWrite === s, s.submitToken == token else { return }
+                    s.submitting = false
+                    self.showBanAlert(message: "API 로그인 실패\n\(bridge.lastLoginError ?? "베타 앱에서 계정으로 로그인하세요")")
+                    return
+                }
+                apiSession = login
+            }
+            guard self.nativeWrite === s, s.submitToken == token, !s.closing else { return }
+            if isAnon {
+                bridge.log("글쓰기 API 요청 \(galleryKey): 유동 닉=\(anonNick)\(isModify ? " / 수정 \(articleNo ?? 0)" : "")")
+            } else {
+                bridge.log("글쓰기 API 요청 \(galleryKey): 고닉 \(apiSession.id ?? "")/user_id=\(apiSession.userId ?? "")\(isModify ? " / 수정 \(articleNo ?? 0)" : "")")
+            }
+            do {
+                var options = DCArticleWriteOptions()
+                options.articleNo = articleNo
+                options.headText = head
+                options.useGalleryNickname = useGalleryNick
+                if let apiVoteKey { options.vote = apiVoteKey }
+                let result = try await bridge.client.writeArticleFull(
+                    gallery: galleryKey, subject: title, blocks: blocks, options: options, sessionOverride: apiSession
+                )
+                guard self.nativeWrite === s, s.submitToken == token else { return }
+                bridge.log("글쓰기 API 성공 \(galleryKey): \(String(DCJson.pretty(result).prefix(200)))")
+                self.finishAPIWriteSuccess(s, writeURL: writeURL)
+            } catch let error as DCError {
+                guard self.nativeWrite === s, s.submitToken == token else { return }
+                s.submitting = false
+                let desc = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                bridge.log("글쓰기 API 실패 \(galleryKey): \(desc)")
+                switch error {
+                case .api(let cause, _):
+                    if IPBlock.matches(cause) { self.handleIPBlock(cause, .write(s)); return }
+                    if Self.isWriteBlock(cause) { self.keepBlockedWrite(s) }
+                    var message = cause
+                    if cause.contains("잠시") || cause.contains("제한") || cause.contains("많") {
+                        message += "\n\n디시 서버가 글쓰기를 일시 제한했어요(도배 방지·IP/기기 제한).\n잠시 기다렸다가 다시 시도하거나 Wi-Fi/셀룰러를 바꿔 보세요."
+                        if isAnon { message += "\n유동(비로그인) 글쓰기는 더 제한적일 수 있어요. 계정으로 로그인해 보세요." }
+                    }
+                    self.showBanAlert(message: message)
+                case .captcha(let cause, _):
+                    self.showBanAlert(message: "API 글쓰기 캡차 필요: \(cause)")
+                case .otp(let cause, _, _):
+                    self.showBanAlert(message: "API 로그인 OTP 필요: \(cause)")
+                default:
+                    self.showBanAlert(message: "글쓰기 API 오류\n\(desc)")
+                }
+            } catch {
+                guard self.nativeWrite === s, s.submitToken == token else { return }
+                s.submitting = false
+                bridge.log("글쓰기 API 오류 \(galleryKey): \(error.localizedDescription)")
+                self.showBanAlert(message: "글쓰기 API 오류\n\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func finishAPIWriteSuccess(_ s: NativeWriteSession, writeURL: URL?) {
+        let gid = s.galleryID
+        let url = writeURL ?? webView.url
+        let modifiedURL = s.modifyPostURL
+        s.submitting = false
+        s.nickname.rememberAfterSuccess()
+        submissionSucceeded(refreshList: false)
+        DraftStore.shared.removeAuto(galleryID: gid)
+        let target = modifiedURL ?? Self.galleryListURL(for: gid, writeURL: url)
+        s.closing = true
+        nativeRecovery = nil
+        pendingWriteRecovery = nil
+        // 목록/글이 그려질 때까지 가림막(NativeWriteContainer.closing)을 유지해 뒤의 모바일 글쓰기 웹페이지가 비치지 않게 합니다
+        load(target)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard let self, self.nativeWrite === s, s.closing else { return }
+            if !self.webView.isLoading { self.nativeWrite = nil; return }
+            try? await Task.sleep(for: .seconds(10))
+            if self.nativeWrite === s, s.closing { self.nativeWrite = nil }
+        }
+        let message = modifiedURL != nil ? "글을 수정했어요 (API)" : "글이 등록됐어요 (API)"
+        showToast(message, seconds: 5) { [weak self] in self?.load(target) }
+        let section = Self.writeSection(url) ?? (gid.hasPrefix("mi$") ? "mini" : (gid.hasPrefix("pr$") ? "person" : "board"))
+        NotificationCenter.default.post(name: Self.postedNotification, object: nil,
+                                        userInfo: ["id": DCGalleryID.bare(gid), "section": section])
+    }
+
+    private func apiArticleNo(_ s: NativeWriteSession, writeURL: URL?) -> Int? {
+        if let u = s.modifyPostURL, let key = PostKey.from(u), let last = key.split(separator: "/").last, let no = Int(last) { return no }
+        if let u = writeURL {
+            let parts = u.pathComponents.filter { $0 != "/" }
+            if let i = parts.firstIndex(of: "modify"), i + 1 < parts.count, let no = Int(parts[i + 1]) { return no }
+            if let no = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "no" })?.value.flatMap(Int.init) { return no }
+        }
+        return nil
+    }
+
+    private static func pollKey(fromMarkerHTML html: String) -> String? {
+        guard let start = html.range(of: "<!--dcapp-api-poll:"), let end = html.range(of: "-->", range: start.upperBound..<html.endIndex) else { return nil }
+        let key = html[start.upperBound..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return key.isEmpty ? nil : key
+    }
+
+    private static func pollKey(fromResult result: [String: Any]) -> String? {
+        for key in ["key", "vote", "voteKey", "vote_key", "vote_no", "poll_no", "poll", "con_key", "vote_confirm", "idx", "no", "cause", "msg"] {
+            let value = DCJson.str(result[key]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty, value.lowercased() != "true" { return value }
+        }
+        return nil
+    }
+
+    private static func firstRegexCapture(_ pattern: String, in text: String) -> String? {
+        guard let rx = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let ns = text as NSString
+        guard let m = rx.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1 else { return nil }
+        return ns.substring(with: m.range(at: 1))
+    }
+
+    private static func dcconDetail(fromHTML html: String) -> Int? {
+        firstRegexCapture("(?:data-)?detail\\s*=\\s*[\"'](\\d+)[\"']", in: html).flatMap(Int.init)
+    }
+
+    /// summernote 디시콘 블록(삭제 버튼·dccon-view-box 감싸개 포함)에서 실제 <img> 태그만 꺼냅니다.
+    private static func dcconImageTags(fromHTML html: String) -> [String] {
+        guard let rx = try? NSRegularExpression(pattern: "<img\\b[^>]*\\bwritten_dccon\\b[^>]*>", options: [.caseInsensitive]) else { return [] }
+        let ns = html as NSString
+        return rx.matches(in: html, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
+    }
+
+    private static func dcconPackage(fromHTML html: String) -> Int? {
+        firstRegexCapture("(?:data-)?package\\s*=\\s*[\"'](\\d+)[\"']", in: html).flatMap(Int.init)
+    }
+
+    private static func pollEndDate(date: String, hour: String, minute: String) -> String? {
+        guard let h = Int(hour), let m = Int(minute), !date.isEmpty else { return nil }
+        if h >= 24, let d = DateFormatter.dcDay.date(from: date), let next = Calendar.current.date(byAdding: .day, value: 1, to: d) {
+            return "\(DateFormatter.dcDay.string(from: next)) 00:" + String(format: "%02d", min(59, max(0, m)))
+        }
+        return "\(date) " + String(format: "%02d:%02d", min(23, max(0, h)), min(59, max(0, m)))
     }
 
     /// PC 양식을 못 채운 순간의 상태를 '진단 복사'와 진단 기록에 남김
@@ -4079,35 +4334,55 @@ final class WebViewModel: NSObject, ObservableObject {
                     endDate: Bool, date: String, hour: String, minute: String,
                     preview: Bool, permission: String) async -> String {
         guard let s = nativeWrite else { return "nowrite" }
-        let opts: [[String: Any]] = options.map { o in
-            var d: [String: Any] = ["text": o.text]
-            if let img = o.image {
-                d["b64"] = img.data.base64EncodedString()
-                d["mime"] = img.mime
-                d["ext"] = img.ext
+        if s.blocks.contains(where: { $0.image?.label == "투표" || ($0.image?.rawHTML?.contains("dcapp-api-poll:") ?? false) }) {
+            showToast("투표는 하나만 등록할 수 있어요")
+            return "hasPoll"
+        }
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOptions = options.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard !trimmedTitle.isEmpty, trimmedTitle.count <= 40, trimmedOptions.count >= 2, trimmedOptions.count <= 20,
+              trimmedOptions.allSatisfy({ !$0.isEmpty && $0.count <= 30 }) else {
+            showToast("제목과 보기를 확인해 주세요")
+            return "invalid"
+        }
+        let bridge = DCAPIBridge.shared
+        guard await bridge.ensureLoginSession() != nil else {
+            showToast("투표 API 로그인 실패\n\(bridge.lastLoginError ?? "베타 앱에서 계정으로 로그인하세요")", seconds: 5)
+            return "failed"
+        }
+        let endString: String? = endDate ? Self.pollEndDate(date: date, hour: hour, minute: minute) : nil
+        if endDate, endString == nil {
+            showToast("종료 시간을 읽지 못했어요")
+            return "invalid"
+        }
+        var poll = DCPollCreateOptions(title: trimmedTitle, items: trimmedOptions)
+        poll.images = options.map { o in
+            guard let img = o.image else { return nil }
+            return DCFilePart(field: "", filename: "vote.\(img.ext)", mimeType: img.mime, data: img.data)
+        }
+        poll.multiple = multi ? max(2, min(multiCount, options.count)) : nil
+        poll.preview = preview
+        poll.endDate = endString
+        poll.permission = permission
+        let galleryKey = apiGalleryKey(s, writeURL: webView.url)
+        do {
+            let result = try await bridge.client.createPoll(gallery: galleryKey, options: poll)
+            bridge.log("투표 API 응답 \(galleryKey): \(String(DCJson.pretty(result).prefix(300)))")
+            guard let key = Self.pollKey(fromResult: result) else {
+                showToast("투표는 만들어졌지만 키를 찾지 못했어요\n\(String(DCJson.pretty(result).prefix(80)))", seconds: 6)
+                return "failed"
             }
-            return d
+            let block = WriteBlock(image: WriteImage(data: Data(), mime: "", ext: "", preview: nil,
+                                                    rawHTML: "<!--dcapp-api-poll:\(key)-->", label: "투표"))
+            appendBlocks([block], to: s)
+            showToast("투표를 넣었어요")
+            return "ok"
+        } catch {
+            let desc = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+            bridge.log("투표 API 실패 \(galleryKey): \(desc)")
+            showToast("투표를 만들지 못했어요\n\(desc)", seconds: 5)
+            return "failed"
         }
-        let payload: [String: Any] = [
-            "title": title, "options": opts, "multi": multi, "multiCount": multiCount,
-            "endDate": endDate, "date": date, "hour": hour, "minute": minute,
-            "preview": preview, "permission": permission,
-        ]
-        let r = await call("return window.__dcapp ? await window.__dcapp.submitVote(p) : 'noscript';", ["p": payload]) as? String ?? "error"
-        guard nativeWrite === s else { return "gone" }
-        switch r {
-        case "ok":
-            s.webFeature = "투표"
-            finishWebFeature()
-        case "hasPoll": showToast("투표는 하나만 등록할 수 있어요")
-        case "invalid": showToast("제목과 보기를 확인해 주세요")
-        case "nofeature", "notwrite", "noscript": showToast("이 글에서는 투표를 쓸 수 없어요")
-        case _ where r.hasPrefix("imgfail"):
-            let n = r.split(separator: ":").last.map(String.init) ?? ""
-            showToast("보기 \(n)번 사진을 올리지 못했어요")
-        default: showToast("투표를 만들지 못했어요")
-        }
-        return r
     }
 
     /// 동영상·디시콘·유튜브·투표: 디시 화면에서 그 기능을 열어 넣게 하고, 다 넣으면 앱 화면으로 가져옴
@@ -4374,6 +4649,19 @@ final class WebViewModel: NSObject, ObservableObject {
             }
         } else if big {
             for index in blocks.indices { blocks[index].image?.label = "대왕 디시콘" }
+        }
+        let pickedItems = [first, item].compactMap { $0 }
+        if blocks.count == pickedItems.count, !pickedItems.isEmpty {
+            for (index, picked) in pickedItems.enumerated() where blocks.indices.contains(index) {
+                blocks[index].image?.dcconPackage = picked.pkg
+                blocks[index].image?.dcconDetail = picked.detail
+            }
+        } else if let picked = pickedItems.first {
+            // 더블 디시콘은 두 콘이 한 블록(HTML)에 들어오므로 첫 콘 정보를 대표로 저장
+            for index in blocks.indices {
+                blocks[index].image?.dcconPackage = picked.pkg
+                blocks[index].image?.dcconDetail = picked.detail
+            }
         }
         appendBlocks(blocks, to: s)
         RecentDccon.add([first, item].compactMap { $0 })
@@ -5422,25 +5710,7 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 모바일 페이지와 같은 50초 간격. 창이 여러 개여도 한 번만 물어봄
     private func startAlarmPolling() {
-        alarmPollTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                guard let self else { return }
-                // 오른쪽 글 화면에서는 알림 확인용 스크립트도 실행하지 않는다.
-                guard !self.isDetailPane, !self.isUploader else { continue }
-                // 설정에서 켰으면 고른 간격마다 모바일 웹에서도 받음 (보이는 창에서만, 아래 PC 확인과 별개)
-                if UIApplication.shared.applicationState == .active, self.webView.window != nil, DCNotify.foregroundDue(),
-                   let list = await DCNotify.foregroundList() {
-                    self.addAlarmsSkippingBlocked(AlarmStore.shared.takeOld(list))
-                }
-                guard !self.isDetailPane, UIApplication.shared.applicationState == .active, !DCRateLimit.active,
-                      self.webView.url?.host == "gall.dcinside.com", !self.webView.isLoading,
-                      Date().timeIntervalSince(Self.lastAlarmPoll) >= 50 else { continue }
-                Self.lastAlarmPoll = Date()
-                guard let list = await self.call("return window.__dcapp && window.__dcapp.pcAlarms ? await window.__dcapp.pcAlarms() : null;") as? [[String: Any]] else { continue }
-                self.addAlarmsSkippingBlocked(AlarmStore.shared.takeOld(list.map { a in var x = a; x["pc"] = true; return x }))
-            }
-        }
+        // 베타(API 전용): 알림은 공식 앱 API에서만 받습니다 (웹 페이지 알림 수집 없음)
     }
 
     // MARK: - 알림: 차단한 사람이 보낸 것 거르기
@@ -6087,8 +6357,8 @@ extension WebViewModel: WKScriptMessageHandler {
             showToast("계속 막혀서 멈췄어요. 잠시 뒤 다시 시도해 주세요")
         case "cmt429":   // 댓글 등록이 429로 막힘 → 자동 재등록이 처리함 (기기 클립보드는 건드리지 않음)
             break
-        case "alarms":   // 디시 알림 응답(/alarm/notification) → 갤러리 창의 알림 탭에 쌓기
-            if let list = body["items"] as? [[String: Any]] { addAlarmsSkippingBlocked(list) }
+        case "alarms":   // 베타(API 전용): 웹 페이지 알림은 무시
+            break
         case "pwskip":
             showToast("비밀번호 변경 안내를 건너뛰었어요")
         case "blockmiss":
@@ -7411,10 +7681,27 @@ enum PCWrite {
     static let key = "pcWriteExperiment"
     static let defaultEnabled = true
     static let autoTapKey = "pcWriteAutoTap"
-    static var enabled: Bool { Profile.defaults.object(forKey: key) as? Bool ?? defaultEnabled }
-    static var autoTapEnabled: Bool { Profile.defaults.bool(forKey: autoTapKey) }
-
+    // 베타(API 전용): PC 웹 글쓰기로 빠지지 않게 PC 글쓰기 실험을 항상 끕니다
+    static var enabled: Bool { false }
+    static var autoTapEnabled: Bool { false }
+    static func disable() { Profile.defaults.set(false, forKey: key) }
+    /// 켠 뒤 처음 글을 쓸 때의 안내를 확인했는지
+    static var noticeShown: Bool {
+        get { Profile.defaults.bool(forKey: "pcWriteNoticeShown") }
+        set { Profile.defaults.set(newValue, forKey: "pcWriteNoticeShown") }
+    }
     static func isRejection(_ message: String) -> Bool {
         ["비공식 확장", "올바른 방법", "비정상"].contains { message.contains($0) }
     }
+}
+
+
+extension DateFormatter {
+    nonisolated static let dcDay: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
 }

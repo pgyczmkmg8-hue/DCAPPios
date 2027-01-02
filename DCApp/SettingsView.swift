@@ -22,8 +22,7 @@ struct SettingsView: View {
     @State private var showAboutAfterTutorial = false
     @State private var currentID: String? = CredentialStore.currentAccountID
 
-    @AppStorage(PCWrite.key, store: Profile.defaults) private var pcWrite = PCWrite.defaultEnabled
-    @AppStorage(PCWrite.autoTapKey, store: Profile.defaults) private var pcWriteAutoTap = false
+    @AppStorage(PCWrite.key, store: Profile.defaults) private var pcWrite = false
     @AppStorage(DuoStatusBar.verticalKey, store: Profile.defaults) private var duoVerticalStatus = false
     /// 아이폰 듀오에서만 (판별은 DuoStatusBar.isAvailable)
     private var showsDuoStatusToggle: Bool { DuoStatusBar.isAvailable }
@@ -31,7 +30,7 @@ struct SettingsView: View {
     @AppStorage(ControlBarItem.fanKey, store: Profile.defaults) private var fanBar = false
     @AppStorage(ControlBarItem.swipeKey, store: Profile.defaults) private var swipeBar = true
     private var experimentalOn: Int {
-        [pcWrite && pcWriteAutoTap, showsDuoStatusToggle && duoVerticalStatus, fanBar, swipeBar, filters.settings.similarImages].filter { $0 }.count
+        [pcWrite, showsDuoStatusToggle && duoVerticalStatus, fanBar, swipeBar, filters.settings.similarImages].filter { $0 }.count
     }
 
     var body: some View {
@@ -47,7 +46,7 @@ struct SettingsView: View {
                         }
                     }
                 } footer: {
-                    Text(showsDuoStatusToggle ? "새 컨트롤바 · 등록 버튼 자동 누르기 · 듀오 상태바 세로 · 부채꼴 컨트롤바 · 유사 이미지 차단" : "새 컨트롤바 · 등록 버튼 자동 누르기 · 부채꼴 컨트롤바 · 유사 이미지 차단")
+                    Text(showsDuoStatusToggle ? "새 컨트롤바 · PC 글쓰기 · 듀오 상태바 세로 · 부채꼴 컨트롤바 · 유사 이미지 차단" : "새 컨트롤바 · PC 글쓰기 · 부채꼴 컨트롤바 · 유사 이미지 차단")
                 }
 
                 // 계정 / 테마
@@ -159,6 +158,13 @@ struct SettingsView: View {
 
                 // 앱 전용 VPN / 프록시 (AppTunnel): 켜기·상세 설정·429 자동 켜기 (버전 정보 바로 위)
                 AppTunnelSettingsSection()
+
+                // 공식 앱 API 테스트 (베타 사본 전용)
+                Section("베타 테스트") {
+                    NavigationLink { DCAPIPlaygroundView() } label: {
+                        Label("공식 앱 API 도구", systemImage: "network")
+                    }
+                }
 
                 // 튜토리얼 다시 보기 + 버전 정보 (맨 아래)
                 Section {
@@ -1384,7 +1390,6 @@ struct ControlBarOrderView: View {
 // MARK: - 도구 (글쓰기 · 댓글 · 자짤)
 
 struct ToolsSettingsView: View {
-    @AppStorage(PCWrite.key, store: Profile.defaults) private var pcWrite = PCWrite.defaultEnabled
     @ObservedObject private var autoImages = AutoImageStore.shared
     @AppStorage("dockComment", store: Profile.defaults) private var dockComment = true
     @AppStorage("nativeComment", store: Profile.defaults) private var nativeComment = true
@@ -1409,13 +1414,6 @@ struct ToolsSettingsView: View {
         Form {
             // 글쓰기
             Section {
-                Toggle(isOn: $pcWrite) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("PC 글쓰기")
-                        Text("새 글을 쓸 때 PC 양식을 사용해요. 끄면 모바일 양식을 사용해요.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
                 Picker("글쓰기 화면", selection: $nativeWrite) {
                     Text("앱 글쓰기").tag(true)
                     Text("디시 원래 화면").tag(false)
@@ -1650,8 +1648,6 @@ struct ThemeSettingsView: View {
 
 /// 설정 → 실험적 기능. 저장하는 키·기본값은 예전 그대로이고 자리만 모음
 struct ExperimentalSettingsView: View {
-    @AppStorage(PCWrite.key, store: Profile.defaults) private var pcWrite = PCWrite.defaultEnabled
-    @AppStorage(PCWrite.autoTapKey, store: Profile.defaults) private var pcWriteAutoTap = false
     @AppStorage(DuoStatusBar.verticalKey, store: Profile.defaults) private var duoVerticalStatus = false
     @ObservedObject private var filters = FilterStore.shared
     @AppStorage(ControlBarItem.fanKey, store: Profile.defaults) private var fanBar = false
@@ -1680,16 +1676,6 @@ struct ExperimentalSettingsView: View {
                 }
             } footer: {
                 Text("모서리 버튼을 누른 채 위로 밀면 세로 바, 옆으로 밀면 가로 바. 한 번 실행하면 다시 버튼 하나로 접혀요." + "\n부채꼴 컨트롤바와는 하나만 켤 수 있어요.")
-            }
-
-            if pcWrite {
-                Section {
-                    Toggle(isOn: $pcWriteAutoTap) {
-                        Text("등록 버튼 자동 누르기 (실험)")
-                    }
-                } footer: {
-                    Text("PC 글쓰기에서 마지막 등록 버튼을 자동으로 눌러요. 기기와 iOS 버전에 따라 동작하지 않거나 등록이 거절될 수 있어요.")
-                }
             }
 
             if DuoStatusBar.isAvailable {      // 아이폰 듀오에서만

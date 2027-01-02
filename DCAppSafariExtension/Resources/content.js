@@ -5,7 +5,7 @@
   // 로그인·인증 페이지는 자동 전환하지 않음
   if (/^https?:\/\/(sign|msign)\.dcinside\.com\b/i.test(href)) return;
 
-  var appURL = 'dcappios://open?url=' + encodeURIComponent(href);
+  var appURL = 'dcappiosbeta://open?url=' + encodeURIComponent(href);
 
   // 같은 탭·같은 URL에서 무한 반복 방지
   var key = 'dcapp_safari_redirected';

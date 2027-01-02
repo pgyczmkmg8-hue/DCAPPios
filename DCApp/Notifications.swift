@@ -7,7 +7,7 @@ import WebKit
 /// 앱이 백그라운드에 있을 때 iOS가 정한 간격으로 깨워주면(BGAppRefreshTask)
 /// 웹뷰의 로그인 쿠키로 디시 알림 목록(/alarm/notification)을 받아서 새것만 로컬 알림으로 띄움
 enum DCNotify {
-    static let refreshTaskID = "MACHU.DCApp.refresh"          // Info.plist BGTaskSchedulerPermittedIdentifiers 와 같아야 함
+    static let refreshTaskID = "MACHU.DCAPPbeta.refresh"          // Info.plist BGTaskSchedulerPermittedIdentifiers 와 같아야 함
     static let enabledKey = "notifyEnabled"
     static let openURL = Notification.Name("DCOpenNotificationURL")
     private static let seenKey = "notifySeenKeys"

@@ -46,6 +46,10 @@ struct WriteImage: Identifiable {
     var size: WriteImageSize? = nil
     /// 올리는 중인 영상 (본문의 자리 표시 카드). 끝나면 rawHTML 칸으로 바뀜
     var movie: MovieJob? = nil
+    /// 디시콘 피커로 넣은 디시콘 정보 (API 글쓰기 detail_idx용)
+    var dcconPackage: String? = nil
+    var dcconDetail: String? = nil
+
     // 임시저장 복원 때도 별도 파일 없이 두 번째 콘까지 표시한다.
     private static let stickerSource = try? NSRegularExpression(
         pattern: #"<img\b(?=[^>]*\bwritten_dccon\b)[^>]*?\ssrc=["']([^"']+)["']"#, options: .caseInsensitive)
@@ -107,7 +111,7 @@ nonisolated struct WriteBlockDrag: Codable, Transferable {
 }
 
 extension UTType {
-    nonisolated static let dcappWriteBlock = UTType(exportedAs: "MACHU.DCApp.writeblock")
+    nonisolated static let dcappWriteBlock = UTType(exportedAs: "MACHU.DCAPPbeta.writeblock")
 }
 
 struct WriteHead: Identifiable, Hashable {

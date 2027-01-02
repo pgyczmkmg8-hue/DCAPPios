@@ -247,14 +247,21 @@ struct AlarmsScreen: View {
             .environment(\.editMode, .constant(.inactive))
             .navigationTitle("알림")
             .navigationBarTitleDisplayMode(.inline)
+            .task { await store.refreshFromAPI() }
             .toolbar {
-                if !store.items.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink { DCAPINotificationsFullView() } label: { Image(systemName: "slider.horizontal.3") }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            Task { await store.refreshFromAPI() }
+                        } label: { Label("API에서 새로고침", systemImage: "arrow.clockwise") }
+                        if !store.items.isEmpty {
                             Button("모두 읽음으로") { store.markAllRead() }
                             Button("전체 삭제", role: .destructive) { store.removeAll() }
-                        } label: { Image(systemName: "ellipsis.circle") }
-                    }
+                        }
+                    } label: { Image(systemName: "ellipsis.circle") }
                 }
             }
     }

@@ -565,6 +565,7 @@ struct DCApp: App {
                 .environment(\.font, fonts.swiftUIFont)     // 고른 글꼴 (nil = 시스템). .font(...)를 직접 준 곳은 그대로
                 .overlay { LockCover() }                    // 잠겨 있으면 첫 화면부터 가림 (가림막 창이 뜨기 전 깜빡임 방지)
                 .task { await AppLock.shared.startup() }    // 잠금이 켜져 있으면 켜자마자 인증
+                .task { await DCAPIBridge.shared.syncWithWebAccount() }    // 베타: 웹 로그인/로그아웃에 API 세션 동기화
                 // 광고차단 원격 자료(디시 필터·NamuLink)는 백그라운드로 받아 캐시 (시작을 기다리지 않음, 6시간 간격)
                 .task { AdFilterUpdater.refreshIfNeeded() }
                 .task { AppTunnelManager.shared.startObserving() }
@@ -936,7 +937,7 @@ struct RootView: View {
             if let url = note.object as? URL { DCNotify.pendingURL = nil; router.open(url) }
         }
         .onOpenURL { url in
-            // dcappios://open?url=<디시 주소>  또는  dcappios://board/ipad/123 (= m.dcinside.com/board/ipad/123)
+            // dcappiosbeta://open?url=<디시 주소>  또는  dcappios://board/ipad/123 (= m.dcinside.com/board/ipad/123)
             if let target = Self.dcURL(fromScheme: url) { router.open(target) }
         }
         .sheet(item: $router.sheet) { sheet in
@@ -1038,11 +1039,11 @@ struct DetailPlaceholder: View {
 }
 
 extension RootView {
-    /// dcappios:// 주소를 디시 주소로 바꿈. 디시 주소가 아니면 nil (다른 사이트는 열지 않음)
+    /// dcappiosbeta:// 주소를 디시 주소로 바꿈. 디시 주소가 아니면 nil (다른 사이트는 열지 않음)
     /// - dcappios://open?url=https%3A%2F%2Fm.dcinside.com%2Fboard%2Fipad%2F123
     /// - dcappios://board/ipad/123  →  https://m.dcinside.com/board/ipad/123
     nonisolated static func dcURL(fromScheme url: URL) -> URL? {
-        guard url.scheme?.lowercased() == "dcappios",
+        guard url.scheme?.lowercased() == "dcappiosbeta",
               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         func isDC(_ u: URL) -> Bool {
             guard ["http", "https"].contains(u.scheme?.lowercased() ?? ""), let h = u.host?.lowercased() else { return false }
