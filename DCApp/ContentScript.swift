@@ -141,6 +141,8 @@ enum ContentScript {
       // 글 아래 목록보기·글쓰기·수정·삭제 버튼 줄 — 앱 컨트롤바/수정·삭제 버튼으로 대신함 (수정·삭제는 숨긴 채로 앱이 대신 누름)
       '#view_btn_area{display:none!important}',
       // 펌글(다른 글 퍼 온 카드): PC 전용 상자라 PC 시트를 끄면 민글자로 풀림 → 둥근 카드 [갤러리·글쓴이·숫자 / 제목·본문]
+      // 디시 reset.css가 순간적으로 못 받아졌을 때 링크 기본 밑줄이 남지 않게
+      'a,a:active,a:hover,a:visited{text-decoration:none}',
       '.thum-txtin .cloned_card{border:1px solid #e1e3ea!important;border-radius:14px!important;overflow:hidden!important;background:#fff!important;margin:4px 0 12px!important;text-align:left!important}',
       '.cloned_card .gallview_head{display:block!important;height:auto!important;margin:0!important;padding:11px 14px!important;background:#f7f8fb!important;border:0!important;border-bottom:1px solid #eef0f6!important}',
       '.cloned_card .gallview_head>a{display:block;text-decoration:none!important}',
@@ -503,16 +505,17 @@ enum ContentScript {
       // 본문이 짧아도 글목록 5칸 정도(약 300px)는 보이게 (댓글 영역이 위로 붙지 않도록)
       '.thum-txt{min-height:300px!important}',
       // 같은 문단에 연달아 있는 두 디시콘만 한 줄로. 좁은 분할 창에서는 각각 절반까지 줄인다.
-      ':is(#dcapp-m,body) .thum-txtin :is(p,div,span):has(>.written_dccon:first-child+.written_dccon:last-child)>.written_dccon{display:inline-block!important;vertical-align:top!important;float:none!important;margin:0!important;max-width:50%!important;height:auto!important}',
+      ':is(#dcapp-m,body) .thum-txtin :is(p,div,span):has(>.written_dccon:first-child+.written_dccon:last-child)>.written_dccon{display:inline-block!important;vertical-align:top!important;float:none!important;margin:0!important;max-width:50%!important}',
       ':is(#dcapp-m,body) .thum-txtin .cont.dccon:has(>.cont-inr+.cont-inr){display:inline-flex!important;flex-wrap:nowrap!important;max-width:100%!important}',
       ':is(#dcapp-m,body) .thum-txtin .cont.dccon:has(>.cont-inr+.cont-inr)>.cont-inr{max-width:50%!important;min-width:0!important}',
-      '.thum-txtin img{max-width:100%!important;height:auto!important}',
+      '.thum-txtin img:not(.written_dccon){max-width:100%!important;height:auto!important}',
       // 매니저 차단 이미지: 디시의 흐릿한 안내 그림 대신 누를 수 있는 카드. 펼친 뒤에는 디시가 원본을 감싼 칸의 숨김을 풂
       '.thum-txtin button.btn_img_block{display:flex!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;width:100%!important;max-width:360px!important;min-height:96px!important;height:auto!important;margin:6px 0!important;padding:16px!important;border:1px dashed rgba(128,128,128,.55)!important;border-radius:12px!important;background:rgba(128,128,128,.10)!important;-webkit-appearance:none!important;cursor:pointer}',
       '.thum-txtin button.btn_img_block img{display:none!important}',
       '.thum-txtin button.btn_img_block::after{content:"매니저가 차단한 이미지\\A눌러서 보기";white-space:pre-line;text-align:center;font:600 14px/1.7 -apple-system,sans-serif;color:#6b6b73}',
       '.thum-txtin button.btn_img_block[data-dcapp-opened]{display:none!important}',
-      '.thum-txtin div:has(>[data-block][data-dcapp-open]),.thum-txtin .img_area:has([data-block][data-dcapp-open]){display:block!important}',
+      '.thum-txtin [data-dcapp-mgr-closed]{display:none!important}',
+      'html.darkmode .thum-txtin button.btn_img_block::after{color:#c7c7cc}',
       '.thum-txtin video,.thum-txtin iframe{max-width:100%!important}',
       // 스포일러 글: 경고 칸(#spoiler) 또는 흐려진 본문(.dcapp-spo-blur)을 누르기 전까지 본문을 흐리게 (내부 링크·사진 오동작은 차단, 블러 영역 탭 시 해제)
       '.thum-txtin > .dcapp-spo-blur{display:block!important;padding:0!important;margin:0!important;filter:blur(22px)!important;-webkit-filter:blur(22px)!important;clip-path:inset(0)!important;pointer-events:auto!important;cursor:pointer!important;-webkit-user-select:none!important;user-select:none!important}',
@@ -2051,6 +2054,8 @@ enum ContentScript {
   }
   function dcconKey(m) {
     if (!m || !m.tagName || !/^(IMG|VIDEO)$/.test(m.tagName)) return null;
+    // 모바일 움짤의 로딩 그림도 dccon_loading_nobg200.png를 쓴다. 파일 번호가 있는 본문 움짤은 사진으로 센다.
+    if (m.matches('img.gif-mp4[data-gif][data-fileno]') && /dccon_loading_nobg200\.png/.test(m.getAttribute('data-original') || '')) return null;
     var s = mediaSrc(m);
     if (!/dccon/i.test(s) && !/dccon/i.test(clsOf(m))) return null;
     var q = s.match(/[?&]no=([^&#]+)/);
@@ -2082,7 +2087,7 @@ enum ContentScript {
   function imgBlockable(m) {
     if (!m || !m.tagName) return false;
     var body = articleBody();
-    if (!body || !body.contains(m) || (m.closest && m.closest('#spoiler'))) return false;
+    if (!body || !body.contains(m) || m.closest('#spoiler, button.btn_img_block, [data-dcapp-mgr-closed]')) return false;
     if (m.tagName === 'VIDEO') return !dcconKey(m) && !!galleryMediaURL(m);
     return m.tagName === 'IMG' && !dcconKey(m);
   }
@@ -2102,23 +2107,55 @@ enum ContentScript {
     return blk ? blk.querySelector('img, video') : null;
   }
   // ---------- 매니저 차단 이미지 ----------
+  // 모바일은 원본을 별도 img로 주지 않고 안내 링크에 담는다. blcok은 실제 디시 클래스 철자.
+  function prepareManagerImages() {
+    var body = articleBody();
+    if (!body) return;
+    body.querySelectorAll('a.btn-img-blcok[data-banned="1"][data-original][data-fileno]').forEach(function (a) {
+      if (a.closest('.img-comment, .img_comment, #comment_box, form') ||
+          !a.querySelector(':scope > img[src$="/block_img.png"]')) return;
+      var url;
+      try { url = new URL(a.getAttribute('data-original'), location.href); } catch (e) { return; }
+      if (url.protocol !== 'https:' || !/^dcimg\d*\.dcinside\.(co\.kr|com)$/.test(url.hostname) ||
+          url.pathname !== '/viewimage.php' || !url.searchParams.get('no')) return;
+      var btn = document.createElement('button'), wrap = document.createElement('span'), img = document.createElement('img');
+      btn.type = 'button'; btn.className = 'btn_img_block';
+      btn.setAttribute('aria-label', '매니저가 차단한 이미지 보기');
+      wrap.setAttribute('data-dcapp-mgr-closed', '1');
+      img.setAttribute('data-block', 'Y');
+      img.setAttribute('data-original', url.href);
+      ['alt', 'data-fileno', 'data-phash', 'data-nummark', 'zoom-number', 'data-comment'].forEach(function (k) {
+        if (a.hasAttribute(k)) img.setAttribute(k, a.getAttribute(k));
+      });
+      wrap.appendChild(img);
+      a.replaceWith(btn, wrap);
+    });
+  }
   // PC 글은 안내 그림 버튼(.btn_img_block) 바로 뒤에 원본(img·video[data-block])을 숨겨서 같이 줌. 디시 화면에서는 버튼을 눌러야 보임
   function openManagerImage(btn) {
     var next = btn.nextElementSibling;
-    var selector = 'img[data-block], video[data-block]';
+    var selector = 'img[data-block="Y"], video[data-block="Y"]';
     var m = next && (next.matches(selector) ? next : next.querySelector(selector));
-    if (!m || m.closest('button.btn_img_block')) return false;
-    for (var p = m.parentElement; p && p !== btn.parentElement; p = p.parentElement) p.style.display = '';
+    if (!m || m.closest('button.btn_img_block, .img-comment, .img_comment') ||
+        m.closest('.thum-txtin button.btn_img_block + *') !== next) return false;
+    for (var p = m.parentElement; p && p !== btn.parentElement; p = p.parentElement) {
+      p.removeAttribute('data-dcapp-mgr-closed');
+      p.style.display = '';
+    }
     m.style.position = ''; m.style.visibility = ''; m.style.display = '';
-    var real = m.getAttribute('data-original');
-    if (real && /gallview_loading/.test(m.getAttribute('src') || '')) m.setAttribute('src', real);
     m.setAttribute('data-dcapp-open', '1');
     btn.setAttribute('data-dcapp-opened', '1');
+    if (cfg.deferImages) deferPostImages();
+    var real = m.getAttribute('data-original');
+    if (real && (!m.getAttribute('src') || /gallview_loading/.test(m.getAttribute('src')))) m.setAttribute('src', real);
+    if (m.tagName === 'VIDEO' && !m.classList.contains('dcapp-defer-img')) m.play().catch(function () {});
+    applyImageBlocks(cfg.enabled !== false);
     return true;
   }
   /// 안내 버튼 바로 뒤의 원본 또는 원본을 감싼 칸만 넘겨 보기에서 제외
   function imgHidden(m) {
-    if (m && m.hasAttribute('data-block') && !m.hasAttribute('data-dcapp-open') &&
+    if (m && m.closest('[data-dcapp-mgr-closed]')) return true;
+    if (m && m.getAttribute('data-block') === 'Y' && !m.hasAttribute('data-dcapp-open') &&
         m.closest('.thum-txtin button.btn_img_block + *')) return true;
     var w = m && m.closest ? m.closest('.dcapp-imgblk') : null;
     return !!w && w.getAttribute('data-dcapp-blocked') === '1' && w.getAttribute('data-dcapp-img-revealed') !== '1';
@@ -2155,7 +2192,7 @@ enum ContentScript {
     var body = articleBody();
     if (!body) return [];
     return Array.prototype.filter.call(body.querySelectorAll('img, video'), function (x) {
-      if (x.closest('button.btn_img_block')) return false;
+      if (x.closest('button.btn_img_block, a.btn-img-blcok[data-banned="1"]')) return false;
       if (keep && x === keep) return true;
       if (dcconKey(x) || (x.closest && x.closest('#spoiler')) || !galleryMediaURL(x)) return false;
       if (x.tagName === 'VIDEO') return true;
@@ -4631,7 +4668,7 @@ enum ContentScript {
     if (!cfg.deferImages) return;
     document.querySelectorAll('.thum-txtin img, .thum-txtin video').forEach(function (im) {
       if (im.getAttribute('data-dcapp-defer-id') || !im.parentNode) return;
-      if (im.closest && im.closest('#spoiler')) return;   // 스포일러 경고 칸 그림은 앱 카드로 바뀌어 숨김 — 대상 아님
+      if (im.closest('#spoiler, button.btn_img_block, [data-dcapp-mgr-closed]')) return;
       var s = deferCandidate(im);
       if (!s) return;   // 디시 사진·움짤 서버 주소가 아니면 그대로 둠
       var id = 'd' + (++deferSeq);
@@ -4837,6 +4874,7 @@ enum ContentScript {
     try { installCmtCapture(); } catch (e) {}
     try { installVpnGate(); } catch (e) {}
     ensureStyle();
+    try { prepareManagerImages(); } catch (e) {}
     try { tidyImgCommentCount(); } catch (e) {}
     try { ensureImgOpenButtons(); } catch (e) {}
     try { presentModifyPassword(); } catch (e) {}
@@ -5293,6 +5331,7 @@ enum ContentScript {
     clearPick();
     var n = 0;
     document.querySelectorAll('img').forEach(function (img) {
+      if (img.closest('[data-dcapp-mgr-closed]')) return;
       var d = img.getAttribute('data-original') || img.getAttribute('data-src');
       if (d && img.getAttribute('src') !== d) { img.setAttribute('src', d); n++; }
       try { img.loading = 'eager'; } catch (e) {}
@@ -7944,7 +7983,7 @@ enum ContentScript {
       .concat(pcLogRead()).join('\n');
   }
 
-  // ---------- PC 글쓰기(실험): 채운 화면에서 사용자가 직접 등록 ----------
+  // ---------- PC 글쓰기: 채운 화면에서 사용자가 직접 등록 ----------
   var pcManual = false;
   // 편집기는 감추고 확인 칸·'등록'만 카드처럼 가운데에. 디시 요소는 옮기지 않고 모양만 바꿈 (옮기면 확인 위젯이 다시 불려옴)
   var pcCardTimer = 0, pcRevealTimer = 0;
@@ -8307,7 +8346,7 @@ enum ContentScript {
       if (blocks.length && !(body && (body.textContent.trim() || body.querySelector('img,video,iframe')))) return 'notfilled:본문';
     }
     if (p.manual === 'live') { document.body.scrollTop; return 'filled'; }
-    if (p.manual) return pcManualReady(button);      // PC 글쓰기(실험): 여기까지만. 누르는 것은 사용자
+    if (p.manual) return pcManualReady(button);      // PC 글쓰기: 여기까지만. 누르는 것은 사용자
     // 유튜브 링크를 영상으로 바꿀지 묻는 창은 앱에서 이미 정한 것이라 '확인'
     var pageConfirm = window.confirm, sent = false;
     window.confirm = function (m) { return String(m).indexOf('유튜브') >= 0 ? true : pageConfirm.apply(window, arguments); };
@@ -9831,7 +9870,7 @@ enum ContentScript {
 
   // ---------- 구조 진단 ----------
   function diagnose() {
-    var out = ['script: v579-comment-code-reply','URL: ' + location.href, 'UA: ' + navigator.userAgent];
+    var out = ['script: v584-manager-images','URL: ' + location.href, 'UA: ' + navigator.userAgent];
     if (dcconErrors.length) out.push('디시콘 목록 실패:\n  ' + dcconErrors.join('\n  '));
     out.push(tsDiag());
     out.push('댓글 등록: ' + (bgCommentOn() ? '앱이 보냄' : '페이지가 보냄') + ' · 보내는 중 ' + Object.keys(cmtJobs).length + '건');

@@ -88,63 +88,6 @@ enum PCMirror {
   var listURL = base + '/lists/?id=' + encodeURIComponent(gid);      // HTML 안에 넣으므로 주소의 값을 그대로 쓰지 않음
   var writeURL = base + '/write/?id=' + encodeURIComponent(gid);
 
-  // 랭킹은 목록 주소를 쓰지만 별도의 반응형 화면이다. 목록 재구성과 PC 스타일 해제 전에
-  // 공식 패널 자체를 옮겨 rank.js가 등록한 클릭 처리와 로그인 상태별 내용을 보존한다.
-  if (isList && params.get('our_rank') === '1') {
-    var panel = document.querySelector('section.dgr-panel');
-    if (panel || document.querySelector('.gall_listwrap, .list_array_option')) {
-      var rankRoot = el('main');
-      rankRoot.id = 'dcapp-rank';
-      if (panel) {
-        rankRoot.appendChild(panel);
-        var login = document.querySelector('a.btn_top_loginout[href^="https://sign.dcinside.com/login"]');
-        if (login) {
-          var signIn = el('a');
-          signIn.href = login.href;
-          signIn.textContent = '로그인하고 내 순위 보기';
-          rankRoot.appendChild(signIn);
-        }
-      } else {
-        rankRoot.appendChild(el('p')).textContent = '이 갤러리에서는 현재 갤짱 랭킹을 제공하지 않아요.';
-      }
-      var all = el('a');
-      all.href = listURL;
-      all.textContent = '갤러리 목록 보기';
-      rankRoot.appendChild(all);
-      var rankStyle = el('style');
-      rankStyle.id = 'dcapp-rank-style';
-      rankStyle.textContent = [
-        'body>*:not(#dcapp-rank):not([id^="dcapp"]):not(script):not(style):not(link){display:none!important}',
-        'html,body{margin:0!important;width:auto!important;min-width:0!important;background:#f2f4fb!important}',
-        '#dcapp-rank{display:block;box-sizing:border-box;max-width:760px;margin:auto;padding:0 max(env(safe-area-inset-right),var(--dcapp-safe-r,0px)) calc(64px + env(safe-area-inset-bottom)) max(env(safe-area-inset-left),var(--dcapp-safe-l,0px));font:15px/1.5 system-ui}',
-        '#dcapp-rank>p{padding:14px;text-align:center;color:#29367c}',
-        '#dcapp-rank>a{display:block;margin:10px 12px;padding:13px 10px;border:1px solid #d5dbee;border-radius:14px;background:#fff;color:#29367c!important;font:600 15px/1.4 system-ui;text-align:center;text-decoration:none}',
-        '#dcapp-rank>a:active{opacity:.72}',
-        // 순위 칸은 글자만큼 늘리고 닉네임 칸이 남은 폭을 쓰도록 함
-        '#dcapp-rank .dgr-row{grid-template-columns:minmax(3em,max-content) minmax(0,1fr) clamp(57px,19vw,70px) clamp(65px,21vw,76px)}',
-        '#dcapp-rank .dgr-row>:first-child{white-space:nowrap;overflow-wrap:normal}',
-        'html.darkmode,html.darkmode body,html.darkmode #dcapp-rank .dgr-panel{background:#141416!important;color:#eee}',
-        'html.darkmode #dcapp-rank :is(h2,.dgr-body,.dgr-action button,.dgr-guide>div){background:#222225}',
-        'html.darkmode #dcapp-rank :is(.dgr-podium>div,.dgr-mine,.dgr-boundary){background:#303038}',
-        'html.darkmode #dcapp-rank :is(a,h2,h3,summary,.dgr-mine,.dgr-entry,.dgr-action button){color:#b9c4ff!important}',
-        'html.darkmode #dcapp-rank :is(.dgr-note,h2 small),html.darkmode #dcapp-rank>p{color:#c6c6ce}',
-        'html.darkmode #dcapp-rank a.dgr-write{color:white!important}',
-        'html.darkmode #dcapp-rank>a{background:#282831;border-color:#454555;color:#dce2ff!important}'
-      ].join('');
-      document.head.appendChild(rankStyle);
-      document.body.appendChild(rankRoot);
-      // 일반 목록과 달리 시스템 색상 대신 앱이 정한 html.darkmode를 사용한다.
-      function syncRankTheme() {
-        try { window.webkit.messageHandlers.dcapp.postMessage({type:'rankTheme'}); } catch (e) {}
-      }
-      syncRankTheme();
-      window.addEventListener('pageshow', function (e) { if (e.persisted) syncRankTheme(); });
-    }
-    // 접속 확인·오류 페이지에선 원래 안내 화면을 그대로 둔다.
-    document.documentElement.classList.add('dcapp-mirror-ready');
-    return;
-  }
-
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function t(n) { return n ? n.textContent.replace(/\s+/g, ' ').trim() : ''; }
@@ -296,7 +239,8 @@ enum PCMirror {
   var root = el('div'); root.id = 'dcapp-m';
   var own = el('style'); own.id = 'dcapp-mirror-style';
   own.textContent = 'body>*:not(#dcapp-m):not([id^="dcapp"]):not(script):not(style):not(link):not(:has(iframe[src*="recaptcha/api2/bframe"])){display:none!important}' +
-    'html,body{margin:0;padding:0;width:auto!important;min-width:0!important}#dcapp-m .thum-txtin img,#dcapp-m .thum-txtin video{max-width:100%!important;height:auto!important}' +
+    'a,a:active,a:hover,a:visited{text-decoration:none}' +
+    'html,body{margin:0;padding:0;width:auto!important;min-width:0!important}#dcapp-m .thum-txtin img:not(.written_dccon),#dcapp-m .thum-txtin video:not(.written_dccon){max-width:100%!important;height:auto!important}' +
     '#dcapp-m .thum-txtin iframe[src*="movie_view"]{width:100%!important;height:auto!important;aspect-ratio:16/9}' +
     // iPhone은 누르기 처리가 없는 그림을 탭하면 click을 만들지 않음 → 누를 수 있는 것으로 표시
     '#dcapp-m .thum-txtin img,#dcapp-m .thum-txtin video{cursor:pointer}' +
@@ -529,35 +473,6 @@ enum PCMirror {
   }
 
   if (isList) {
-    // PC 원본은 미러 뒤에 숨겨지므로 화면 크기 대신 실제 탭과 같은 갤러리의 목적지를 확인.
-    var rankSelector = '.array_tab button[data-url], .array_tab a[href], button.our_rank_tab, a.our_rank_tab';
-    var lastRank;
-    function reportRank(force) {
-      var present = Array.prototype.some.call(document.querySelectorAll(rankSelector), function (tab) {
-        if (tab.closest('#dcapp-m, [hidden], [aria-hidden="true"]') || tab.disabled || tab.style.display === 'none') return false;
-        var raw = tab.getAttribute('data-url') || tab.getAttribute('href');
-        if (!raw) return false;
-        try {
-          var dest = new URL(raw, location.href);
-          return dest.origin === location.origin && dest.pathname.replace(/\/$/, '') === location.pathname.replace(/\/$/, '') &&
-            dest.searchParams.get('id') === gid && dest.searchParams.get('our_rank') === '1';
-        } catch (e) { return false; }
-      });
-      if (!force && present === lastRank) return;
-      lastRank = present;
-      try { window.webkit.messageHandlers.dcapp.postMessage({type:'galleryRank', page:location.href, present:present}); } catch (e) {}
-    }
-    reportRank(true);
-    window.addEventListener('pageshow', function () { reportRank(true); });
-    var rankTabs = document.querySelector('.list_array_option') || document.querySelector('.array_tab');
-    if (rankTabs) {
-      var rankObserver = new MutationObserver(function () { reportRank(false); });
-      rankObserver.observe(rankTabs, {
-        childList:true, subtree:true, attributes:true,
-        attributeFilter:['data-url','href','hidden','aria-hidden','disabled','class','style']
-      });
-      if (rankTabs.parentElement) rankObserver.observe(rankTabs.parentElement, {childList:true});
-    }
     var tabs = section('gall-lst-group grid');
     var rec = params.get('exception_mode') === 'recommend', ntc = params.get('exception_mode') === 'notice';
     var activeHead = params.get('search_head') || params.get('headid');
@@ -807,12 +722,22 @@ enum PCMirror {
       fresh.setAttribute('src', url);
       pic.parentNode.replaceChild(fresh, pic);
     });
+    // PC의 매니저 차단은 안내 버튼 다음 사진 칸에만 적용한다. 지연 로더가
+    // img를 바꾸거나 숨김 스타일을 지워도 탭 전에는 그 칸을 노출하지 않는다.
+    thumbIn.querySelectorAll('button.btn_img_block + .img_area > .imgwrap').forEach(function (wrap) {
+      var media = wrap.querySelector('img[data-block="Y"], video[data-block="Y"]');
+      if (!media || media.closest('button, .img_comment, .img-comment') || wrap.querySelectorAll('img, video').length !== 1) return;
+      wrap.setAttribute('data-dcapp-mgr-closed', '1');
+      media.classList.remove('lazy');
+    });
     // 움짤 <video data-src=GIF> (누르면 PC 덮개가 뜨는 것) → 앱 사진 보기가 받는 모양
     thumbIn.querySelectorAll('video[onmousedown]').forEach(function (v) {
       v.removeAttribute('onmousedown');
       v.classList.add('dc_mv');
       if (v.getAttribute('data-src')) v.setAttribute('data-gif', v.getAttribute('data-src'));
-      var play = v.play(); if (play && play.catch) play.catch(function () {});
+      if (!v.closest('[data-dcapp-mgr-closed]')) {
+        var play = v.play(); if (play && play.catch) play.catch(function () {});
+      }
     });
     root.addEventListener('click', function () {});
     thumbIn.querySelectorAll('[style*="width"]').forEach(function (n) {

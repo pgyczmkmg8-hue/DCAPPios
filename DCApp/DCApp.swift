@@ -123,17 +123,6 @@ final class AppRouter: ObservableObject {
         // 오른쪽(글) 칸에서 연 목록·검색(작성글 검색 등)은 왼쪽 목록 칸에서. 오른쪽의 보던 글은 그대로
         detailBrowser.openListInMain = { [weak self] url in
             guard let self, self.splitActive || self.singleUsesDetail else { return false }
-            // 랭킹의 목록 버튼은 왼쪽의 페이지·검색 조건·스크롤을 그대로 두고 랭킹만 닫는다.
-            if let rank = self.detailBrowser.webView.backForwardList.currentItem?.url,
-               WebViewModel.isGalleryRank(rank), let gallery = Gallery.parse(rank),
-               let destination = Gallery.parse(url), destination == gallery, url.query == "id=\(gallery.id)" {
-                if self.singleUsesDetail { self.closeSingleDetail() }
-                else { self.detailBrowser.load(URL(string: "about:blank")!) }
-                if !self.mainBrowser.isGalleryListPage || WebViewModel.headGalleryKey(self.mainBrowser.url) != WebViewModel.headGalleryKey(rank) {
-                    self.mainBrowser.load(url)
-                }
-                return true
-            }
             if self.singleUsesDetail {
                 self.closeSingleDetail()      // 접은 화면: 목록은 글 화면이 아니라 목록 화면에 (글 화면에 열면 뒤로가 예전 갤러리로 감)
             } else {
@@ -330,9 +319,8 @@ final class AppRouter: ObservableObject {
             url = URL(string: url.absoluteString.replacingOccurrences(of: "#" + f, with: "#focus_cmt")) ?? url
         }
         let key = PostKey.from(url)
-        // 랭킹은 목록 URL을 쓰지만 분할 화면에서는 글처럼 오른쪽에 연다.
-        let inDetail = splitActive && (key != nil || WebViewModel.isGalleryRank(WebViewModel.toPCURL(url)))
-        var target = inDetail ? detailBrowser : primaryBrowser
+        // 글 주소는 분할이면 오른쪽(글) 화면, 아니면 지금 화면에서 연다
+        var target = (splitActive && key != nil) ? detailBrowser : primaryBrowser
         // 글을 쓰는 중이면: 임시저장하고 글쓰기 화면을 닫은 뒤에 이동 (그냥 옮기면 쓰던 글이 사라졌음)
         if [mainBrowser, detailBrowser].contains(where: \.isSubmittingWrite) {
             primaryBrowser.showToast("글을 등록하는 중이에요. 끝난 뒤에 다시 눌러 주세요", seconds: 3)
@@ -475,7 +463,7 @@ final class AppRouter: ObservableObject {
     /// 접기가 시작됐을 때(분할 → 한 화면) 글이 있으면 글 화면을 바로 한 화면 자리에 보여 줌. 실제 접기는 scheduleSplit의 대기 뒤에 확정
     func previewFold() {
         guard splitActive, !foldPreview, !isGallogFullScreen, let u = detailBrowser.url,
-              PostKey.from(u) != nil || WebViewModel.isGalleryRank(u) else { return }
+              PostKey.from(u) != nil else { return }
         saveListOffset()
         foldPreview = true
         detailBrowser.isDetailPane = false
@@ -505,7 +493,7 @@ final class AppRouter: ObservableObject {
                 // 접은 사이에 글이 아닌 곳으로 갔으면 오른쪽은 빈 화면으로, 글을 보고 있었다면 왼쪽이 홈일 때 그 글의 갤러리 목록으로 맞춤
                 if detailIsWriting {
                     // 접은 채 글 화면에서 글쓰기·수정을 하던 중: 그 웹뷰를 그대로 둠 (비우면 쓰던 화면이 닫히고 목록으로 튕김)
-                } else if let u = detailBrowser.url, PostKey.from(u) == nil, !WebViewModel.isGalleryRank(u), u.scheme != "about" {
+                } else if let u = detailBrowser.url, PostKey.from(u) == nil, u.scheme != "about" {
                     // 글 화면에서 '글목록' 등으로 목록을 보고 있었으면 왼쪽이 그 목록을 이어받음
                     if Gallery.parse(u) != nil, AutoImageStore.writeGalleryID(from: u) == nil { mainBrowser.load(u) }
                     detailBrowser.load(URL(string: "about:blank")!)
@@ -514,8 +502,8 @@ final class AppRouter: ObservableObject {
                           let g = Gallery.parse(u) {
                     mainBrowser.load(Gallery(galleryID: g.id, name: g.id, kind: g.kind).url)
                 }
-            } else if let u = mainBrowser.url, PostKey.from(u) != nil || WebViewModel.isGalleryRank(u) {
-                // 글이나 랭킹은 오른쪽으로 옮기고 왼쪽은 목록으로 돌아감
+            } else if let u = mainBrowser.url, PostKey.from(u) != nil {
+                // 글을 보던 중이었으면 그 글은 오른쪽으로 옮기고 왼쪽은 목록으로 돌아감
                 movePostToDetail(u)
             }
         } else {
@@ -524,7 +512,7 @@ final class AppRouter: ObservableObject {
                 // 글 화면에서 연 글쓰기·수정 중에 접음: 뒤의 웹뷰도 그대로 오른쪽 것
                 singleUsesDetail = true
                 detailBrowser.isDetailPane = false
-            } else if !isGallogFullScreen, let u = detailBrowser.url, PostKey.from(u) != nil || WebViewModel.isGalleryRank(u) {
+            } else if !isGallogFullScreen, let u = detailBrowser.url, PostKey.from(u) != nil {
                 // 접으면 오른쪽 글 화면을 그대로 한 화면 자리에 보여 줌 (새로 불러오지 않아 스크롤·입력 중이던 것이 유지됨)
                 singleUsesDetail = true
                 detailBrowser.isDetailPane = false

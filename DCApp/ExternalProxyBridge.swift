@@ -26,11 +26,17 @@ nonisolated final class ExternalProxyBridge: @unchecked Sendable {
     }
     private var upstream: Upstream?
 
+    @MainActor
+    var isReady: Bool {
+        guard let listener, case .ready = listener.state else { return false }
+        return port > 0 && listener.port?.rawValue == port
+    }
+
     /// 리스너 교체와 준비 완료 처리는 터널 설정과 같은 액터에서 직렬화한다.
     @MainActor
     func start(mode: String, host: String, port: UInt16, user: String, pass: String) async -> UInt16? {
         guard !Task.isCancelled else { return nil }
-        if listener != nil, let up = upstream, up.mode == mode, up.host == host, up.port == port,
+        if isReady, let up = upstream, up.mode == mode, up.host == host, up.port == port,
            up.user.utf8.elementsEqual(user.utf8), up.pass.utf8.elementsEqual(pass.utf8), self.port > 0 {
             return self.port
         }
@@ -60,7 +66,7 @@ nonisolated final class ExternalProxyBridge: @unchecked Sendable {
                 l.start(queue: queue)
                 queue.asyncAfter(deadline: .now() + 5) { once.run { cont.resume(returning: nil) } }
             }
-            guard !Task.isCancelled, generation == current, let result, result > 0 else {
+            guard !Task.isCancelled, generation == current, case .ready = l.state, let result, result > 0 else {
                 if generation == current { pending = nil }
                 l.cancel()
                 return nil

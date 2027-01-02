@@ -343,7 +343,7 @@ final class AppTunnelManager: ObservableObject {
         ipBlockSeen = false
         leftCellular = false
         var ok = false
-        let task = Task { @MainActor in ok = await restartNetworkProcess() }
+        let task = webUpdate { ok = await self.restartNetworkProcess() }
         refreshTask = task
         resetTask = task      // VPN을 켜고 끄는 쪽도 이것이 끝난 다음에
         await task.value
@@ -402,6 +402,66 @@ final class AppTunnelManager: ObservableObject {
     private var appliedSignature = ""
     private var syncGeneration = UUID()
     private var syncTask: Task<Void, Never>?
+    private var pendingWebUpdates = 0
+
+    /// 대기열에 들어간 작업도 포함한다. 이전 세대가 취소돼도 쿠키 복원은 별도 작업으로 끝까지 진행된다.
+    private func webUpdate(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        pendingWebUpdates += 1
+        return Task { @MainActor in
+            defer { pendingWebUpdates -= 1 }
+            await operation()
+        }
+    }
+
+    /// 오류 당시의 상태만 표시한다. 프록시 주소·계정·포트는 노출하지 않는다.
+    var pageProxyStatus: String {
+        guard #available(iOS 17.0, *) else { return "프록시 꺼짐" }
+        if pendingWebUpdates > 0 { return "연결 재설정 중" }
+        if appliedSignature.hasPrefix("bridge:"), !ExternalProxyBridge.shared.isReady { return "외부 중계 끊김" }
+        if !pageProxyMatchesTunnel { return "프록시 불일치" }
+        if appliedSignature.hasPrefix("bridge:") { return "외부 중계" }
+        if appliedSignature.hasPrefix("ext:") { return "외부 프록시" }
+        return appliedSignature.isEmpty ? "프록시 꺼짐" : "AppTunnel 켜짐"
+    }
+
+    @available(iOS 17.0, *)
+    private var pageProxyMatchesTunnel: Bool {
+        let empty = Profile.websiteDataStore.proxyConfigurations.isEmpty
+        guard ATNIsTunnelRunning() else { return empty && appliedSignature.isEmpty }
+        guard !empty, !appliedSignature.isEmpty else { return false }
+        if ATNSettingMode() == ATNModeWireGuard {
+            let port = ATNCurrentProxyPort()
+            return port > 0 && appliedSignature == "wg:\(port)"
+        }
+        if appliedSignature.hasPrefix("bridge:") { return ExternalProxyBridge.shared.isReady }
+        return appliedSignature.hasPrefix("ext:")
+    }
+
+    /// 일반 조회 실패만으로 공유 NetworkProcess를 종료하지 않는다.
+    /// 이미 시작된 쿠키 복원까지 기다리고, 실제 경로가 어긋난 경우에만 한 번 다시 맞춘다.
+    func preparePageRetry(requireVPN: Bool, manual: Bool = false) async -> Bool {
+        guard #available(iOS 17.0, *) else { return !requireVPN }
+        var repaired = false
+        for _ in 0..<80 {
+            if pendingWebUpdates > 0 || releaseTask != nil {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+                continue
+            }
+            guard !Task.isCancelled, !requireVPN || ATNIsTunnelRunning() else { return false }
+            if pageProxyMatchesTunnel {
+                // OFF로 보이지만 새 NetworkProcess가 이전 포트를 기억하는 경우에도 해제를 다시 전달한다.
+                if manual, appliedSignature.isEmpty, sends.isEmpty {
+                    Profile.websiteDataStore.proxyConfigurations = []
+                    return pageProxyMatchesTunnel
+                }
+                return true
+            }
+            guard !repaired, sends.isEmpty else { return false }
+            repaired = true
+            syncWebKitProxy(repairing: true)
+        }
+        return false
+    }
 
     /// 터널이 꺼지는 즉시 웹 프록시 비우기 (동기)
     private func clearWebKitProxyNow() {
@@ -419,12 +479,12 @@ final class AppTunnelManager: ObservableObject {
 
     /// 웹 화면 저장소의 프록시를 지금 터널 상태에 맞춤 (iOS 17+). 꺼져 있으면 비움. 같은 설정이면 다시 걸지 않음 (연결이 불필요하게 끊기지 않게)
     /// 코어(ATNCore)는 앱 시작 때 켜져 있던 경우에만 저장소에 프록시를 걸고, 앱 안에서 켜고 끈 뒤로는 훅이 이 값을 그대로 통과시키므로 여기서 맞춤
-    func syncWebKitProxy() {
+    func syncWebKitProxy(repairing: Bool = false) {
         guard #available(iOS 17.0, *) else { return }
         syncTask?.cancel()
         let current = UUID()
         syncGeneration = current
-        syncTask = Task { @MainActor in
+        syncTask = webUpdate { [self] in
             guard !Task.isCancelled, current == syncGeneration else { return }
             let store = Profile.websiteDataStore
             guard ATNIsTunnelRunning() else {
@@ -435,12 +495,13 @@ final class AppTunnelManager: ObservableObject {
             let result = await Self.webKitProxyConfiguration()
             guard !Task.isCancelled, current == syncGeneration else { return }
             guard let (config, signature) = result else {
-                // 쓸 수 있는 프록시가 없음 → 죽은 주소로 연결하다 멈추지 않게 비움
                 lastError = lastError ?? "웹 화면에 쓸 프록시를 만들지 못했어요"
+                // 재시도 중 중계 복구가 실패해도 켜 둔 VPN을 직접 연결로 바꾸지 않는다.
+                if repairing && ATNIsTunnelRunning() { return }
                 clearWebKitProxyNow()
                 return
             }
-            let changed = signature != appliedSignature
+            let changed = signature != appliedSignature || store.proxyConfigurations.isEmpty
             if changed {
                 store.proxyConfigurations = [config]
                 appliedSignature = signature
@@ -465,7 +526,7 @@ final class AppTunnelManager: ObservableObject {
         guard let last, last != key || resetFailed else { await resetTask?.value; return false }
         let previous = resetTask
         // 도중에 취소되면 쿠키를 잃으므로 syncTask와 따로 돌림
-        let task = Task { @MainActor in
+        let task = webUpdate { [self] in
             await previous?.value
             guard await restartNetworkProcess() else {
                 self.resetFailed = true

@@ -28,7 +28,7 @@ struct BackupFile: Codable {
 @MainActor
 enum BackupManager {
     /// 앱 설정 스위치들 (UserDefaults)
-    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "hideOriginalAttachments", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "alarmListRefresh", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "splitViewPortrait", "compactTopBar", "showIdCode", "controlBarVerticalLandscape", "controlBarVerticalPortrait", "controlBarAutoHide", "controlBarCollapsed", "controlBarMirrored", "duoStatusBarHorizontal", "duoStatusBarVertical", "pcWriteExperiment", "appTunnelBarButton", "controlBarFan", "controlBarSwipe", "swipeBarVertical", "controlBarButtonMove"]
+    static let prefKeys = ["autoLogin", "dockComment", "fullSwipeBack", "hideSiteHeader", "hideOriginalAttachments", "homeRankOnly", "showFloatingBar", "adBlock", "hideDory", "alarmBanner", "alarmListRefresh", "appLockEnabled", "privacyBlur", "menuInTopBar", "nativeComment", "splitView", "splitViewPortrait", "compactTopBar", "showIdCode", "controlBarVerticalLandscape", "controlBarVerticalPortrait", "controlBarAutoHide", "controlBarCollapsed", "controlBarMirrored", "duoStatusBarHorizontal", "duoStatusBarVertical", PCWrite.key, PCWrite.autoTapKey, "appTunnelBarButton", "controlBarFan", "controlBarSwipe", "swipeBarVertical", "controlBarButtonMove"]
     /// 문자열 설정들 (UserDefaults)
     static let stringPrefKeys = ["appTheme", "controlBarOrder", "controlBarAutoHideStyle", "controlBarFanOrder"]
 
@@ -104,7 +104,9 @@ enum BackupManager {
             accountIcons[name] = try Data(contentsOf: AccountStyleStore.shared.folder.appendingPathComponent(name))
         }
 
-        var prefs: [String: Bool] = [:]
+        var prefs: [String: Bool] = [
+            PCWrite.key: PCWrite.defaultEnabled, PCWrite.autoTapKey: PCWrite.autoTapEnabled
+        ]
         for k in prefKeys {
             if let v = Profile.defaults.object(forKey: k) as? Bool { prefs[k] = v }
         }
@@ -267,6 +269,8 @@ enum BackupManager {
         DraftStore.shared.replaceAll(drafts)
         auto.settings = autoSettings
 
+        // 구버전 백업에 새 글 양식이 없으면 복원 기기에 남은 설정 대신 기본값을 쓴다.
+        if b.prefs[PCWrite.key] == nil { Profile.defaults.set(PCWrite.defaultEnabled, forKey: PCWrite.key) }
         for (k, v) in b.prefs where prefKeys.contains(k) { Profile.defaults.set(v, forKey: k) }
         for (k, v) in b.stringPrefs ?? [:] where stringPrefKeys.contains(k) { Profile.defaults.set(v, forKey: k) }
         if let data = b.settings { unpackSettings(data); ButtonLift.normalizeBars() }

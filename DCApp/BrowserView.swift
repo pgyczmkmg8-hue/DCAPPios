@@ -607,6 +607,13 @@ struct BrowserView: View {
     // 키워드 차단 입력
     @State private var showKeywordPrompt = false
     @State private var idSearchTarget: IdSearchTarget?
+    @State private var commentDraw: CommentDrawTarget?
+    private var drawTarget: CommentDrawTarget? {
+        if router.splitActive, model === router.mainBrowser, let detail = CommentDrawTarget(router.detailBrowser) {
+            return detail
+        }
+        return CommentDrawTarget(model)
+    }
     @State private var keywordInput = ""
 
     // 구조 진단
@@ -1031,28 +1038,14 @@ struct BrowserView: View {
         // 제목의 가운데는 목록·글 화면 모두 같은 자리(화면 폭의 25%) → 오갈 때 갤러리 이름이 좌우로 튀지 않음.
         // [←]는 왼쪽 끝에 따로, ⋮는 제목 옆에. 긴 이름은 [←]에 닿지 않는 폭(140pt)에서 '…'
         return ZStack(alignment: .leading) {
-            if model.galleryRankURL != nil {
-                // 랭킹이 있으면 ⋮까지 한 줄 안에서 폭을 나눠 쓰고 긴 이름만 줄인다.
-                let left: CGFloat = duoRowShowsBack ? 44 : 8
-                let width = min(duoStatusRowWidth, floor(Self.windowWidth * (compactRightCount > 0 ? 0.56 : 0.5)))
-                HStack(spacing: 0) {
-                    titleView(logo: 24)
-                    topTrailingButtons(duo: false, slot: slot)
+            titleView(logo: 24)
+                .overlay(alignment: .trailing) {
+                    topTrailingButtons(duo: false, slot: slot).fixedSize()
+                        .alignmentGuide(.trailing) { d in d[.leading] - 4 }
                 }
-                .padding(.leading, left)
-                .padding(.trailing, 8)
-                .frame(width: width, height: Self.compactTouchSize)
-                .clipped()
-            } else {
-                titleView(logo: 24)
-                    .overlay(alignment: .trailing) {
-                        topTrailingButtons(duo: false, slot: slot).fixedSize()
-                            .alignmentGuide(.trailing) { d in d[.leading] - 4 }
-                    }
-                    .frame(width: Self.duoRowTitleWidth)
-                    .padding(.leading, floor(UIScreen.main.bounds.width * 0.25) - Self.duoRowTitleWidth / 2)
-                    .frame(width: duoStatusRowWidth, height: Self.compactTouchSize, alignment: .leading)
-            }
+                .frame(width: Self.duoRowTitleWidth)
+                .padding(.leading, floor(UIScreen.main.bounds.width * 0.25) - Self.duoRowTitleWidth / 2)
+                .frame(width: duoStatusRowWidth, height: Self.compactTouchSize, alignment: .leading)
             if duoRowShowsBack {
                 backButton { Image(systemName: "arrow.left").frame(width: Self.topSlotWidth, height: Self.compactTouchSize).contentShape(Rectangle()) }
                     .accessibilityIdentifier("duoRowBack")
@@ -1822,6 +1815,7 @@ struct BrowserView: View {
             // 사진 보기·댓글 내용 보기는 RootView가 맡음 (분할 전환 중에도 창이 끊기지 않게). 단독 브라우저만 여기서 띄움
             .background { if ownsCovers { BrowserCovers(model: model) } }
             .overlay { commentTextPromptButton }
+            .sheet(item: $commentDraw) { CommentDrawSheet(target: $0) }
             .sheet(item: $idSearchTarget) { t in
                 IdPostSearchSheet(gallery: t.gallery, code: t.code) { url in model.open(listOrPost: url) }
             }
@@ -2074,36 +2068,8 @@ struct BrowserView: View {
     /// 상단바 제목 (홈은 dcAPP, 갤러리 안이면 이름 + 배지)
     private var topTitle: some View { titleView(logo: 36) }
 
-    @ViewBuilder
-    private func titleView(logo: CGFloat) -> some View {
-        if let rank = model.galleryRankURL {
-            HStack(spacing: 7) {
-                titleLabel(logo: logo)
-                Button {
-                    if router.splitActive && model === router.mainBrowser {
-                        router.open(rank)
-                    } else {
-                        model.load(rank)
-                    }
-                } label: {
-                    Image(systemName: "trophy")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .accessibilityLabel("갤짱 랭킹")
-                .accessibilityIdentifier("galleryRankButton")
-            }
-        } else {
-            titleLabel(logo: logo)
-        }
-    }
-
     /// 제목 한 줄 (logo: 홈 로고 높이 — 낮은 상단바 띠 안에 들어가도록 줄일 수 있게 인자로 받음)
-    private func titleLabel(logo: CGFloat) -> some View {
+    private func titleView(logo: CGFloat) -> some View {
         return HStack(spacing: 6) {
             if isHomeScreen {
                 // 홈: 페이지 제목(connecting… 등) 대신 앱 이름 (글자 옆에 로고 그림)
@@ -3248,6 +3214,9 @@ struct BrowserView: View {
                                    systemImage: isFavorite ? "star.fill" : "star",
                                    dismiss: dismiss) { toggleFavorite() }
                 }
+                if let target = drawTarget {
+                    morePopoverRow("댓글 추첨", systemImage: "shuffle", dismiss: dismiss) { commentDraw = target }
+                }
                 if isPostPage {
                     morePopoverRow("신고하기", systemImage: "exclamationmark.bubble", dismiss: dismiss) { model.reportPost() }
                 } else if currentGallery != nil {
@@ -3337,6 +3306,9 @@ struct BrowserView: View {
                     Label(isFavorite ? "갤러리 즐겨찾기 해제" : "갤러리 즐겨찾기 추가",
                           systemImage: isFavorite ? "star.fill" : "star")
                 }
+            }
+            if let target = drawTarget {
+                Button { commentDraw = target } label: { Label("댓글 추첨", systemImage: "shuffle") }
             }
             // 글 보기에서는 '갤러리 공지' 자리에 신고하기
             if isPostPage {
@@ -4285,6 +4257,11 @@ private struct LoadFailureOverlayView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 6)
+                }
+                if let diagnostic = failure.diagnostic {
+                    Text(diagnostic)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary.opacity(0.8))
                 }
             }
             .padding(.horizontal, 28)

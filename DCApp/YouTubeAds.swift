@@ -25,9 +25,78 @@ enum YouTubeAds {
   if (!/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname) || window.__dcappYT) return;
   window.__dcappYT = true;
   var css = '.ytp-ad-overlay-container,.ytp-ad-image-overlay,.ytp-ad-text-overlay,.ytp-paid-content-overlay,ytm-promoted-video-renderer,ytm-companion-slot,ytm-promoted-sparkles-web-renderer,ytm-promoted-sparkles-text-search-renderer,ad-slot-renderer{display:none!important}';
-  var SKIP = '.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button-slot button';
-  // 광고를 빠르게 감거나 억지로 건너뛰면 유튜브가 본 영상을 광고 길이만큼 늦게 보내서 화면이 검게 비었음
-  // → 광고 중에는 소리만 끄고, 유튜브가 '건너뛰기'를 실제로 보여 줄 때만 누름. 재생 속도는 건드리지 않음
+  var SKIP = '.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button-slot button,.ytp-ad-skip-button-container button,.ytp-skip-ad-button-slot button,.ytp-ad-overlay-close-button,.ytp-ad-overlay-close-container button';
+  var AD_KEYS = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams', 'adBreakParams', 'adParams'];
+  function clean(v, depth) {
+    if (!v || typeof v !== 'object' || depth > 8) return v;
+    if (Array.isArray(v)) { for (var i = 0; i < v.length; i++) clean(v[i], depth + 1); return v; }
+    for (var k = 0; k < AD_KEYS.length; k++) { try { delete v[AD_KEYS[k]]; } catch (e) {} }
+    for (var key in v) { if (Object.prototype.hasOwnProperty.call(v, key)) clean(v[key], depth + 1); }
+    return v;
+  }
+  function cleanText(t) {
+    if (!t || typeof t !== 'string' || !/"(?:adPlacements|adSlots|playerAds)"\s*:/.test(t)) return t;
+    try { var j = JSON.parse(t); clean(j, 0); return JSON.stringify(j); } catch (e) { return t; }
+  }
+  // 유튜브 플레이어 응답에서 광고 목록을 떼어 냄 (영상 자체는 그대로)
+  try {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function () {
+      var url = String(arguments[1] || '');
+      if (/\/youtubei\/v1\/player/.test(url) || /\/youtubei\/v1\/next/.test(url)) {
+        var self = this;
+        var descT = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
+        var descR = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response');
+        try {
+          if (descT && descT.get) Object.defineProperty(self, 'responseText', { configurable: true, get: function () {
+            try { return cleanText(descT.get.call(self)); } catch (e) { return ''; }
+          } });
+        } catch (e) {}
+        try {
+          if (descR && descR.get) Object.defineProperty(self, 'response', { configurable: true, get: function () {
+            try {
+              var v = descR.get.call(self);
+              if (typeof v === 'string') return cleanText(v);
+              if (v && typeof v === 'object') return clean(v, 0);
+              return v;
+            } catch (e) { return null; }
+          } });
+        } catch (e) {}
+      }
+      return origOpen.apply(this, arguments);
+    };
+  } catch (e) {}
+  try {
+    var origFetch = window.fetch;
+    if (origFetch) window.fetch = function (input, init) {
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var p = origFetch.apply(this, arguments);
+      if (/\/youtubei\/v1\/player/.test(url)) {
+        return p.then(function (res) {
+          return res.clone().text().then(function (t) {
+            var c = cleanText(t);
+            if (c === t) return res;
+            var h = new Headers(res.headers);
+            h.delete('content-length');
+            return new Response(c, { status: res.status, statusText: res.statusText, headers: h });
+          }).catch(function () { return res; });
+        });
+      }
+      return p;
+    };
+  } catch (e) {}
+  try {
+    var descInitial = Object.getOwnPropertyDescriptor(window, 'ytInitialPlayerResponse');
+    if (!descInitial || descInitial.configurable) {
+      var initialValue = window.ytInitialPlayerResponse;
+      Object.defineProperty(window, 'ytInitialPlayerResponse', {
+        configurable: true,
+        get: function () { return initialValue; },
+        set: function (v) { initialValue = clean(v, 0); }
+      });
+      if (initialValue) initialValue = clean(initialValue, 0);
+    }
+  } catch (e) {}
   var saved = null, timer = null, watched = null;
   function player() { return document.querySelector('.html5-video-player'); }
   function adOn(p) { return p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'); }
@@ -35,7 +104,7 @@ enum YouTubeAds {
     if (timer) { clearInterval(timer); timer = null; }
     if (!saved) return;
     var s = saved; saved = null;
-    try { s.v.muted = s.muted; } catch (e) {}      // 광고와 본 영상이 같은 video를 씀 → 원래대로
+    try { s.v.muted = s.muted; } catch (e) {}
   }
   function shown(b) {
     var r = b.getBoundingClientRect(), c = getComputedStyle(b);
@@ -51,7 +120,11 @@ enum YouTubeAds {
       if (!v.muted) v.muted = true;
     }
     var b = p.querySelector(SKIP);
-    if (b && shown(b)) b.click();
+    if (b && shown(b)) { try { b.click(); } catch (e) {} return; }
+    // 건너뛰기 버튼이 없는 광고: 끝까지 보지 않게 광고만 빨리 넘김
+    if (v && isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.2) {
+      try { v.currentTime = v.duration; } catch (e) {}
+    }
   }
   function check() {
     var p = watched;
@@ -64,7 +137,7 @@ enum YouTubeAds {
     if (!p || p === watched) return;
     restore();
     watched = p;
-    new MutationObserver(check).observe(p, { attributes: true, attributeFilter: ['class'] });      // 광고 시작·끝은 class로 드러남
+    new MutationObserver(check).observe(p, { attributes: true, attributeFilter: ['class'] });
     check();
   }
   function boot() {
@@ -73,7 +146,7 @@ enum YouTubeAds {
     (document.head || document.documentElement).appendChild(st);
     attach();
     var n = 0, wait = setInterval(function () { attach(); if (++n > 40 && watched) clearInterval(wait); if (n > 240) clearInterval(wait); }, 500);
-    document.addEventListener('play', attach, true);      // 플레이어가 나중에 새로 만들어진 경우
+    document.addEventListener('play', attach, true);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();

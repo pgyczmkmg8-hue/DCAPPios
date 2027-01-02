@@ -22,6 +22,7 @@ enum PCAdapter {
     var dim = dark ? '#98989f' : '#8a8f99', line = dark ? '#3a3a3c' : '#e8e9ee', accent = dark ? '#a9b4f0' : '#3b4890';
     return [
       'html,body{width:100%!important;min-width:0!important;max-width:100vw!important;overflow-x:hidden!important;background:' + bg + '!important;color:' + fg + '!important;-webkit-text-size-adjust:100%}',
+      'a,a:active,a:hover,a:visited{text-decoration:none}',
       // 데스크톱 크롬(상단 헤더·옆 기둥·하단·광고) 숨김
       'header.dcheader,.dchead,.gnb_bar,.gnb_box,.visit_bookmark,.right_content,.left_exposure,footer,.dcfoot,.ad_bottom_list,.bottom_ad,[data-adrop-unit],.wing_banner,.left_wing,.right_wing,.issue_wrap,.gall_exposure,.concept_wrap,.page_head .fr,.search_left_rail,.top_banner,.ad_left_wing_list_top,.ad_right_wing_list_top,ins.kakao_ad_area,.adv_bottom_write,.ad_box,.power_link,.view_ad_wrap,#ad_nv_slot{display:none!important}',
       '.dcwrap,.wrap_inner,#top,main#container,#container,.left_content,.listwrap,.gall_listwrap,.view_content_wrap,.comment_wrap,.cmt_write_box,.main_content,.content_box,.integrate_cont,.gallog_wrap,.gallog_cont,article,section{width:100%!important;min-width:0!important;max-width:100%!important;margin-left:0!important;margin-right:0!important;float:none!important;box-sizing:border-box!important;padding-left:0;padding-right:0}',

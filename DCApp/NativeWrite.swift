@@ -46,7 +46,6 @@ struct WriteImage: Identifiable {
     var size: WriteImageSize? = nil
     /// 올리는 중인 영상 (본문의 자리 표시 카드). 끝나면 rawHTML 칸으로 바뀜
     var movie: MovieJob? = nil
-
     // 임시저장 복원 때도 별도 파일 없이 두 번째 콘까지 표시한다.
     private static let stickerSource = try? NSRegularExpression(
         pattern: #"<img\b(?=[^>]*\bwritten_dccon\b)[^>]*?\ssrc=["']([^"']+)["']"#, options: .caseInsensitive)
@@ -381,7 +380,7 @@ final class NativeWriteSession: ObservableObject {
     var submitToken = UUID()
     /// 디시 화면을 보여주는 중 (Cloudflare 체크, 또는 동영상·디시콘 등 디시 기능 쓰는 중)
     @Published var showingWeb = false
-    /// PC 글쓰기(실험): 채운 PC 화면에서 사용자가 직접 등록하는 중 / '등록'을 눌렀는지
+    /// PC 글쓰기: 채운 PC 화면에서 사용자가 직접 등록하는 중 / '등록'을 눌렀는지
     @Published var manualPC = false
     var manualClicked = false
     /// PC 글쓰기: '사진 1/3 올리는 중…'
@@ -1017,7 +1016,7 @@ private struct NativeWriteContainer: View {
         if session.closing {
             QuickWriteBusyView(message: "목록으로 돌아가는 중…")   // ← 로 나갈 때: 목록이 열릴 때까지 가림막
         } else if session.showingWeb, session.manualPC, session.webFeature == nil {
-            // PC 글쓰기(실험): 확인 칸·'등록' 카드는 페이지가 그림. 디시 화면이 다시 드러난 때만 나가는 버튼
+            // PC 글쓰기: 확인 칸·'등록' 카드는 페이지가 그림. 디시 화면이 다시 드러난 때만 나가는 버튼
             if session.manualRevealed {
                 VStack {
                     Spacer()
@@ -1066,7 +1065,6 @@ struct NativeWriteView: View {
 
     private enum Field: Hashable { case nick, pw, title, captcha }
     @FocusState private var focus: Field?
-    @State private var showPCNotice = false
     /// 글자 크기 창 (도구 줄의 글자 크기 버튼)
     @State private var showSizeSlider = false
     /// 글자 크기 창을 열 때 본문에 커서가 있었는지 (숫자 칸에 입력하고 닫으면 본문 커서를 되돌림)
@@ -1175,7 +1173,7 @@ struct NativeWriteView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(session.submitting)
-                        // PC 글쓰기(실험): 1탭 판도 '등록'을 따라 옮김 (판의 자리를 창 좌표로 읽어 디시 버튼을 맞춤)
+                        // PC 글쓰기: 1탭 판도 '등록'을 따라 옮김 (판의 자리를 창 좌표로 읽어 디시 버튼을 맞춤)
                         .overlay { if PCWrite.enabled && !session.submitting { PCSubmitTapThrough(model: model) } }
                     }
                     .frame(width: column.width)
@@ -1395,23 +1393,7 @@ struct NativeWriteView: View {
         .onAppear {
             guard !didFocus else { return }
             didFocus = true
-            // PC 글쓰기(실험)를 켜고 처음 쓸 때 안내. 안내가 닫힌 뒤에 커서를 넣음 (먼저 넣으면 키보드와 안내창이 겹침)
-            if PCWrite.enabled, !session.quick, !PCWrite.noticeShown {
-                showPCNotice = true
-            } else {
-                focusAtStart()
-            }
-        }
-        // 다른 안내창과 섞이지 않게 따로 붙임
-        .background {
-            Color.clear.alert("PC 글쓰기 (실험)", isPresented: $showPCNotice) {
-                Button("확인") {
-                    PCWrite.noticeShown = true
-                    focusAtStart()
-                }
-            } message: {
-                Text("디시 PC 화면으로 글을 쓰는 실험 기능이에요.\n\n오류나 거절이 뜨면 설정 → 실험적 기능에서 'PC 글쓰기 (실험)'을 꺼 주세요. 디시가 거절하면 자동으로 꺼지고, 쓰던 글은 임시저장에 남아요.")
-            }
+            focusAtStart()
         }
         // 제목 칸에 커서가 있을 때 본문 칸을 눌러 편집이 시작되면 제목 포커스를 풀어 커서를 본문으로 옮김
         .onChangeCompat(of: session.editingRich) { _, on in
@@ -1539,7 +1521,7 @@ struct NativeWriteView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .disabled(session.submitting)
-        // PC 글쓰기(실험): 준비가 되면 이 자리의 터치가 뒤의 디시 '등록' 버튼으로 감
+        // PC 글쓰기: 준비가 되면 이 자리의 터치가 뒤의 디시 '등록' 버튼으로 감
         .overlay { if PCWrite.enabled && !session.submitting { PCSubmitTapThrough(model: model) } }
     }
 
@@ -1988,10 +1970,12 @@ struct NativeWriteView: View {
     }
 
     private func imageBlock(_ img: WriteImage, blockID: UUID) -> some View {
-        let isDccon = img.label == "디시콘" && img.pairedStickers == nil
+        let isDccon = (img.label?.contains("디시콘") == true) && img.pairedStickers == nil
+        let isBigDccon = isDccon && (img.label?.contains("대왕") == true || img.rawHTML?.contains("bigdccon") == true)
+        let dcconSide: CGFloat = isBigDccon ? 150 : 100
         return imagePicture(img)
-            // 디시콘은 실제 크기(작게), 사진은 넓게
-            .frame(maxWidth: isDccon ? 110 : 300, maxHeight: isDccon ? 110 : 420, alignment: .leading)
+            // 디시콘은 실제 크기(일반 100 · 대왕 150), 사진은 넓게
+            .frame(maxWidth: isDccon ? dcconSide : 300, maxHeight: isDccon ? dcconSide : 420, alignment: .leading)
             // 사진을 누르면 이 사진의 업로드 크기를 고름 (아래 X·배지 등은 위에 얹혀 있어 먼저 눌림. 끌기·밀어 삭제와는 길게 누르기·18pt 이동으로 구분됨)
             .contentShape(Rectangle())
             .onTapGesture { if img.isResizable { sizePickBlockID = blockID } }
@@ -2815,7 +2799,7 @@ struct DcconPickerSheet: View {
                     }
                 }
             }
-            .disabled(inserting != nil)
+            .disabled(inserting != nil || bigChecking)
             .overlay(alignment: .bottom) { NativeWriteToast(model: model).padding(.bottom, 16) }
             .navigationTitle(tabs.first(where: { $0.idx == current }).map { $0.idx == "0" ? "최근 사용" : $0.name } ?? "디시콘")
             .navigationBarTitleDisplayMode(.inline)
